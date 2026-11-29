@@ -40,6 +40,19 @@ test('slash commands and their output read as one item', () => {
   expect(items).toEqual([{ kind: 'command', id: 'c1:0', text: '/compact keep the plan', output: 'Compacted.', time: undefined }]);
 });
 
+test('the summary a compaction leaves is a compact item, not a message of the user', () => {
+  const t = new Transcript();
+  const summary = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n1. Fix the login page';
+  const items = t.add([
+    user('s1', summary, { isCompactSummary: true, isVisibleInTranscriptOnly: true }),
+    // An older transcript, without the mark.
+    user('s2', `${summary}<system-reminder>tools used</system-reminder>`),
+    user('u1', 'Now the signup page'),
+  ]);
+  expect(items.map((i) => i.kind)).toEqual(['compact', 'compact', 'user']);
+  expect(items[1]).toMatchObject({ kind: 'compact', id: 's2:0', text: summary });
+});
+
 test('nothing new keeps the same array, so the list does not re-render', () => {
   const t = new Transcript();
   const first = t.add([user('u1', 'hi')]);

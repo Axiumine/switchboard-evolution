@@ -5,7 +5,7 @@ import { ActivityIndicator, FlatList, Platform, Pressable, ScrollView, StyleShee
 
 import { mono } from '@/components/chat/ChatMarkdown';
 import { ImageViewer } from '@/components/chat/ImageViewer';
-import { AssistantMessage, CommandChip, TimeSeparator, UserBubble } from '@/components/chat/MessageRows';
+import { AssistantMessage, CommandChip, CompactSummary, TimeSeparator, UserBubble } from '@/components/chat/MessageRows';
 import { OpenFileProvider } from '@/components/chat/OpenFile';
 import { PlanCard } from '@/components/chat/PlanCard';
 import { ThinkingRow, ToolGroup, ToolRow } from '@/components/chat/ToolRows';
@@ -56,6 +56,7 @@ const Row = memo(function Row({ row, width, bubble, busy, active, onLongPress }:
     case 'user': return <View style={styles.messageRow}><UserBubble item={item} maxWidth={bubble} onLongPress={onLongPress} /></View>;
     case 'assistant': return <View style={styles.messageRow}><AssistantMessage item={item} width={width} onLongPress={onLongPress} /></View>;
     case 'command': return <View style={styles.messageRow}><CommandChip item={item} onLongPress={onLongPress} /></View>;
+    case 'compact': return <View style={styles.messageRow}><CompactSummary item={item} width={width} onLongPress={onLongPress} /></View>;
     case 'thinking': return <ThinkingRow text={item.text} />;
     case 'tool': {
       const plan = planOf(item);

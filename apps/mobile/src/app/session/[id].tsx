@@ -87,7 +87,7 @@ export default function SessionScreen() {
         {/* The terminal needs no title of its own: the chat's is on the left. */}
         <View style={[styles.body, { paddingTop: insets.top }]}>
           <View style={styles.body}>
-            {running ? <TerminalView key={sessionId} sessionId={sessionId} /> : <Text style={styles.ended}>This session is not running.</Text>}
+            {running ? <TerminalView key={sessionId} sessionId={sessionId} cwd={session?.projectPath} /> : <Text style={styles.ended}>This session is not running.</Text>}
           </View>
           {running ? <TerminalComposer sessionId={sessionId} send={data.send} session={session} state={state} /> : null}
           <KeyboardSpacer />

@@ -1,15 +1,17 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Clipboard from 'expo-clipboard';
-import { memo, useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Markdown, { MarkdownIt, renderRules, type ASTNode, type RenderRules } from 'react-native-markdown-display';
 
+import { scaleTextStyles } from '@/editor/font';
 import { headingAnchors } from '@/files/heading-anchors';
 import { taskLists } from '@/files/task-lists';
-import { localLinkPath, looksLikePath } from '@/sessions/file-refs';
+import { localLinkPath, looksLikePath, pathsInText } from '@/sessions/file-refs';
 import { parseMarkdownLink } from '@/shared/vendor/markdown-links';
 import { colors, spacing } from '@/theme';
-import { useOpenFile } from './OpenFile';
+import { HScroll } from './HScroll';
+import { useFileKnown, useOpenFile } from './OpenFile';
 
 // The platform's monospace font. The terminal's bundled font is a woff2
 // inside its WebView page, which Android cannot load as an app font.
@@ -33,20 +35,53 @@ export function CodeCard({ code, language }: { code: string; language?: string }
           <Text style={styles.copyText}>{copied ? 'Copied' : 'Copy'}</Text>
         </Pressable>
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.codeBody}>
+      <HScroll contentContainerStyle={styles.codeBody} fadeColor={CODE_BACKGROUND}>
         <Text style={styles.codeText} selectable>{code}</Text>
-      </ScrollView>
+      </HScroll>
     </View>
   );
 }
 
-const COLUMN = 120;
-const MIN_TABLE = 300;
+// A table's columns are as wide as their longest cell asks, between these
+// (dp, padding included); a longer cell wraps.
+const MIN_COLUMN = 64;
+const MAX_COLUMN = 260;
+const CHAR_WIDTH = 7.6;
+const CELL_PADDING = spacing.md * 2;
 
-function columnsOf(table: ASTNode): number {
-  let most = 1;
-  for (const part of table.children || []) for (const row of part.children || []) most = Math.max(most, row.children?.length || 0);
-  return most;
+function textOf(node: ASTNode): string {
+  return (node.content || '') + (node.children || []).map(textOf).join('');
+}
+
+/**
+ * How wide each column of a markdown table wants to be, from the longest
+ * text in it, and the whole table: `width` at least, wider (to scroll
+ * sideways) when its columns do not fit. The columns share what is left.
+ */
+export function tableColumns(table: ASTNode, width: number): { columns: number[]; total: number } {
+  const columns: number[] = [];
+  for (const part of table.children || []) {
+    for (const row of part.children || []) {
+      (row.children || []).forEach((cell, i) => {
+        const longest = Math.max(0, ...textOf(cell).split('\n').map((line) => line.trim().length));
+        const wanted = Math.min(MAX_COLUMN, Math.max(MIN_COLUMN, Math.ceil(longest * CHAR_WIDTH) + CELL_PADDING));
+        columns[i] = Math.max(columns[i] || 0, wanted);
+      });
+    }
+  }
+  const sum = columns.reduce((all, column) => all + column, 0);
+  return { columns, total: Math.max(width, sum) };
+}
+
+const layouts = new WeakMap<ASTNode, { width: number; columns: number[]; total: number }>();
+
+/** tableColumns, once per table and width. */
+function layoutOf(table: ASTNode, width: number) {
+  const known = layouts.get(table);
+  if (known && known.width === width) return known;
+  const layout = { width, ...tableColumns(table, width) };
+  layouts.set(table, layout);
+  return layout;
 }
 
 const trimEnd = (text: string) => (text.endsWith('\n') ? text.slice(0, -1) : text);
@@ -103,31 +138,71 @@ export function fileLinkPress(openFile: OpenFile, showSection?: (section: string
 }
 
 /**
+ * A path in plain text: a link once the computer has found the file (a
+ * name like `Node.js` stays text), opened with `openFile`.
+ */
+function FileName({ text, openFile, style }: { text: string; openFile: NonNullable<OpenFile>; style: any }) {
+  const known = useFileKnown(text);
+  if (!known) return <Text style={style}>{text}</Text>;
+  return <Text style={[style, styles.pathText]} onPress={() => openFile(text)} accessibilityRole="link" accessibilityHint="Opens the file">{text}</Text>;
+}
+
+/** Plain text with the files it names (`ChatView.tsx`, `src/app.ts:12`) as links to open them. */
+export function pathTextRule(openFile: OpenFile): NonNullable<RenderRules['text']> {
+  return function text(node, _children, parent, mdStyles, inheritedStyles = {}) {
+    const style = [inheritedStyles, mdStyles.text];
+    // A link's own text is the link already.
+    const parts = openFile && !parent.some((ancestor) => ancestor.type === 'link') ? pathsInText(node.content) : null;
+    if (!parts || parts.every((part) => typeof part === 'string')) return <Text key={node.key} style={style}>{node.content}</Text>;
+    return (
+      <Text key={node.key} style={style}>
+        {parts.map((part, i) => (typeof part === 'string' ? part : <FileName key={i} text={part.path} openFile={openFile!} style={style} />))}
+      </Text>
+    );
+  };
+}
+
+/**
  * The markdown parts the chat draws itself: code blocks as cards, tables
- * that scroll sideways, `code` that names a file as a link to open it, and
- * task lists with checkboxes.
+ * that scroll sideways when they do not fit (each column as wide as its
+ * text asks), `code` and plain text that name a file as links to open it,
+ * and task lists with checkboxes.
  */
 function chatRules(width: number, openFile: OpenFile): RenderRules {
+  const cell = (node: ASTNode, children: ReactNode[], parent: ASTNode[], style: any) => {
+    const table = parent.find((ancestor) => ancestor.type === 'table');
+    const column = table ? layoutOf(table, width).columns[node.index] : undefined;
+    return <View key={node.key} style={[style, column ? { flex: column } : null]}>{children}</View>;
+  };
   return {
     code_inline: pathCodeRule(openFile),
+    text: pathTextRule(openFile),
     list_item: taskItemRule,
     fence: (node) => <CodeCard key={node.key} code={trimEnd(node.content)} language={(node as ASTNode & { sourceInfo?: string }).sourceInfo?.trim().split(/\s+/)[0]} />,
     code_block: (node) => <CodeCard key={node.key} code={trimEnd(node.content)} />,
     table: (node, children, _parent, mdStyles) => (
-      <ScrollView key={node.key} horizontal showsHorizontalScrollIndicator={false} style={styles.tableScroll}>
-        <View style={[mdStyles._VIEW_SAFE_table, { width: Math.max(width, columnsOf(node) * COLUMN, MIN_TABLE) }]}>{children}</View>
-      </ScrollView>
+      <HScroll key={node.key} style={styles.tableScroll}>
+        <View style={[mdStyles._VIEW_SAFE_table, { width: layoutOf(node, width).total }]}>{children}</View>
+      </HScroll>
     ),
+    th: (node, children, parent, mdStyles) => cell(node, children, parent, mdStyles._VIEW_SAFE_th),
+    td: (node, children, parent, mdStyles) => cell(node, children, parent, mdStyles._VIEW_SAFE_td),
   };
 }
 
-/** An assistant message: Claude's markdown at phone sizes, `width` wide. Paths to files open them. */
-export const ChatMarkdown = memo(function ChatMarkdown({ text, width }: { text: string; width: number }) {
+/**
+ * An assistant message: Claude's markdown at phone sizes, `width` wide
+ * (`small`: smaller text, for a summary). Paths to files open them.
+ */
+export const ChatMarkdown = memo(function ChatMarkdown({ text, width, small = false }: { text: string; width: number; small?: boolean }) {
   const openFile = useOpenFile();
   const rules = useMemo(() => chatRules(width, openFile), [width, openFile]);
   const onLinkPress = useMemo(() => fileLinkPress(openFile), [openFile]);
-  return <Markdown style={markdown} rules={rules} onLinkPress={onLinkPress} markdownit={markdownParser}>{text}</Markdown>;
+  return <Markdown style={small ? smallMarkdown : markdown} rules={rules} onLinkPress={onLinkPress} markdownit={markdownParser}>{text}</Markdown>;
 });
+
+// The code card's background: rgba(0,0,0,0.3) over the chat's, as one color for the fades.
+const CODE_BACKGROUND = '#0c0c11';
 
 const styles = StyleSheet.create({
   code: { marginVertical: spacing.sm, borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.3)', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, overflow: 'hidden' },
@@ -139,6 +214,7 @@ const styles = StyleSheet.create({
   codeText: { color: colors.text, fontFamily: mono, fontSize: 12, lineHeight: 18 },
   tableScroll: { marginVertical: spacing.sm },
   pathCode: { color: colors.accent, textDecorationLine: 'underline' },
+  pathText: { color: colors.accent },
   // On the first line of the item (the body's line is 22 high).
   taskBox: { height: 22, justifyContent: 'center', marginLeft: 2, marginRight: 8 },
 });
@@ -166,3 +242,5 @@ const markdown = StyleSheet.create({
   th: { flex: 1, paddingHorizontal: spacing.md, paddingVertical: 9 },
   td: { flex: 1, paddingHorizontal: spacing.md, paddingVertical: 9 },
 });
+
+const smallMarkdown = StyleSheet.create(scaleTextStyles(markdown, 13 / 15));

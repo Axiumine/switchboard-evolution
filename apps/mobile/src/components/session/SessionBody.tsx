@@ -69,7 +69,7 @@ export function SessionBody({ data, view, onView, terminalOpened, onResume, onFo
             importantForAccessibility={shown === 'terminal' ? 'auto' : 'no-hide-descendants'}
             accessibilityElementsHidden={shown !== 'terminal'}
           >
-            <TerminalView key={sessionId} sessionId={sessionId} visible={visible && shown === 'terminal'} />
+            <TerminalView key={sessionId} sessionId={sessionId} visible={visible && shown === 'terminal'} cwd={session?.projectPath} />
           </View>
         ) : null}
         {shown === 'chat' ? <ChatView items={transcript.items} error={transcript.error} state={state} loading={transcript.loading} cwd={session?.projectPath} earlier={transcript.earlier} /> : null}

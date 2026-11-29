@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 
 import { groupTools, type ChatRow } from '../chat-groups';
-import { homeShort, isFolderPath, localLinkPath, looksLikePath, planOf, planTitle, stripLocation, toolFilePath } from '../file-refs';
+import { homeShort, isFolderPath, localLinkPath, looksLikePath, pathsInText, planOf, planTitle, stripLocation, toolFilePath } from '../file-refs';
 import type { ChatItem } from '../transcript';
 
 type Tool = Extract<ChatItem, { kind: 'tool' }>;
@@ -104,4 +104,12 @@ describe('the plan of plan mode', () => {
     const items: ChatItem[] = [tool('r1', 'Read', { file_path: '/a' }, 'x'), tool('r2', 'Read', { file_path: '/b' }, 'x'), tool('w', 'Write', { file_path: file }, 'ok'), tool('p', 'ExitPlanMode', { plan, planFilePath: file })];
     expect(groupTools(items).map(shape)).toEqual(['tools(r1,r2,w)', 'p*']);
   });
+});
+
+it('plain text gives the paths it names, the punctuation around them left as text', () => {
+  expect(pathsInText('See src/app.ts:12.')).toEqual(['See ', { path: 'src/app.ts:12' }, '.']);
+  expect(pathsInText('(ChatView.tsx and "file-refs.ts"), done')).toEqual(['(', { path: 'ChatView.tsx' }, ' and "', { path: 'file-refs.ts' }, '"), done']);
+  expect(pathsInText('No paths: useState, 0.0.0.0, https://example.com/a.md')).toEqual(['No paths: useState, 0.0.0.0, https://example.com/a.md']);
+  expect(pathsInText('package.json')).toEqual([{ path: 'package.json' }]);
+  expect(pathsInText('')).toEqual([]);
 });
