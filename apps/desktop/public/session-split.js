@@ -1,8 +1,11 @@
 // --- Split: a new session beside this one ---
 // Split never shows the same session twice: it starts a new session in the
-// same folder, project and track, with what the session was launched with
-// (its CLI, model, permissions…), and puts it in a pane beside it. A plain
-// terminal splits into a new terminal in the same folder.
+// same folder, project and track, and puts it in a pane beside it. What it
+// starts is the split's `kind` (splitKindItems lists them in the menus):
+// like this session (the default: what it was launched with, its CLI, model,
+// permissions…; a plain terminal splits into a new terminal), another CLI with
+// the folder's defaults, a plain terminal, or a CLI set up in the New session
+// form ("configure…").
 //
 // What each session was launched with is remembered here, through a one-line
 // hook in launchNewSession (app.js): sessionLaunchSpecs.v1, at most 200, the
@@ -19,7 +22,8 @@
 // resolveDefaultSessionOptions, launchTerminalSession, showNewSessionDialog
 // (dialogs.js); SessionConfig (session-config.js); placeTileSplit, TILE_ICONS,
 // tileState (tile-view.js); sessionWindowMenuItems (session-window-host.js);
-// ICONS (icons.js). The view's and the icons' are typeof guarded, so the logic
+// ICONS (icons.js); LAUNCH_CLIS, harnessLabel, harnessIcon, cliIconClass
+// (utils.js). The view's and the icons' are typeof guarded, so the logic
 // runs without a page (test/session-split.test.js).
 
 const SESSION_LAUNCH_SPECS_KEY = 'sessionLaunchSpecs.v1';
@@ -107,16 +111,51 @@ function defaultSplitPlace(targetId, { direction, scope }) {
   };
 }
 
+/** Where a split of `session` runs: its folder, project and track (the folder it was launched in when it has none). */
+function splitTargetFor(session) {
+  const project = launchSpecTarget(session);
+  const spec = readLaunchSpecs()[session.sessionId];
+  if (!project.projectPath && spec) project.projectPath = spec.project.projectPath;
+  return project;
+}
+
+/**
+ * A split's kind as it can be used: null (like the session split), { runtime }
+ * (that CLI with the folder's defaults), { terminal: true }, or { runtime,
+ * configure: true } (the New session form). Anything else is null.
+ */
+function normalizeSplitKind(kind) {
+  if (!isLaunchSpecObject(kind)) return null;
+  if (kind.terminal === true) return { terminal: true };
+  const clis = typeof LAUNCH_CLIS !== 'undefined' ? LAUNCH_CLIS : ['claude', 'codex', 'opencode'];
+  if (typeof kind.runtime !== 'string' || !clis.includes(kind.runtime)) return null;
+  return kind.configure === true ? { runtime: kind.runtime, configure: true } : { runtime: kind.runtime };
+}
+
 /**
  * Starts a session beside `id` without taking the screen, then `place(newId)`.
- * Resolves the new id, or null when nothing was started.
+ * `kind` says what it starts (normalizeSplitKind); a "configure…" one opens the
+ * New session form, and what it starts is placed the same way. Resolves the
+ * new id, or null when nothing was started (or the form is open).
  */
-async function splitSession(id, { direction = 'auto', scope = 'main', place } = {}) {
+async function splitSession(id, { direction = 'auto', scope = 'main', place, kind = null } = {}) {
   const session = splitSourceSession(id);
   if (!session) return null;
+  const chosen = normalizeSplitKind(kind);
+  if (chosen?.configure) {
+    await splitSessionWithConfiguration(id, { direction, scope, place, runtime: chosen.runtime });
+    return null;
+  }
   let newId;
-  if (session.type === 'terminal') {
-    newId = await launchTerminalSession(launchSpecTarget(session), { show: false });
+  if (chosen?.terminal || (!chosen && session.type === 'terminal')) {
+    newId = await launchTerminalSession(splitTargetFor(session), { show: false });
+  } else if (chosen) {
+    const project = splitTargetFor(session);
+    const options = { ...(await resolveDefaultSessionOptions(project)) };
+    delete options.projectId;
+    delete options.trackId;
+    options.runtime = chosen.runtime;
+    newId = await launchNewSession(project, options, { focus: false });
   } else {
     const { project, options } = await splitSpecFor(session);
     newId = await launchNewSession(project, options, { focus: false });
@@ -137,16 +176,31 @@ function splitFormOverrides(runtime, options) {
   return overrides;
 }
 
-/** "New split session with configuration…": the dialog, filled; the session it starts goes beside `id`. */
-async function splitSessionWithConfiguration(id, { direction = 'auto', scope = 'main', place } = {}) {
+/**
+ * A split's "configure…": the New session form for `runtime` (the session's
+ * own CLI when left out); the session it starts goes beside `id`. For the
+ * session's own CLI the form is filled in with what it was launched with; for
+ * another, with the folder's defaults.
+ */
+async function splitSessionWithConfiguration(id, { direction = 'auto', scope = 'main', place, runtime } = {}) {
   const session = splitSourceSession(id);
   if (!session) return;
-  if (session.type === 'terminal') { await splitSession(id, { direction, scope, place }); return; }
-  const { project, options } = await splitSpecFor(session);
+  const own = session.type !== 'terminal' ? session.runtime || 'claude' : null;
+  const cli = runtime || own;
+  if (!cli) { await splitSession(id, { direction, scope, place }); return; }
   const put = place || defaultSplitPlace(id, { direction, scope });
-  // Like a plain split, it runs where the session runs unless a worktree is asked for.
-  const overrides = splitFormOverrides(options.runtime, { ...options, worktree: false });
-  await showNewSessionDialog(project, options.runtime, {
+  let project;
+  let overrides;
+  if (cli === own) {
+    const spec = await splitSpecFor(session);
+    project = spec.project;
+    // Like a plain split, it runs where the session runs unless a worktree is asked for.
+    overrides = splitFormOverrides(spec.options.runtime, { ...spec.options, worktree: false });
+  } else {
+    project = splitTargetFor(session);
+    overrides = splitFormOverrides(cli, { worktree: false });
+  }
+  await showNewSessionDialog(project, cli, {
     overrides,
     onStart: chosen => Promise.resolve()
       .then(() => launchNewSession(project, chosen, { focus: false }))
@@ -156,10 +210,34 @@ async function splitSessionWithConfiguration(id, { direction = 'auto', scope = '
 }
 
 /**
- * Split, Split right, Split down and New split session with configuration…, for
- * a session's menu, then Open in new window. Each item (its separator too) is
- * marked `splitItem`: the Session Overview puts its own in their place
- * (session-overview-dock.js, session-overview.js).
+ * What a split can start, as menu items that call start(kind): "Like this
+ * session", each CLI with the folder's defaults and Terminal, then each CLI's
+ * "configure…" (the New session form). The same in every split menu and
+ * behind every Split button.
+ */
+function splitKindItems(session, start) {
+  const clis = typeof LAUNCH_CLIS !== 'undefined' ? LAUNCH_CLIS : ['claude', 'codex', 'opencode'];
+  const label = cli => (typeof harnessLabel === 'function' ? harnessLabel(cli) : cli);
+  const cliIcon = cli => (typeof harnessIcon === 'function'
+    ? harnessIcon(cli, 14, typeof cliIconClass === 'function' ? cliIconClass(cli) : '') : '');
+  const terminalIcon = typeof ICONS !== 'undefined' && typeof ICONS.terminal === 'function' ? ICONS.terminal(14) : '';
+  const isTerminal = session?.type === 'terminal';
+  const own = isTerminal ? 'Terminal' : label(session?.runtime || 'claude');
+  return [
+    { label: 'Like this session', hint: own, icon: isTerminal ? terminalIcon : cliIcon(session?.runtime || 'claude'), onClick: () => start(null) },
+    { sep: true },
+    ...clis.map(cli => ({ label: label(cli), icon: cliIcon(cli), onClick: () => start({ runtime: cli }) })),
+    { label: 'Terminal', icon: terminalIcon, onClick: () => start({ terminal: true }) },
+    { sep: true },
+    ...clis.map(cli => ({ label: `${label(cli)}, configure…`, muted: true, onClick: () => start({ runtime: cli, configure: true }) })),
+  ];
+}
+
+/**
+ * Split, Split right and Split down, each with what the split starts in a
+ * submenu (splitKindItems), for a session's menu, then Open in new window.
+ * Each item (its separator too) is marked `splitItem`: the Session Overview
+ * puts its own in their place (session-overview-dock.js, session-overview.js).
  */
 function splitMenuItems(session) {
   if (!session?.sessionId || session.archived) return [];
@@ -170,18 +248,12 @@ function splitMenuItems(session) {
   const icon = (name, size = 14) => (typeof TILE_ICONS !== 'undefined' && TILE_ICONS[name] ? TILE_ICONS[name](size) : '');
   const run = (label, start) => () => Promise.resolve().then(start)
     .catch(err => console.warn(`[split] ${label} failed:`, err));
-  const items = [
-    { label: 'Split', icon: icon('split'), onClick: run('Split', () => splitSession(id, { scope })) },
-    { label: 'Split right', icon: icon('splitRight'), onClick: run('Split right', () => splitSession(id, { direction: 'right', scope })) },
-    { label: 'Split down', icon: icon('splitDown'), onClick: run('Split down', () => splitSession(id, { direction: 'down', scope })) },
-  ];
-  if (session.type !== 'terminal') {
-    items.push({
-      label: 'New split session with configuration…',
-      icon: typeof ICONS !== 'undefined' ? ICONS.launchConfig(14) : '',
-      onClick: run('Split with configuration', () => splitSessionWithConfiguration(id, { scope })),
-    });
-  }
+  const split = (label, direction) => ({
+    label,
+    icon: icon(direction === 'right' ? 'splitRight' : direction === 'down' ? 'splitDown' : 'split'),
+    submenu: splitKindItems(session, kind => run(label, () => splitSession(id, { direction, scope, kind }))()),
+  });
+  const items = [split('Split', 'auto'), split('Split right', 'right'), split('Split down', 'down')];
   // Open in new window, or Show window and Bring back (session-window-host.js).
   if (typeof sessionWindowMenuItems === 'function') items.push(...sessionWindowMenuItems(session));
   return [...items, { sep: true }].map(item => ({ ...item, splitItem: true }));

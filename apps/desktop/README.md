@@ -137,7 +137,12 @@ Selecting the **Sessions** tab opens the **Session Overview**, a page of its own
 
 ### Split panes
 
-A session's page can hold other sessions beside it, in panes, as in tmux. **Split** (in the terminal header, in a pane's header, or in the session's menu) halves the pane along its longer side: side by side the first time, then the half you split stacked, and so on. The new half starts a **new session like this one**: the same CLI, folder, project and track, and the launch options it was started with, without its worktree, fork or resume. Splitting a plain terminal opens another terminal in the same folder. The session's menu also has **Split right**, **Split down** and, for an agent, **New split session with configuration…**, which opens the New session form filled in like this session and puts what it starts in the split.
+A session's page can hold other sessions beside it, in panes, as in tmux. **Split** (in the terminal header, in a pane's header, or in the session's menu) halves the pane along its longer side: side by side the first time, then the half you split stacked, and so on; the session's menu also has **Split right** and **Split down**. Each of them asks what the new half starts, in the same folder, project and track:
+
+- **Like this session**: the same CLI and the launch options it was started with, without its worktree, fork or resume (a plain terminal: another terminal);
+- **Claude Code**, **Codex**, **OpenCode**: that CLI with the folder's defaults;
+- **Terminal**: a plain terminal;
+- **Claude Code, configure…** (and the others): the New session form for that CLI, filled in like this session when it is the same CLI, and what it starts goes into the split.
 
 ![Split panes](build/screenshot-split.png)
 

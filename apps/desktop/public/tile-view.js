@@ -291,6 +291,13 @@ function runTileAction(label, action) {
   Promise.resolve().then(action).catch(err => console.warn(`[tiles] ${label} failed:`, err));
 }
 
+/** A Split button's menu: what the split of session `id` starts (session-split.js), each calling start(kind). */
+function tileSplitKindItems(id, start) {
+  const session = tileSessionOf(id);
+  if (!session || typeof splitKindItems !== 'function') return [];
+  return splitKindItems(session, kind => runTileAction('Split', () => start(kind)));
+}
+
 /** A pane's menu (⋯ and right click on its header): Maximize, Remove from split, then the session's own. */
 function tilePaneMenuItems(id) {
   const session = tileSessionOf(id);
@@ -308,6 +315,7 @@ function tilePaneFor(id) {
   if (existing) return existing;
   const pane = createTilePane(id, {
     split: paneId => runTileAction('Split', () => splitSession(paneId, { scope: tileState.scope })),
+    splitMenu: paneId => tileSplitKindItems(paneId, kind => splitSession(paneId, { scope: tileState.scope, kind })),
     maximize: toggleTileZoom,
     remove: removeFromSplit,
     menu: tilePaneMenuItems,
@@ -376,7 +384,12 @@ function createTilePane(id, actions) {
       paintTilePaneState(pane, paneId(), pane.querySelector('.tile-btn-max').classList.contains('active'));
     })),
     tileButton('tile-btn-window', 'Open in new window', icon('popOut', 12), () => popOutTilePane(paneId())),
-    tileButton('tile-btn-split', 'Split', TILE_ICONS.split(12), () => actions.split(paneId())),
+    tileButton('tile-btn-split', 'Split', TILE_ICONS.split(12), button => {
+      // What the split starts (session-split.js splitKindItems), or straight away without that menu.
+      const items = typeof actions.splitMenu === 'function' ? actions.splitMenu(paneId()) : null;
+      if (items?.length) showContextMenu(items, { anchor: button });
+      else actions.split(paneId());
+    }),
     tileButton('tile-btn-max', 'Maximize', TILE_ICONS.maximize(12), () => actions.maximize(paneId())),
     tileButton('tile-btn-remove', 'Remove from split', TILE_ICONS.remove(12), () => actions.remove(paneId())),
     tileButton('tile-btn-stop', 'Stop session', '<svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1"/></svg>', () => {
@@ -941,8 +954,12 @@ function installTileHeaderButtons() {
     el.addEventListener('click', onClick);
     return el;
   };
-  tileState.headerSplit = button('terminal-split-btn', 'Split', TILE_ICONS.split(15), () => {
-    if (tileHeaderSession()) runTileAction('Split', () => splitSession(activeSessionId, { scope: tileState.scope }));
+  tileState.headerSplit = button('terminal-split-btn', 'Split', TILE_ICONS.split(15), e => {
+    if (!tileHeaderSession()) return;
+    const id = activeSessionId;
+    const items = tileSplitKindItems(id, kind => splitSession(id, { scope: tileState.scope, kind }));
+    if (items.length) showContextMenu(items, { anchor: e.currentTarget });
+    else runTileAction('Split', () => splitSession(id, { scope: tileState.scope }));
   });
   tileState.headerPopOut = button('terminal-popout-btn', 'Open in new window', typeof ICONS !== 'undefined' ? ICONS.popOut(15) : '', popOutFromHeader);
   // ⋯ last: the session's menu, with Split, Split right, Split down and the rest.
