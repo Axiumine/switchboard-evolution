@@ -1,10 +1,11 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { ChatItem } from '@/sessions/transcript';
 import { colors, spacing } from '@/theme';
 import { ChatMarkdown, mono } from './ChatMarkdown';
+import { LongPressContext } from './HScroll';
 import { ImageTiles } from './ImageTiles';
 
 // A long press shows the message's menu, after the time the design uses everywhere.
@@ -31,10 +32,15 @@ export function UserBubble({ item, maxWidth, onLongPress }: { item: Extract<Chat
 
 /** What Claude wrote: no bubble, the whole width, as markdown. */
 export function AssistantMessage({ item, width, onLongPress }: { item: Extract<ChatItem, { kind: 'assistant' }>; width: number } & Copyable) {
+  const copy = useCallback(() => onLongPress(item.text), [onLongPress, item.text]);
   return (
     <Pressable onLongPress={() => onLongPress(item.text)} delayLongPress={LONG_PRESS_MS} style={styles.assistant} accessibilityHint="Long press to copy">
       {item.images ? <ImageTiles images={item.images} width={Math.min(width, 300)} /> : null}
-      {item.text ? <ChatMarkdown text={item.text} width={width} /> : null}
+      {item.text ? (
+        <LongPressContext.Provider value={copy}>
+          <ChatMarkdown text={item.text} width={width} />
+        </LongPressContext.Provider>
+      ) : null}
     </Pressable>
   );
 }
@@ -72,6 +78,7 @@ export function summaryBody(text: string): string {
  */
 export function CompactSummary({ item, width, onLongPress }: { item: Extract<ChatItem, { kind: 'compact' }>; width: number } & Copyable) {
   const [open, setOpen] = useState(false);
+  const copy = useCallback(() => onLongPress(item.text), [onLongPress, item.text]);
   const body = summaryBody(item.text);
   return (
     <Pressable onLongPress={() => onLongPress(item.text)} delayLongPress={LONG_PRESS_MS} style={styles.summary} accessibilityHint="Long press to copy">
@@ -80,7 +87,11 @@ export function CompactSummary({ item, width, onLongPress }: { item: Extract<Cha
         <Text style={styles.summaryTitle} accessibilityRole="header">Conversation compacted</Text>
       </View>
       {open
-        ? <ChatMarkdown text={body} width={width - SUMMARY_PADDING * 2} small />
+        ? (
+          <LongPressContext.Provider value={copy}>
+            <ChatMarkdown text={body} width={width - SUMMARY_PADDING * 2} small />
+          </LongPressContext.Provider>
+        )
         : <Text style={styles.summaryText} numberOfLines={SUMMARY_LINES}>{body}</Text>}
       <Pressable
         onPress={() => setOpen(!open)}

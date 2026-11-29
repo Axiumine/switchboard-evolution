@@ -6,6 +6,7 @@ import type { ToolItem } from '@/sessions/chat-groups';
 import { homeShort, type PlanRef } from '@/sessions/file-refs';
 import { colors, spacing } from '@/theme';
 import { ChatMarkdown, mono } from './ChatMarkdown';
+import { LongPressContext } from './HScroll';
 import { useOpenFile } from './OpenFile';
 
 const PADDING = spacing.md;
@@ -48,7 +49,13 @@ export function PlanCard({ tool, plan, waiting, width, onLongPress }: {
       </View>
       <Text style={styles.title} numberOfLines={3}>{plan.title}</Text>
       {plan.file ? <Text style={styles.file} numberOfLines={1} ellipsizeMode="middle">{homeShort(plan.file)}</Text> : null}
-      {reading ? <View style={styles.body}><ChatMarkdown text={plan.text} width={width - PADDING * 2} /></View> : null}
+      {reading ? (
+        <View style={styles.body}>
+          <LongPressContext.Provider value={plan.text ? () => onLongPress(plan.text) : null}>
+            <ChatMarkdown text={plan.text} width={width - PADDING * 2} />
+          </LongPressContext.Provider>
+        </View>
+      ) : null}
       <View style={styles.actions}>
         {plan.file && openFile ? (
           <Pressable onPress={() => openFile(plan.file!)} style={({ pressed }) => [styles.button, styles.primary, pressed && styles.pressed]} accessibilityRole="button">
