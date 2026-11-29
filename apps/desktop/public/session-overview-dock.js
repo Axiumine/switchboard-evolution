@@ -28,7 +28,7 @@
 // (tile-layout-model.js); mountTileTree, createTilePane, paintTilePaneHeader,
 // disposeTilePane, tileRectOf, tileSessionOf, runTileAction, isTileFocusKey,
 // TILE_KEY_DIRECTIONS, TILE_ICONS, TILE_DOTS_MS (tile-view.js); splitSession,
-// splitSessionWithConfiguration (session-split.js); ovState,
+// splitKindItems (session-split.js); tileSplitKindItems (tile-view.js); ovState,
 // ensureOverviewPrefs, isSessionOverviewOpen, sessionOverviewUnavailable,
 // refreshSessionOverview, scheduleOverviewRefresh, selectOverviewCard,
 // overviewFocus, toggleOverviewMaximize, overviewCardMenuItems
@@ -129,8 +129,8 @@ function placeInOverviewDock(targetId, direction = 'auto') {
 }
 
 /** A docked pane's Split, Split right and Split down: a new session beside it. */
-function splitOverviewDockPane(id, direction = 'auto') {
-  runTileAction('Split', () => splitSession(id, { direction, scope: 'overview', place: placeInOverviewDock(id, direction) }));
+function splitOverviewDockPane(id, direction = 'auto', kind = null) {
+  runTileAction('Split', () => splitSession(id, { direction, scope: 'overview', place: placeInOverviewDock(id, direction), kind }));
 }
 
 // ---- Menus (overviewCardMenuItems, session-overview.js) ----
@@ -144,9 +144,10 @@ function overviewDockMenuItems(session) {
 
 /**
  * The page's splits, in place of the Session tab's (splitMenuItems): a card's
- * Split docks it, and a session started from it with "New split session with
- * configuration…" is docked beside the cards; a docked pane's splits start a
- * new session beside it, in the dock. A closed card has none.
+ * Split docks it, and its "New split session" starts one (of the kind chosen
+ * in its submenu, splitKindItems) docked beside the cards; a docked pane's
+ * Split, Split right and Split down start a new session of the kind chosen
+ * beside it, in the dock. A closed card has none.
  */
 function overviewSplitMenuItems(session) {
   const id = session?.sessionId;
@@ -154,21 +155,21 @@ function overviewSplitMenuItems(session) {
   const docked = isOverviewDocked(id);
   if (!docked && !openSessions.has(id)) return [];
   const icon = name => TILE_ICONS[name](14);
+  const kinds = start => (typeof splitKindItems === 'function' ? splitKindItems(session, start) : []);
   const items = docked
     ? [
-      { label: 'Split', icon: icon('split'), onClick: () => splitOverviewDockPane(id) },
-      { label: 'Split right', icon: icon('splitRight'), onClick: () => splitOverviewDockPane(id, 'right') },
-      { label: 'Split down', icon: icon('splitDown'), onClick: () => splitOverviewDockPane(id, 'down') },
+      { label: 'Split', icon: icon('split'), submenu: kinds(kind => splitOverviewDockPane(id, 'auto', kind)) },
+      { label: 'Split right', icon: icon('splitRight'), submenu: kinds(kind => splitOverviewDockPane(id, 'right', kind)) },
+      { label: 'Split down', icon: icon('splitDown'), submenu: kinds(kind => splitOverviewDockPane(id, 'down', kind)) },
     ]
-    : [{ label: 'Split', icon: icon('split'), onClick: () => dockInOverview(id) }];
-  if (session.type !== 'terminal') {
-    const place = docked ? placeInOverviewDock(id) : newId => dockInOverview(newId);
-    items.push({
-      label: 'New split session with configuration…',
-      icon: typeof ICONS !== 'undefined' ? ICONS.launchConfig(14) : '',
-      onClick: () => runTileAction('Split with configuration', () => splitSessionWithConfiguration(id, { scope: 'overview', place })),
-    });
-  }
+    : [
+      { label: 'Split', icon: icon('split'), onClick: () => dockInOverview(id) },
+      {
+        label: 'New split session',
+        icon: typeof ICONS !== 'undefined' ? ICONS.launchConfig(14) : '',
+        submenu: kinds(kind => runTileAction('New split session', () => splitSession(id, { scope: 'overview', place: newId => dockInOverview(newId), kind }))),
+      },
+    ];
   return [...items, { sep: true }];
 }
 
@@ -247,6 +248,7 @@ function overviewDockLeaf(key) {
   if (existing) return existing;
   const pane = createTilePane(key, {
     split: id => splitOverviewDockPane(id),
+    splitMenu: id => tileSplitKindItems(id, kind => splitOverviewDockPane(id, 'auto', kind)),
     maximize: toggleOverviewDockZoom,
     remove: undockFromOverview,
     menu: id => overviewCardMenuItems(tileSessionOf(id)),

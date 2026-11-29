@@ -42,6 +42,9 @@ function load({ sessions = [], storage = memoryStorage() } = {}) {
     Date: { now: () => ++clock },
     sessionMap: new Map(sessions.map(s => [s.sessionId, s])),
     openSessions: new Map(),
+    // utils.js
+    LAUNCH_CLIS: ['claude', 'codex', 'opencode'],
+    harnessLabel: id => ({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' })[id] || id,
     resolveDefaultSessionOptions: async project => { calls.defaults.push(plain(project)); return { ...DEFAULTS }; },
     launchNewSession: async (project, options, opts) => {
       calls.launched.push(plain({ project, options, opts }));
@@ -158,17 +161,94 @@ test('a plain terminal splits into a new terminal in the same folder', async () 
   assert.deepEqual(calls.placed, ['T2']);
 });
 
-test('the session menu offers the splits, the configured one only for a CLI', () => {
+test('the session menu offers Split, Split right and Split down, each with what it starts', () => {
   const { context } = load();
-  const labels = session => plain(context.splitMenuItems(session)).map(item => item.label || (item.sep ? '—' : ''));
-  assert.deepEqual(labels({ sessionId: 'S1', projectPath: APP, runtime: 'claude' }),
-    ['Split', 'Split right', 'Split down', 'New split session with configuration…', '—']);
-  assert.deepEqual(labels({ sessionId: 'T1', projectPath: APP, type: 'terminal' }), ['Split', 'Split right', 'Split down', '—']);
+  const labels = items => plain(items).map(item => item.label || (item.sep ? '—' : ''));
+  const claude = { sessionId: 'S1', projectPath: APP, runtime: 'claude' };
+  const terminal = { sessionId: 'T1', projectPath: APP, type: 'terminal' };
+  for (const session of [claude, terminal]) {
+    const items = context.splitMenuItems(session);
+    assert.deepEqual(labels(items), ['Split', 'Split right', 'Split down', '—']);
+    // No more "New split session with configuration…": each split's submenu has the kinds.
+    for (const item of items.slice(0, 3)) {
+      assert.deepEqual(labels(item.submenu), [
+        'Like this session', '—', 'Claude Code', 'Codex', 'OpenCode', 'Terminal', '—',
+        'Claude Code, configure…', 'Codex, configure…', 'OpenCode, configure…',
+      ]);
+    }
+  }
+  // "Like this session" says what that is.
+  assert.equal(context.splitMenuItems(claude)[0].submenu[0].hint, 'Claude Code');
+  assert.equal(context.splitMenuItems(terminal)[0].submenu[0].hint, 'Terminal');
   // Marked, so the Session Overview can put its own in their place.
-  assert.ok(context.splitMenuItems({ sessionId: 'S1', projectPath: APP, runtime: 'claude' }).every(item => item.splitItem === true));
+  assert.ok(context.splitMenuItems(claude).every(item => item.splitItem === true));
   // Nothing for an archived session (its pane would be pruned) or no session.
-  assert.deepEqual(labels({ sessionId: 'S4', projectPath: APP, archived: 1 }), []);
-  assert.deepEqual(labels(null), []);
+  assert.deepEqual(labels(context.splitMenuItems({ sessionId: 'S4', projectPath: APP, archived: 1 })), []);
+  assert.deepEqual(labels(context.splitMenuItems(null)), []);
+});
+
+test('each kind in a split\'s submenu starts that kind, in the direction of its split', async () => {
+  const session = { sessionId: 'S1', projectPath: APP, projectId: 'p', trackId: 't', runtime: 'claude' };
+  const { context, calls } = load({ sessions: [session] });
+  const started = [];
+  context.splitSession = (id, options) => { started.push(plain({ id, ...options })); return Promise.resolve('X'); };
+  const down = context.splitMenuItems(session)[2].submenu;
+  const pick = label => down.find(item => item.label === label).onClick();
+  for (const label of ['Like this session', 'Codex', 'Terminal', 'OpenCode, configure…']) pick(label);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(started.map(s => [s.id, s.direction, s.kind]), [
+    ['S1', 'down', null],
+    ['S1', 'down', { runtime: 'codex' }],
+    ['S1', 'down', { terminal: true }],
+    ['S1', 'down', { runtime: 'opencode', configure: true }],
+  ]);
+  assert.equal(calls.launched.length, 0);
+});
+
+test('a split of another kind runs in the same folder, project and track', async () => {
+  const session = { sessionId: 'S1', projectPath: APP, projectId: 'p', trackId: 't', runtime: 'claude' };
+  const { context, calls, place } = load({ sessions: [session] });
+  context.rememberLaunchSpec('S1', { projectPath: APP, projectId: 'p', trackId: 't' }, { runtime: 'claude', model: 'opus' });
+  // Another CLI: the folder's defaults with that CLI, never this session's launch options.
+  assert.equal(await context.splitSession('S1', { kind: { runtime: 'codex' }, place }), 'NEW');
+  assert.deepEqual(calls.launched[0], {
+    project: { projectPath: APP, projectId: 'p', trackId: 't' },
+    options: { ...DEFAULTS, runtime: 'codex' },
+    opts: { focus: false },
+  });
+  // A plain terminal from an agent's session.
+  assert.equal(await context.splitSession('S1', { kind: { terminal: true }, place }), 'T2');
+  assert.deepEqual(calls.terminals[0], { project: { projectPath: APP, projectId: 'p', trackId: 't' }, opts: { show: false } });
+  // A terminal can split into an agent.
+  const terminal = { sessionId: 'T1', type: 'terminal', projectPath: APP, projectId: 'p' };
+  context.sessionMap.set('T1', terminal);
+  assert.equal(await context.splitSession('T1', { kind: { runtime: 'claude' }, place }), 'NEW');
+  assert.equal(calls.launched[1].options.runtime, 'claude');
+  assert.deepEqual(calls.placed, ['NEW', 'T2', 'NEW']);
+  // A kind it does not know is "like this session".
+  assert.equal(await context.splitSession('S1', { kind: { runtime: 'gpt' }, place }), 'NEW');
+  assert.equal(calls.launched[2].options.model, 'opus');
+});
+
+test('a split\'s configure… opens the New session form for that CLI, filled in only for the session\'s own', async () => {
+  const session = { sessionId: 'S1', projectPath: APP, projectId: 'p', trackId: 't', runtime: 'claude' };
+  const { context, calls, place } = load({ sessions: [session] });
+  context.rememberLaunchSpec('S1', { projectPath: APP, projectId: 'p', trackId: 't' }, { runtime: 'claude', model: 'opus' });
+  const forms = [];
+  context.SessionConfig = { normalizeOverrides: (runtime, value) => value };
+  context.showNewSessionDialog = async (project, runtime, { overrides, onStart }) => {
+    forms.push(plain({ project, runtime, overrides }));
+    await onStart({ runtime, model: 'x' });
+  };
+  assert.equal(await context.splitSession('S1', { kind: { runtime: 'codex', configure: true }, place }), null);
+  assert.equal(await context.splitSession('S1', { kind: { runtime: 'claude', configure: true }, place }), null);
+  assert.deepEqual(forms.map(f => [f.runtime, f.overrides.model ?? null, f.overrides.worktree]), [
+    ['codex', null, false],
+    ['claude', 'opus', false],
+  ]);
+  assert.deepEqual(forms[0].project, { projectPath: APP, projectId: 'p', trackId: 't' });
+  assert.deepEqual(calls.launched.map(l => l.options.runtime), ['codex', 'claude']);
+  assert.deepEqual(calls.placed, ['NEW', 'NEW']);
 });
 
 test('a plain terminal can start without being shown and gives its id', async () => {
