@@ -410,3 +410,65 @@ test('unreadable, invalid or unavailable saved layouts read as none', () => {
   assert.equal(off.layoutOf('A'), null);
   assert.deepEqual(plain(off.all()), []);
 });
+
+// ---- Dropping a session on a pane (the Sessions tab's drag and drop) ----
+
+const placeTile = (...args) => fn('placeTile')(...args);
+const tileDropSide = (...args) => fn('tileDropSide')(...args);
+
+test('a session dropped on a side of a pane takes that half', () => {
+  assert.deepEqual(plain(placeTile(leaf('A'), 'A', 'B', 'right')), split('row', leaf('A'), leaf('B')));
+  assert.deepEqual(plain(placeTile(leaf('A'), 'A', 'B', 'left')), split('row', leaf('B'), leaf('A')));
+  assert.deepEqual(plain(placeTile(leaf('A'), 'A', 'B', 'down')), split('col', leaf('A'), leaf('B')));
+  assert.deepEqual(plain(placeTile(leaf('A'), 'A', 'B', 'up')), split('col', leaf('B'), leaf('A')));
+  // Deep in a tree, only the target's leaf changes.
+  const tree = split('row', leaf('A'), split('col', leaf('B'), leaf('C')), 0.3);
+  assert.deepEqual(plain(placeTile(tree, 'C', 'D', 'left')),
+    split('row', leaf('A'), split('col', leaf('B'), split('row', leaf('D'), leaf('C'))), 0.3));
+});
+
+test('a session already in the tree moves: it leaves its place first', () => {
+  const tree = split('row', leaf('A'), split('col', leaf('B'), leaf('C')));
+  // C goes left of A: B takes the whole right side.
+  assert.deepEqual(plain(placeTile(tree, 'A', 'C', 'left')), split('row', split('row', leaf('C'), leaf('A')), leaf('B')));
+  // Swapping two neighbours: B below C.
+  assert.deepEqual(plain(placeTile(tree, 'C', 'B', 'down')), split('row', leaf('A'), split('col', leaf('C'), leaf('B'))));
+});
+
+test('a drop that cannot place changes nothing', () => {
+  const tree = split('row', leaf('A'), leaf('B'));
+  assert.deepEqual(plain(placeTile(tree, 'A', 'A', 'left')), plain(tree));
+  assert.deepEqual(plain(placeTile(tree, 'Z', 'C', 'left')), plain(tree));
+  assert.deepEqual(plain(placeTile(tree, 'A', 'C', 'middle')), plain(tree));
+  assert.equal(placeTile(null, 'A', 'B', 'left'), null);
+  // The cards leaf is no target.
+  assert.deepEqual(plain(placeTile(split('row', leaf('A'), CARDS), 'A', 'B', 'left')), split('row', split('row', leaf('B'), leaf('A')), CARDS));
+  const before = plain(tree);
+  placeTile(tree, 'B', 'A', 'down');
+  assert.deepEqual(plain(tree), before);
+});
+
+test('the drop side is the edge nearest to the pointer', () => {
+  const rect = { x: 100, y: 50, width: 400, height: 200 };
+  assert.equal(tileDropSide(rect, { x: 110, y: 150 }), 'left');
+  assert.equal(tileDropSide(rect, { x: 490, y: 150 }), 'right');
+  assert.equal(tileDropSide(rect, { x: 300, y: 55 }), 'up');
+  assert.equal(tileDropSide(rect, { x: 300, y: 245 }), 'down');
+  // Measured against the pane's own proportions: the middle of a wide pane's top half is "up".
+  assert.equal(tileDropSide(rect, { x: 300, y: 90 }), 'up');
+  assert.equal(tileDropSide(rect, { x: 180, y: 150 }), 'left');
+  // Outside the pane, or no pane: nowhere.
+  assert.equal(tileDropSide(rect, { x: 90, y: 150 }), null);
+  assert.equal(tileDropSide({ x: 0, y: 0, width: 0, height: 10 }, { x: 0, y: 5 }), null);
+  assert.equal(tileDropSide(null, { x: 0, y: 0 }), null);
+});
+
+test('the rect a drop side covers is that half of the pane', () => {
+  const tileDropRect = (...args) => plain(fn('tileDropRect')(...args));
+  const rect = { x: 100, y: 50, width: 400, height: 200 };
+  assert.deepEqual(tileDropRect(rect, 'left'), { x: 100, y: 50, width: 200, height: 200 });
+  assert.deepEqual(tileDropRect(rect, 'right'), { x: 300, y: 50, width: 200, height: 200 });
+  assert.deepEqual(tileDropRect(rect, 'up'), { x: 100, y: 50, width: 400, height: 100 });
+  assert.deepEqual(tileDropRect(rect, 'down'), { x: 100, y: 150, width: 400, height: 100 });
+  assert.equal(fn('tileDropRect')(rect, 'middle'), null);
+});

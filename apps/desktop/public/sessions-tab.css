@@ -1,0 +1,160 @@
+/* A project's Sessions tab (sessions-tab.js): the bar under the tabs, and the
+   project's Cards (the Session Overview limited to it) in #terminal-area. */
+
+/* ---- The bar ---- */
+#sessions-bar {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 38px;
+  padding: 4px 16px;
+  box-sizing: border-box;
+  background: #15151c;
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  flex-shrink: 0;
+  font-size: 12px;
+  color: #a0a0b4;
+  min-width: 0;
+}
+/* Only while the project's page is around its sessions; a session's own window has none. */
+#main.project-working #sessions-bar { display: flex; }
+body.session-window #sessions-bar { display: none !important; }
+#sessions-bar [hidden] { display: none !important; }
+
+.sb-seg {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.sb-seg button {
+  height: 26px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: #8a8aa0;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.sb-seg button + button { border-left: 1px solid rgba(255,255,255,0.08); }
+.sb-seg button:hover { color: #d0d0e0; }
+.sb-seg button.active {
+  background: rgb(from var(--accent) r g b / 0.16);
+  color: color-mix(in srgb, var(--accent) 70%, white);
+}
+
+.sb-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#sessions-bar.sb-cards .sb-split-tools,
+#sessions-bar:not(.sb-cards) .sb-cards-tools { display: none; }
+.sb-spacer { flex: 1; }
+
+.sb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 6px;
+  background: rgba(255,255,255,0.03);
+  color: #b0b0c4;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.sb-btn:hover:not(:disabled),
+.sb-btn.active { background: rgba(255,255,255,0.07); border-color: rgba(255,255,255,0.14); color: #e6e6f4; }
+.sb-btn:disabled { opacity: 0.45; cursor: default; }
+.sb-icon-btn {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 26px;
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 6px;
+  background: transparent;
+  color: #9090a8;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sb-icon-btn:hover,
+.sb-icon-btn.active { background: rgba(255,255,255,0.06); color: #d0d0e8; }
+.sb-sort { flex: 0 1 170px; min-width: 110px; height: 26px; }
+.sb-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  color: #111118;
+  background: color-mix(in srgb, var(--accent) 80%, white);
+}
+
+/* The session in focus: #terminal-header's own Commands and Improve prompt, moved here. */
+.sb-session-tools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.sb-session-tools:empty { display: none; }
+
+.sb-stop { color: #d07088; border-color: rgba(224,80,112,0.25); }
+.sb-stop:hover:not(:disabled) { color: #f0889c; background: rgba(224,80,112,0.1); border-color: rgba(224,80,112,0.4); }
+
+/* ---- Filter & view: the Session Overview's panel in a popover ---- */
+.sb-view-popover {
+  position: fixed;
+  z-index: 10020;
+  width: 300px;
+  overflow-y: auto;
+  background: #1c1c24;
+  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+}
+.ovp-in-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 16px 16px;
+  font-size: 12px;
+  color: #a0a0b4;
+}
+.ovp-in-bar [hidden] { display: none !important; }
+/* The bar has the switch, the sort and Re-sort; the project is the only place. */
+.ovp-in-bar .ovp-actions,
+.ovp-in-bar .ovp-place-field { display: none !important; }
+
+/* ---- Cards: the overview in the terminal area, under the bar ---- */
+#terminal-area.sessions-cards > #terminal-header,
+#terminal-area.sessions-cards > #terminal-split,
+#terminal-area.sessions-cards > #grid-viewer { display: none !important; }
+#session-overview.ov-in-project {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1;
+  min-height: 0;
+}
+#session-overview.ov-in-project .ov-title[hidden],
+#session-overview.ov-in-project .ov-new-btn[hidden] { display: none; }
+
+/* ---- Dragging a session into the split: the half it will take ---- */
+#session-drop-hint {
+  position: fixed;
+  z-index: 10010;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 2px solid rgb(from var(--accent) r g b / 0.7);
+  border-radius: 6px;
+  background: rgb(from var(--accent) r g b / 0.16);
+  transition: left 0.08s, top 0.08s, width 0.08s, height 0.08s;
+}
+#session-drop-hint[hidden] { display: none; }

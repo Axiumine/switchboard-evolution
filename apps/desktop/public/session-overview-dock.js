@@ -48,9 +48,23 @@ const ovDock = {
 
 const isOverviewDockId = id => typeof id === 'string' && id !== '';
 
+/**
+ * The dock saved for the page in sight: the page's own, or, in a project's
+ * Cards (sessions-tab.js), that project's. The project prefs keep one dock per
+ * project, as { projects: { id: tree } }: a session docked in one project's
+ * Cards is never drawn in another's.
+ */
+function overviewDockValue() {
+  const prefs = ensureOverviewPrefs();
+  const projectId = typeof overviewProjectScope === 'function' ? overviewProjectScope() : null;
+  if (!projectId) return prefs.dock;
+  const projects = prefs.dock && typeof prefs.dock === 'object' ? prefs.dock.projects : null;
+  return projects && typeof projects === 'object' ? projects[projectId] ?? null : null;
+}
+
 /** The saved dock as it can be drawn; null when nothing is docked. */
 function overviewDock() {
-  return parseTileDock(ensureOverviewPrefs().dock);
+  return parseTileDock(overviewDockValue());
 }
 
 function isOverviewDocked(id) {
@@ -61,9 +75,18 @@ function isOverviewDocked(id) {
 function saveOverviewDock(tree) {
   const prefs = ensureOverviewPrefs();
   const dock = parseTileDock(tree);
-  if (JSON.stringify(dock) !== JSON.stringify(prefs.dock ?? null)) {
-    prefs.dock = dock;
-    saveOverviewPrefs(localStorage, prefs);
+  if (JSON.stringify(dock) !== JSON.stringify(overviewDockValue() ?? null)) {
+    const projectId = typeof overviewProjectScope === 'function' ? overviewProjectScope() : null;
+    if (projectId) {
+      const saved = prefs.dock && typeof prefs.dock === 'object' ? prefs.dock.projects : null;
+      const projects = { ...(saved && typeof saved === 'object' ? saved : {}) };
+      if (dock) projects[projectId] = dock;
+      else delete projects[projectId];
+      prefs.dock = Object.keys(projects).length ? { projects } : null;
+    } else {
+      prefs.dock = dock;
+    }
+    saveOverviewPrefs(localStorage, prefs, overviewPrefsKey());
   }
   return dock;
 }
@@ -184,7 +207,7 @@ function unmountOverviewDock() {
  */
 function pruneOverviewDock() {
   const keep = id => openSessions.has(id) || ovState.adopted.has(id);
-  return tileIds(saveOverviewDock(parseTileDock(ensureOverviewPrefs().dock, keep)));
+  return tileIds(saveOverviewDock(parseTileDock(overviewDockValue(), keep)));
 }
 
 /** A render's last step: the dock's tree on the body, each docked terminal in its pane. */

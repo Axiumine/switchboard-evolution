@@ -168,6 +168,7 @@ test('the results bar counts what the page counts, also when closed sessions sha
     sessionEventTime: session => Date.parse(session.modified),
     visibleSessionCount: 10, sessionMaxAgeDays: 3,
     terminalsEl: {}, terminalHeader: { style: {} },
+    terminalArea: { style: {}, classList: { add() {}, remove() {} } },
     updateRunningIndicators() {},
   });
   context.window = context;
@@ -232,6 +233,7 @@ test('the results bar follows every render of the page, not only the panel\'s', 
     sessionEventTime: session => Date.parse(session.modified),
     visibleSessionCount: 10, sessionMaxAgeDays: 3,
     terminalsEl: {}, terminalHeader: { style: {} },
+    terminalArea: { style: {}, classList: { add() {}, remove() {} } },
     updateRunningIndicators() {},
   });
   context.window = context;
@@ -472,6 +474,8 @@ test('a choice made on the page shows in the panel', () => {
   const context = vm.createContext({
     localStorage: {},
     overviewPrefs: null,
+    overviewScope: null, // every session's page (a project's Sessions tab has its own scope)
+    overviewPrefsKey: () => 'overview.prefs.v1',
     ovState: { page: 0 },
     ensureOverviewPrefs: () => context.overviewPrefs,
     normalizeOverviewPrefs: prefs => prefs,

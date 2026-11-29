@@ -5,9 +5,10 @@
 //
 //   Overview  — header, then tracks as cards beside the plan, todos
 //               and folders. Settings is a second tab of the same page.
-//   Session   — opening one of its sessions keeps you in the project: the
-//               header and tabs stay, and the Session tab shows the terminal
-//               (or the messages, or a task log) under them.
+//   Sessions  — opening one of its sessions keeps you in the project: the
+//               header and tabs stay, and the Sessions tab shows the terminal
+//               (or its split, the messages, or a task log) under them, or
+//               every session of the project as cards (sessions-tab.js).
 //
 // The chevron before a project row opens a drawer under it with the
 // project's sessions, grouped by time, track or state, plus its plan and
@@ -833,6 +834,8 @@ function updateProjectStatusDots() {
   // snoozed project has no row while the shelf is closed, so the dots cannot
   // carry that change. Compare the snoozed set instead.
   if (projectSnoozedKey(currentProjectTree()?.projects || []) !== projectsUi.snoozedKey) renderProjectList();
+  // The Sessions tab's "Stop N running" and Add to split follow the sessions (sessions-tab.js).
+  if (typeof refreshSessionsBar === 'function') refreshSessionsBar();
 }
 
 // --- Sidebar: the project list ---
@@ -1592,6 +1595,10 @@ function showRememberedProjectView() {
   const project = selectedProject();
   if (project) {
     const state = projectNavigation(project);
+    if (state.tab === 'session' && !gridViewActive && typeof sessionsTabMode === 'function' && sessionsTabMode(project) === 'cards') {
+      showProjectCards(project);
+      return;
+    }
     if (state.tab === 'session' && !gridViewActive && projectTabSession(project)) {
       showSession(state.sessionId);
       return;
@@ -1610,6 +1617,8 @@ function showProjectHome() {
 
 /** Called when the user leaves the Projects tab, or the Sessions tab, which shows a project's page around its sessions. */
 function leaveProjectViews() {
+  // A project's Cards (sessions-tab.js) belong to its page: they go with it.
+  if (typeof overviewProjectScope === 'function' && overviewProjectScope()) closeSessionOverview('page');
   if (projectViewer) projectViewer.style.display = 'none';
   leaveWorking();
 }
@@ -1665,6 +1674,8 @@ function refreshProjectViews({ reason = 'project' } = {}) {
  */
 function ensureWorkingTerminalVisible(project, { refit = false } = {}) {
   if (!projectsUi.working || gridViewActive || activeTaskView || !activeSessionId) return;
+  // The project's Cards hold the terminals (sessions-tab.js).
+  if (typeof isSessionOverviewOpen === 'function' && isSessionOverviewOpen()) return;
   // The transcript occupies the same content pane as the terminal.
   if (jsonlViewer.style.display !== 'none') return;
   const entry = openSessions.get(activeSessionId);
@@ -1793,6 +1804,8 @@ function enterWorking(project, session) {
   if (session) {
     projectsUi.trackByProject[project.id] = session.trackId || 'general';
     rememberProjectSession(project, session.sessionId);
+    // A session shown on its own, or in its split: that is the tab's Split.
+    if (typeof setSessionsTabMode === 'function') setSessionsTabMode(project, 'split');
   } else {
     projectNavigation(project).tab = 'session';
   }
@@ -1807,6 +1820,8 @@ function enterWorking(project, session) {
   }
   // The drawers mark the session on screen.
   refreshProjectDrawers();
+  // The Sessions tab's bar (sessions-tab.js).
+  if (typeof syncSessionsBar === 'function') syncSessionsBar();
   if (!wasWorking) requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
 }
 
@@ -1836,6 +1851,7 @@ function leaveWorking() {
   if (!projectsUi.working) return;
   projectsUi.working = false;
   mainEl.classList.remove('project-working');
+  if (typeof syncSessionsBar === 'function') syncSessionsBar();
   requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
 }
 
@@ -1845,6 +1861,11 @@ function leaveWorking() {
  */
 function showProjectTab(project, tab) {
   if (tab === 'session') {
+    // Split or Cards, as the tab was left (sessions-tab.js).
+    if (typeof sessionsTabMode === 'function') {
+      if (sessionsTabMode(project) === 'cards') { showProjectCards(project); return; }
+      if (!projectTabSession(project) && projectHasOpenSessions(project)) { showProjectSplit(project); return; }
+    }
     const session = projectTabSession(project);
     if (session) { showSession(session.sessionId); return; }
     // The Session tab can stay on screen for a task log with no session behind it.
@@ -1952,7 +1973,8 @@ function renderOverview() {
   if (projectTab(project) === 'session' && !projectsUi.working) setProjectTab(project, 'overview');
   const tabName = projectTab(project);
   const tabSession = projectTabSession(project);
-  const showSessionTab = tabName === 'session' || !!tabSession;
+  const showSessionTab = tabName === 'session' || !!tabSession
+    || (typeof projectHasOpenSessions === 'function' && projectHasOpenSessions(project));
   const running = runningTasksFor(project);
   const sessions = projectSessionsAll(project);
   const state = groupState(sessions);
@@ -1983,7 +2005,7 @@ function renderOverview() {
       </div>
       <div class="ws-tabs">
         ${tabWithWindow('overview', `<button type="button" class="ws-tab ${tabName === 'overview' ? 'active' : ''}" data-tab="overview">Overview</button>`)}
-        ${showSessionTab ? `<button type="button" class="ws-tab ws-tab--session ${tabName === 'session' ? 'active' : ''}" data-tab="session" title="${escapeHtml(tabSession ? sessionTitle(tabSession) : 'The open session')}">Session${stateDot(sessionTabState(project), 'ws-tab-dot')}</button>` : ''}
+        ${showSessionTab ? `<button type="button" class="ws-tab ws-tab--session ${tabName === 'session' ? 'active' : ''}" data-tab="session" title="${escapeHtml(tabSession ? `The project's sessions, with ${sessionTitle(tabSession)} in focus` : 'The project\'s open sessions')}">Sessions${stateDot(sessionTabState(project), 'ws-tab-dot')}</button>` : ''}
         ${tabWithWindow('plan', `<button type="button" class="ws-tab ${tabName === 'plan' ? 'active' : ''}" data-tab="plan" title="Phases from plan-tracker.md, with the sessions that worked on them">Plan <span class="ws-tab-meta" id="ws-tab-plan-meta"></span></button>`)}
         ${tabWithWindow('todos', `<button type="button" class="ws-tab ${tabName === 'todos' ? 'active' : ''}" data-tab="todos" title="The todos from todos.md, with the sessions that worked on them">Todos <span class="ws-tab-meta" id="ws-tab-todos-meta"></span></button>`)}
         ${tabWithWindow('files', `<button type="button" class="ws-tab ${tabName === 'files' ? 'active' : ''}" data-tab="files" title="The project folder: brief, plan, todos and anything else the project keeps">Files</button>`)}

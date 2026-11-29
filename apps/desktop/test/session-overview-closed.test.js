@@ -180,6 +180,8 @@ test('closed or archived sessions switched on take their places by the sort', ()
   const context = vm.createContext({
     localStorage: {},
     overviewPrefs: null,
+    overviewScope: null, // every session's page (a project's Sessions tab has its own scope)
+    overviewPrefsKey: () => 'overview.prefs.v1',
     ovState: { page: 0 },
     ensureOverviewPrefs: () => context.overviewPrefs,
     normalizeOverviewPrefs: prefs => prefs,

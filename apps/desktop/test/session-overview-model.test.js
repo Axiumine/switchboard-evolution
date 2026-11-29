@@ -106,6 +106,20 @@ test('prefs migrate once from sessions.* and then live under overview.prefs.v1',
   assert.equal(fromRecent.group.by, 'none');
 });
 
+test('a project\'s Sessions tab keeps its own prefs, from the defaults', () => {
+  const storage = memoryStorage({ 'sessions.status': 'attention', 'overview.prefs.v1': JSON.stringify({ sort: { by: 'name' } }) });
+  const key = constant('OVERVIEW_PROJECT_PREFS_KEY');
+  assert.equal(key, 'overview.prefs.project.v1');
+  // Nothing carried over: neither the old Sessions tab's choices nor the page's.
+  assert.deepEqual(plain(fn('loadOverviewPrefs')(storage, key)), plain(constant('OVERVIEW_DEFAULTS')));
+  const prefs = plain(fn('loadOverviewPrefs')(storage, key));
+  prefs.sort.by = 'priority';
+  fn('saveOverviewPrefs')(storage, prefs, key);
+  assert.equal(plain(fn('loadOverviewPrefs')(storage, key)).sort.by, 'priority');
+  // The page's own stay as they were.
+  assert.equal(plain(fn('loadOverviewPrefs')(storage)).sort.by, 'name');
+});
+
 test('broken or old prefs fall back or clamp', () => {
   const normalize = raw => plain(fn('normalizeOverviewPrefs')(raw));
   const odd = normalize({ layout: { mode: 'mosaic', cols: 0, rows: 99 }, search: { n: 50, which: 'middle' }, filters: { clis: ['gpt', 'codex'] } });

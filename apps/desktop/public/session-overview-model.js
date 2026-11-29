@@ -7,6 +7,8 @@
 // and pinned choices), which must be loaded first.
 
 const OVERVIEW_PREFS_KEY = 'overview.prefs.v1';
+// A project's Sessions tab shows its sessions as cards with choices of its own, the same for every project.
+const OVERVIEW_PROJECT_PREFS_KEY = 'overview.prefs.project.v1';
 const OVERVIEW_CLIS = ['claude', 'codex', 'opencode', 'terminal'];
 const OVERVIEW_CLI_LABELS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', terminal: 'Terminal' };
 const OVERVIEW_LAYOUTS = [
@@ -145,10 +147,15 @@ function normalizeOverviewPrefs(raw) {
   };
 }
 
-/** The prefs saved in `storage`; without any yet, the old Sessions tab choices carried over; defaults when it throws or holds junk. */
-function loadOverviewPrefs(storage) {
+/**
+ * The prefs saved in `storage` under `key`; without any yet, the old Sessions
+ * tab choices carried over (the page's own key) or the defaults (a project's);
+ * defaults when it throws or holds junk.
+ */
+function loadOverviewPrefs(storage, key = OVERVIEW_PREFS_KEY) {
   let saved = null;
-  try { saved = storage.getItem(OVERVIEW_PREFS_KEY); } catch { return overviewDefaults(); }
+  try { saved = storage.getItem(key); } catch { return overviewDefaults(); }
+  if ((saved === null || saved === undefined) && key !== OVERVIEW_PREFS_KEY) return overviewDefaults();
   if (saved === null || saved === undefined) {
     const old = loadSessionListPrefs(storage);
     return normalizeOverviewPrefs({
@@ -160,8 +167,8 @@ function loadOverviewPrefs(storage) {
   try { return normalizeOverviewPrefs(JSON.parse(saved)); } catch { return overviewDefaults(); }
 }
 
-function saveOverviewPrefs(storage, prefs) {
-  try { storage.setItem(OVERVIEW_PREFS_KEY, JSON.stringify(normalizeOverviewPrefs(prefs))); } catch {}
+function saveOverviewPrefs(storage, prefs, key = OVERVIEW_PREFS_KEY) {
+  try { storage.setItem(key, JSON.stringify(normalizeOverviewPrefs(prefs))); } catch {}
 }
 
 /** Whether a status, pinned, CLI, period or place filter is set (and so hides some sessions). Sort and group never do. */
