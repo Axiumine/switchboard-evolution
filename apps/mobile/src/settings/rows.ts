@@ -26,7 +26,7 @@ export const COMPUTER = {
   notificationsHelp: 'A notification when a session needs you or finishes. Tap it to open the session.',
   keepConnected: 'Stay connected in the background',
   keepConnectedHelp: 'Holds the connection to the computer while the app is in the background, with a notification that says so. Uses more battery. Off: notifications may stop soon after you leave the app.',
-  notificationsBlocked: 'Android does not let this app show notifications.',
+  notificationsBlocked: 'Android does not let this app show notifications. While the app is open, a banner at the top says when a session needs you.',
   openSystemSettings: 'Open the app\'s system settings',
   reconnect: 'Reconnect now',
   pairAgain: 'Pair again',

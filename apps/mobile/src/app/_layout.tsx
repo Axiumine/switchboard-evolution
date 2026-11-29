@@ -6,6 +6,7 @@ import { useEffect, type ReactNode } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { KeyboardProvider, useKeyboardState } from 'react-native-keyboard-controller';
 
+import { AttentionToast } from '@/components/AttentionToast';
 import { DownloadBar } from '@/components/files/DownloadBar';
 import { NoteFloating } from '@/components/notes/NoteFloating';
 import { SyncBar } from '@/components/SyncBar';
@@ -95,6 +96,8 @@ export default function RootLayout() {
           <SidebarDivider />
         </WithDownloadBar>
         <NotificationTaps />
+        {/* A session's alert while the app is open and the system may not show notifications. */}
+        <AttentionToast />
         <SyncBar />
         {/* Over every screen, and kept through navigation. */}
         <NoteFloating />

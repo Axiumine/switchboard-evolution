@@ -7,13 +7,16 @@ import { hasCapability, onDesktopEvent, request, useConnection } from '@/store/c
 import { useNotificationPrefs } from '@/store/notificationPrefs';
 
 import { keepAliveAvailable, registerKeepAliveWork, startKeepAlive, stopKeepAlive, updateKeepAlive } from '../../modules/switchboard-keepalive';
+import { useAlertBanner } from './banner';
 import { alertFromEvent, catchUp, keepAliveText, onScreen, readAlert, type SessionAlert } from './model';
 import { dismiss, notificationsAllowed, present, setUpNotifications, shownAlerts } from './presenter';
 
 // The phone's notifications, from the start of the app and apart from any
 // screen, so they keep coming while it is in the background: what the computer
 // says becomes a system notification, and the keep-alive service holds the
-// connection that brings it.
+// connection that brings it. When the system may not show notifications (the
+// permission was refused, or not given yet, or the web build), the app on
+// screen shows the alert as a banner instead (components/AttentionToast.tsx).
 
 /** How often the connection held in the background is checked: a network change can leave it silently dead. */
 export const HEARTBEAT_MS = 45_000;
@@ -41,12 +44,18 @@ function show(alert: SessionAlert): void {
   had.set(alert.sessionId, alert.at);
   if (!useNotificationPrefs.getState().enabled) return;
   if (onScreen(alert.sessionId, { foreground: inFront(), viewing: useConnection.getState().viewing })) return;
+  // No notification can come: the banner says it, while the app is open.
+  if (!allowed) {
+    if (inFront()) useAlertBanner.getState().show(alert);
+    return;
+  }
   quiet(present(alert));
 }
 
 function takeBack(sessionId: string): void {
   had.delete(sessionId);
-  quiet(dismiss(sessionId));
+  useAlertBanner.getState().hide(sessionId);
+  if (Platform.OS !== 'web') quiet(dismiss(sessionId));
 }
 
 function hear(event: string, args: any[]): void {
@@ -112,16 +121,16 @@ async function refreshNotificationPermission(): Promise<void> {
 }
 
 export function startNotifications(): void {
-  // The web build has no system notifications.
-  if (started || Platform.OS === 'web') return;
+  if (started) return;
   started = true;
+  onDesktopEvent(hear);
+  // The web build has no system notifications and no service: only the banner.
+  if (Platform.OS === 'web') return;
 
   registerKeepAliveWork(() => {
     const beat = setInterval(() => useConnection.getState().checkConnection(), HEARTBEAT_MS);
     return () => clearInterval(beat);
   });
-
-  onDesktopEvent(hear);
 
   useConnection.subscribe((state, previous) => {
     if (state.desktop?.deviceId !== previous.desktop?.deviceId) {
@@ -139,6 +148,7 @@ export function startNotifications(): void {
   useNotificationPrefs.subscribe((state, previous) => {
     if (state.enabled !== previous.enabled && !state.enabled) {
       for (const sessionId of [...had.keys()]) quiet(dismiss(sessionId));
+      useAlertBanner.getState().hide();
     }
     if (state.enabled !== previous.enabled || state.background !== previous.background) quiet(refreshNotificationPermission());
   });
