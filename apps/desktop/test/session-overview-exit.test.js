@@ -85,7 +85,7 @@ function harness({ selected = 'p', remembered = 'b', away = false, tab = 'sessio
     sidebarContent: element(), projectsContent: { ...element(), querySelectorAll: () => [] },
     plansContent: element(), statsContent: element(), memoryContent: element(),
     filesFilters: null, plansFilters: null, sessionFilters: element(), donateBar: null,
-    placeholder: element(), terminalsEl: element(), terminalHeader: element(), gridViewActive: false,
+    placeholder: element(), terminalsEl: element(), terminalHeader: element(), terminalArea: element(), gridViewActive: false,
     openSessions: new Map(Object.values(sessions).map(s => [s.sessionId, terminalEntry(s)])),
     sessionMap: new Map(Object.values(sessions).map(s => [s.sessionId, s])),
     cachedProjectTree: { projects: [PROJECT_P, PROJECT_Q] },
@@ -119,6 +119,7 @@ function harness({ selected = 'p', remembered = 'b', away = false, tab = 'sessio
     body(projects, 'function showProjectHome('),
     body(terminal, 'function showSession('),
     model.slice(model.indexOf('function createOverviewLifecycle(')),
+    'const OVERVIEW_PREFS_KEY = "overview.prefs.v1"; const OVERVIEW_PROJECT_PREFS_KEY = "overview.prefs.project.v1";',
   ].join('\n'), context);
   // Every showSession that gets past the overview's routing reaches this one.
   const realShowSession = context.showSession;

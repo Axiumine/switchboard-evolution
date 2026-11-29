@@ -239,6 +239,11 @@
 .grid-card.focused .ov-btn,
 .ov-btn.active,
 .ov-btn:focus-visible { opacity: 1; }
+/* A card's header is its session's: its buttons are always there, as a split pane's are (tiles.css). */
+.ov-card .ov-btn,
+.ov-card .grid-card-commands-btn,
+.ov-card .grid-card-improve-btn,
+.ov-card .grid-card-stop-btn { opacity: 1; }
 .ov-btn:hover,
 .ov-btn.active {
   color: color-mix(in srgb, var(--accent) 92%, white);

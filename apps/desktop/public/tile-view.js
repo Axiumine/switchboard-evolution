@@ -4,12 +4,14 @@
 // session of a layout shows the whole layout, with that pane in focus.
 //
 // The layout is a .tile-root inside #terminals, so the file panel stays at the
-// right and follows the pane in focus. Each pane is a .tile-pane with a header
-// (dot, name, Split, Maximize, Remove from split, ⋯) and the session's own
-// terminal container, moved into it with the class tile-mode. #terminal-header
-// stays the header of the pane in focus; Split and Open in new window are
-// added to it here. The root is on screen while a terminal in it is .visible,
-// so every path that hides the terminals today hides the layout too.
+// right and follows the pane in focus. Each pane is a .tile-pane with the
+// session's own header (createTilePane: name, id, state, IDE Emulation and the
+// session's buttons, ⋯ last) and its terminal container, moved into it with the
+// class tile-mode. While a layout is on screen #terminal-header is hidden
+// (tiles.css): it would span every pane. A session shown alone keeps it, with
+// Split, Open in new window and ⋯ added to it here. The root is on screen while
+// a terminal in it is .visible, so every path that hides the terminals today
+// hides the layout too.
 //
 // Reached through one-line hooks guarded with typeof: showSession
 // (terminal-manager.js) calls syncTileLayout in its single view, launchNewSession
@@ -34,7 +36,11 @@
 // showContextMenu, projectForSession, rememberProjectSession, saveProjectsUi,
 // refreshProjectDrawers (projects-view.js); isSessionOverviewOpen
 // (session-overview.js); popOutSession, showSessionWindow (session-window-host.js); SESSION_WINDOW
-// (session-window.js); ICONS (icons.js).
+// (session-window.js); ICONS (icons.js); confirmAndStopSession, ideLostSessions
+// (app.js); filePanelState, currentPanelSessionId, toggleProjectBrowser
+// (file-panel.js); commandPalette, openCommandPalette, closeCommandPalette,
+// sessionHasCommandCatalog (command-catalog-view.js); openPromptImprover,
+// sessionCanImprove (prompt-improver-view.js).
 // All are looked up when called.
 
 const TILE_GAP = 3; // px between a pane and the divider beside it
@@ -63,6 +69,7 @@ const tileState = {
   dotsTimer: 0,
   headerSplit: null,
   headerPopOut: null,
+  headerMore: null,
 };
 
 let tileStoreInstance = null;
@@ -306,20 +313,35 @@ function tilePaneFor(id) {
     menu: tilePaneMenuItems,
     focus: focusTilePane,
     focused: paneId => tileState.focusedId === paneId,
+    files: true,
+  });
+  // A pane's header drags its session to another place in the split (sessions-tab.js).
+  const header = pane.querySelector('.tile-pane-header');
+  header.draggable = typeof sessionsTabUnavailable === 'function' && !sessionsTabUnavailable();
+  header.addEventListener('dragstart', e => {
+    if (typeof startSessionDrag === 'function') startSessionDrag(e, pane.dataset.sessionId);
+    else e.preventDefault();
   });
   tileState.panes.set(id, pane);
   return pane;
 }
 
 /**
- * A pane for session `id`: its header (dot, name, Split, Maximize, Remove from
- * split, ⋯) over a body that takes the session's terminal container and fits
- * it once per frame, whatever resized it. `actions` says what the header and
- * the presses do: split, maximize and remove (id), menu (id: the items of ⋯
- * and of the right click), focus (id, { focusTerminal }) and focused (id:
- * whether it has the focus already). Each gets the pane's id as it is then (a
- * re-keyed pane keeps its element). The Session tab's panes, and the Session
- * Overview's docked ones (session-overview-dock.js).
+ * A pane for session `id`: its header over a body that takes the session's
+ * terminal container and fits it once per frame, whatever resized it. The
+ * header is the session's own, as #terminal-header is for a session shown
+ * alone: dot, name, id, its state in words and IDE Emulation, then buttons that
+ * are always there: Commands and Improve prompt (in a project's Sessions tab
+ * they are in the tab's bar instead, sessions-tab.js), Browse files (with
+ * actions.files), Open in new window, Split, Maximize, Remove from split, Stop
+ * and ⋯ last. Which of them show follows the session (paintTilePaneState).
+ *
+ * `actions` says what the header and the presses do: split, maximize and
+ * remove (id), menu (id: the items of ⋯ and of the right click), focus (id, {
+ * focusTerminal }: true when it did) and focused (id: whether it has the focus
+ * already). Each gets the pane's id as it is then (a re-keyed pane keeps its
+ * element). The Session tab's panes, and the Session Overview's docked ones
+ * (session-overview-dock.js).
  */
 function createTilePane(id, actions) {
   const pane = document.createElement('div');
@@ -327,27 +349,60 @@ function createTilePane(id, actions) {
   pane.dataset.sessionId = id;
   const paneId = () => pane.dataset.sessionId;
   const span = className => Object.assign(document.createElement('span'), { className });
+  const icon = (name, size) => (typeof ICONS !== 'undefined' && typeof ICONS[name] === 'function' ? ICONS[name](size) : '');
+  // A button that works on the session takes it into focus first, as a click in the pane does.
+  const onSession = run => button => {
+    actions.focus(paneId(), { focusTerminal: false });
+    if (actions.focused(paneId())) run(paneId(), button);
+  };
 
+  const ide = span('tile-pane-ide mcp-toggle enabled');
+  ide.textContent = 'IDE Emulation';
+  ide.title = 'IDE Emulation is active. Go to Global Settings to disable.';
   const header = document.createElement('div');
   header.className = 'tile-pane-header';
   header.append(
-    span('tile-pane-dot grid-card-dot stopped'), span('tile-pane-name'), span('tile-pane-spacer'),
+    span('tile-pane-dot grid-card-dot stopped'), span('tile-pane-name'), span('tile-pane-id'), span('tile-pane-spacer'),
+    span('tile-pane-status stopped'), ide,
+    tileButton('tile-btn-commands', 'Commands', icon('commands', 13), onSession((sid, button) => {
+      if (typeof commandPalette !== 'undefined' && commandPalette && commandPalette.anchor === button) closeCommandPalette();
+      else if (typeof openCommandPalette === 'function') openCommandPalette({ anchor: button });
+    })),
+    tileButton('tile-btn-improve', 'Improve prompt', icon('sparkle', 13), onSession((sid, button) => {
+      if (typeof openPromptImprover === 'function') openPromptImprover({ anchor: button });
+    })),
+    tileButton('tile-btn-files', 'Browse project files', icon('folderSearch', 13), onSession(() => {
+      if (typeof toggleProjectBrowser === 'function') toggleProjectBrowser();
+      paintTilePaneState(pane, paneId(), pane.querySelector('.tile-btn-max').classList.contains('active'));
+    })),
+    tileButton('tile-btn-window', 'Open in new window', icon('popOut', 12), () => popOutTilePane(paneId())),
     tileButton('tile-btn-split', 'Split', TILE_ICONS.split(12), () => actions.split(paneId())),
     tileButton('tile-btn-max', 'Maximize', TILE_ICONS.maximize(12), () => actions.maximize(paneId())),
     tileButton('tile-btn-remove', 'Remove from split', TILE_ICONS.remove(12), () => actions.remove(paneId())),
+    tileButton('tile-btn-stop', 'Stop session', '<svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1"/></svg>', () => {
+      if (typeof confirmAndStopSession === 'function') runTileAction('Stop', () => confirmAndStopSession(paneId()));
+    }),
     tileButton('tile-btn-more', 'More', TILE_ICONS.more(12), button => showContextMenu(actions.menu(paneId()), { anchor: button })),
   );
+  header.querySelector('.tile-btn-files').hidden = !actions.files;
   const body = document.createElement('div');
   body.className = 'tile-pane-body';
   pane.append(header, body);
 
   // A press in a pane gives it the focus; on the header the terminal keeps the keys.
+  // A header that drags its session (the Session tab's) cannot stop the press:
+  // that would stop the drag too. Its terminal takes the keys on the click instead.
   pane.addEventListener('mousedown', e => {
     if (e.button !== 0 || e.target.closest('button')) return;
     const onHeader = !!e.target.closest('.tile-pane-header');
-    if (onHeader) e.preventDefault();
-    actions.focus(paneId(), { focusTerminal: onHeader });
+    const dragging = onHeader && header.draggable;
+    if (onHeader && !dragging) e.preventDefault();
+    actions.focus(paneId(), { focusTerminal: onHeader && !dragging });
   }, true);
+  header.addEventListener('click', e => {
+    if (!header.draggable || e.button !== 0 || e.target.closest('button')) return;
+    actions.focus(paneId(), { focusTerminal: true });
+  });
   // Typing into a pane's terminal (Tab, a click xterm took first) makes it the one in focus.
   pane.addEventListener('focusin', e => {
     if (e.target.classList?.contains('xterm-helper-textarea') && !actions.focused(paneId())) {
@@ -440,13 +495,93 @@ function paintTilePane(id) {
   if (pane) paintTilePaneState(pane, id, tileState.zoomedId === id);
 }
 
-/** A pane's dot (busy, running, stopped), its stopped text and its Maximize's state (`zoomed`). */
-function paintTilePaneState(pane, id, zoomed) {
+/**
+ * What a pane's header says of session `id`: running, busy (mid-turn), whether
+ * it lost its IDE server (it kept running while the app was closed: "Running ·
+ * IDE off", as #terminal-header says), whether IDE Emulation is on, and the
+ * state in words.
+ */
+function tilePaneStatus(id) {
   const running = typeof activePtyIds !== 'undefined' && activePtyIds.has(id);
   const busy = running && typeof sessionBusyState !== 'undefined' && sessionBusyState.get(id) === true;
-  pane.querySelector('.tile-pane-dot').className = `tile-pane-dot grid-card-dot ${busy ? 'busy' : running ? 'running' : 'stopped'}`;
+  const ideLost = running && typeof ideLostSessions !== 'undefined' && ideLostSessions.has(id);
+  const ide = typeof filePanelState !== 'undefined' && !!filePanelState.get(id)?.mcpActive;
+  return { running, busy, ideLost, ide, label: running ? (ideLost ? 'Running · IDE off' : 'Running') : 'Stopped' };
+}
+
+/**
+ * Which of a pane's buttons the session has: Commands and Improve prompt as
+ * #terminal-header shows them (a live terminal, a CLI that has them), Open in
+ * new window and Split unless it is archived (and not in a session's own
+ * window), Stop while it runs, and whether its window is open already ("Show
+ * window").
+ */
+function tilePaneButtons(id, session, status) {
+  const live = typeof openSessions !== 'undefined' && openSessions.has(id);
+  const archived = !!session?.archived;
+  const inWindow = typeof SESSION_WINDOW !== 'undefined' && !!SESSION_WINDOW;
+  return {
+    commands: live && !!session && typeof sessionHasCommandCatalog === 'function' && sessionHasCommandCatalog(session),
+    improve: live && !!session && typeof sessionCanImprove === 'function' && sessionCanImprove(session),
+    window: !!session && !archived && !inWindow && typeof popOutSession === 'function',
+    windowOpen: live && !!openSessions.get(id)?.shadow && typeof showSessionWindow === 'function',
+    split: !!session && !archived,
+    stop: status.running,
+  };
+}
+
+/** A pane's Open in new window: Show window for a session in a window of its own already, as the menus say. */
+function popOutTilePane(id) {
+  if (openSessions.get(id)?.shadow && typeof showSessionWindow === 'function') showSessionWindow(id);
+  else if (typeof popOutSession === 'function') popOutSession(id);
+}
+
+/** A pane's dot (busy, running, stopped), its state, id, IDE Emulation, the buttons it has, and its Maximize's state (`zoomed`). */
+function paintTilePaneState(pane, id, zoomed) {
+  const status = tilePaneStatus(id);
+  const session = tileSessionOf(id);
+  pane.querySelector('.tile-pane-dot').className = `tile-pane-dot grid-card-dot ${status.busy ? 'busy' : status.running ? 'running' : 'stopped'}`;
   const state = pane.querySelector('.tile-pane-state');
-  if (state) state.textContent = running ? 'Running' : 'Stopped';
+  if (state) state.textContent = status.running ? 'Running' : 'Stopped';
+  const words = pane.querySelector('.tile-pane-status');
+  if (words) {
+    words.className = `tile-pane-status ${status.running ? 'running' : 'stopped'}`;
+    words.textContent = status.label;
+    words.title = status.ideLost
+      ? 'This session kept running while Switchboard was closed. Its diffs now show in the terminal; stop and resume it to bring Switchboard\'s diff view back.'
+      : '';
+  }
+  // The id's head always, its tail when the pane is wide (tiles.css), the whole in the tooltip.
+  const idEl = pane.querySelector('.tile-pane-id');
+  if (idEl && idEl.title !== id) {
+    const head = Object.assign(document.createElement('span'), { className: 'tile-pane-id-head', textContent: id.slice(0, 8) });
+    const tail = Object.assign(document.createElement('span'), { className: 'tile-pane-id-tail', textContent: id.slice(8) });
+    idEl.replaceChildren(head, tail);
+    idEl.title = id;
+  }
+  const ide = pane.querySelector('.tile-pane-ide');
+  if (ide) ide.hidden = !status.ide;
+  const shown = tilePaneButtons(id, session, status);
+  const toggle = (selector, on) => { const el = pane.querySelector(selector); if (el) el.hidden = !on; };
+  toggle('.tile-btn-commands', shown.commands);
+  toggle('.tile-btn-improve', shown.improve);
+  toggle('.tile-btn-window', shown.window);
+  toggle('.tile-btn-split', shown.split);
+  toggle('.tile-btn-stop', shown.stop);
+  const popOut = pane.querySelector('.tile-btn-window');
+  if (popOut) {
+    const label = shown.windowOpen ? 'Show window' : 'Open in new window';
+    popOut.title = label;
+    popOut.setAttribute('aria-label', label);
+  }
+  // Browse files shows the panel of the session in focus: pressed while that is this one with its files open.
+  const files = pane.querySelector('.tile-btn-files');
+  if (files) {
+    const open = typeof currentPanelSessionId !== 'undefined' && currentPanelSessionId === id
+      && typeof filePanelState !== 'undefined' && !!filePanelState.get(id)?.explorerVisible;
+    files.classList.toggle('active', open);
+    files.setAttribute('aria-pressed', String(open));
+  }
   pane.querySelector('.tile-btn-max').classList.toggle('active', zoomed);
 }
 
@@ -542,10 +677,11 @@ function saveTileRatio(path, ratio) {
 function refreshTileView() {
   if (!tileState.mount || tileViewBlocked()) return;
   const layout = tileStore().all().find(l => l.id === tileState.layoutId);
-  if (!layout) { unmountTileView(); return; }
+  if (!layout) { unmountTileView(); refreshTileHeaderButtons(); return; }
   const ids = tileIds(layout.tree);
   const focus = ids.includes(tileState.focusedId) ? tileState.focusedId : ids.find(id => openSessions.has(id)) || ids[0];
   drawTileLayout(layout, focus);
+  refreshTileHeaderButtons();
 }
 
 /**
@@ -606,6 +742,8 @@ function focusTilePane(id, { focusTerminal = true } = {}) {
   tileState.mount?.update(tileState.tree, { focusedId: id, zoomedId: tileState.zoomedId });
   window.terminalGpu?.touch(id);
   refreshTileHeaderButtons();
+  // Browse files is pressed for the pane in focus only.
+  paintTilePanes();
   if (focusTerminal) entry.terminal.focus();
   return true;
 }
@@ -718,6 +856,42 @@ function placeTileSplit(targetId, newId, { direction = 'auto', scope = tileState
   return true;
 }
 
+/**
+ * A session dropped on a side of `targetId` (drag and drop, sessions-tab.js):
+ * it takes that half of the target's pane, in the target's layout of this
+ * window (one is made for a session shown alone). One already in the layout
+ * moves there; one in another layout leaves it (the store keeps a session in
+ * one layout per scope). Then it takes the focus. True when it was placed.
+ */
+function placeTileDrop(targetId, id, side) {
+  targetId = tileCurrentId(targetId);
+  id = tileCurrentId(id);
+  if (!isTileId(targetId) || !isTileId(id) || targetId === id || tileViewBlocked()) return false;
+  const store = tileStore();
+  const layout = store.layoutOf(targetId, tileState.scope);
+  const before = layout ? layout.tree : { session: targetId };
+  const tree = placeTile(before, targetId, id, side);
+  if (!tree || JSON.stringify(tree) === JSON.stringify(before)) return false;
+  store.set(layout ? layout.id : newTileLayoutId(), tree, tileState.scope);
+  tileState.zoomedId = null;
+  showSession(id);
+  return true;
+}
+
+/** Where a drag over the terminals would drop: the pane (or the session shown alone) under the point, and its rect. */
+function tileDropTargetAt(element) {
+  if (tileViewBlocked() || !terminalsEl.contains(element)) return null;
+  const pane = element.closest('.tile-pane');
+  if (pane && tileState.mount?.root.contains(pane) && !pane.hidden) {
+    return { id: tileCurrentId(pane.dataset.sessionId), rect: tileRectOf(pane) };
+  }
+  if (tileViewOnScreen() || !activeSessionId) return null;
+  const entry = openSessions.get(activeSessionId);
+  const container = entry?.element;
+  if (!container?.classList.contains('visible') || container.parentNode !== terminalsEl) return null;
+  return { id: activeSessionId, rect: tileRectOf(container) };
+}
+
 // ---- Keys: Cmd/Ctrl+Alt+Arrows move the focus between panes ----
 
 const TILE_KEY_DIRECTIONS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
@@ -771,9 +945,15 @@ function installTileHeaderButtons() {
     if (tileHeaderSession()) runTileAction('Split', () => splitSession(activeSessionId, { scope: tileState.scope }));
   });
   tileState.headerPopOut = button('terminal-popout-btn', 'Open in new window', typeof ICONS !== 'undefined' ? ICONS.popOut(15) : '', popOutFromHeader);
+  // ⋯ last: the session's menu, with Split, Split right, Split down and the rest.
+  tileState.headerMore = button('terminal-more-btn', 'More', TILE_ICONS.more(15), e => {
+    const session = tileHeaderSession();
+    if (session && typeof sessionMenuItems === 'function') showContextMenu(sessionMenuItems(session), { anchor: e.currentTarget });
+  });
   const stop = document.getElementById('terminal-stop-btn');
   controls.insertBefore(tileState.headerSplit, stop || null);
   controls.insertBefore(tileState.headerPopOut, stop || null);
+  controls.insertBefore(tileState.headerMore, stop ? stop.nextSibling : null);
   // A task log uses the same header: the buttons follow what it shows.
   const id = document.getElementById('terminal-header-id');
   if (id) new MutationObserver(refreshTileHeaderButtons).observe(id, { childList: true, characterData: true, subtree: true });
@@ -787,9 +967,12 @@ function tileHeaderSession() {
 }
 
 function refreshTileHeaderButtons() {
+  // A project's Sessions tab: Add to split follows what the split holds (sessions-tab.js).
+  if (typeof refreshSessionsBar === 'function') refreshSessionsBar();
   if (!tileState.headerSplit) return;
   const session = tileHeaderSession();
   tileState.headerSplit.hidden = !session || !!session.archived;
+  if (tileState.headerMore) tileState.headerMore.hidden = !session || typeof sessionMenuItems !== 'function';
   // A session window shows its sessions in a window already (session-window.js).
   tileState.headerPopOut.hidden = !session || !!session.archived || typeof popOutSession !== 'function'
     || (typeof SESSION_WINDOW !== 'undefined' && !!SESSION_WINDOW);

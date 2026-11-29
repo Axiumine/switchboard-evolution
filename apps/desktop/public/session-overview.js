@@ -20,6 +20,15 @@
 // Never in a project window or a session window: there the page does not open,
 // showSession stays as it is and onAppRestored does nothing.
 //
+// A project's Sessions tab opens the same page for its own sessions (Cards,
+// sessions-tab.js): openSessionOverview({ projectId }). Then the page is drawn in
+// #terminal-area under the project's header and the tab's bar, which stay; only
+// the project's sessions are on it, with choices of their own
+// (overview.prefs.project.v1, the same for every project, Place left out), and
+// its search is its own. A session shown from elsewhere goes to its card when it
+// has one here, and otherwise the tab goes back to its Split (leaveProjectCards).
+// The page's own scope comes back whenever it closes.
+//
 // The cards of closed sessions (with "Include closed", or during a search) and
 // each group's "+ N older" card are session-overview-closed.js's, reached
 // through typeof guards: drawOverviewClosedCard and pruneOverviewClosedCards
@@ -75,6 +84,15 @@ const OV_ICONS = {
 // them). The model's script comes after this one, so they are read on
 // DOMContentLoaded, or at first use.
 let overviewPrefs = null;
+// The page's scope: null (every session: the Sessions tab), or { projectId } (a
+// project's Sessions tab, its Cards). The prefs and the search of the scope not
+// on screen wait in ovScopes.
+let overviewScope = null;
+const ovScopes = {
+  key: 'all', // the scope overviewPrefs and the search belong to now: 'all' or 'project'
+  saved: {}, // the other scope's { prefs, search, leftOut, kept, projectId }
+  projectId: null, // the project the 'project' search was made in
+};
 // Set by onAppRestored: until then the Sessions tab does not open the page, so a
 // start does not draw cards before the terminals are back.
 let sessionOverviewReady = false;
@@ -113,8 +131,64 @@ function sessionOverviewUnavailable() {
 }
 
 function ensureOverviewPrefs() {
-  if (!overviewPrefs) overviewPrefs = loadOverviewPrefs(localStorage);
+  if (!overviewPrefs) overviewPrefs = loadOverviewPrefs(localStorage, overviewPrefsKey());
   return overviewPrefs;
+}
+
+/** Where the prefs of the scope on screen are kept. */
+function overviewPrefsKey() {
+  return overviewScope ? OVERVIEW_PROJECT_PREFS_KEY : OVERVIEW_PREFS_KEY;
+}
+
+/** The project the page is limited to (a project's Sessions tab), or null. */
+function overviewProjectScope() {
+  return overviewScope ? overviewScope.projectId : null;
+}
+
+/**
+ * The page shows `scope` from now on: its prefs, and its search with what it
+ * left out and kept, take the place of the other scope's, which wait. A
+ * project's search does not follow the tab to another project.
+ */
+function setOverviewScope(scope) {
+  const key = scope ? 'project' : 'all';
+  const projectId = scope ? scope.projectId : null;
+  overviewScope = scope ? { projectId } : null;
+  const hasSearch = typeof overviewSearch !== 'undefined';
+  if (key !== ovScopes.key) {
+    ovScopes.saved[ovScopes.key] = {
+      prefs: overviewPrefs,
+      search: hasSearch ? overviewSearch : null,
+      leftOut: hasSearch ? [...overviewLeftOut] : [],
+      kept: hasSearch ? [...overviewSearchKept] : [],
+    };
+    const next = ovScopes.saved[key] || {};
+    ovScopes.key = key;
+    overviewPrefs = next.prefs || null;
+    if (hasSearch) {
+      overviewSearch = next.search || null;
+      overviewLeftOut.clear();
+      overviewSearchKept.clear();
+      for (const id of next.leftOut || []) overviewLeftOut.add(id);
+      for (const id of next.kept || []) overviewSearchKept.add(id);
+    }
+    // Places kept for the other scope's cards mean nothing here.
+    ovState.page = 0;
+    ovState.previousOrder = null;
+    ovState.previousGroups = undefined;
+  }
+  if (key === 'project' && ovScopes.projectId !== projectId) {
+    if (ovScopes.projectId !== null && hasSearch) {
+      overviewSearch = null;
+      overviewLeftOut.clear();
+      overviewSearchKept.clear();
+    }
+    ovScopes.projectId = projectId;
+    ovState.page = 0;
+    ovState.previousOrder = null;
+    ovState.previousGroups = undefined;
+  }
+  ensureOverviewPrefs();
 }
 
 // Made at the first open, like the prefs (the model comes after this file).
@@ -124,9 +198,20 @@ function isSessionOverviewOpen() {
   return !!overviewLifecycle && overviewLifecycle.isOpen();
 }
 
-/** Show the page. Opening it hides every other page, which asks it to close: the lifecycle ignores that. */
-function openSessionOverview() {
-  if (sessionOverviewUnavailable() || isSessionOverviewOpen()) return;
+/**
+ * Show the page: every session's, or with `scope` ({ projectId }) a project's
+ * own in its Sessions tab. The page open on another scope closes first.
+ * Opening every session's hides every other page, which asks it to close: the
+ * lifecycle ignores that.
+ */
+function openSessionOverview(scope = null) {
+  if (sessionOverviewUnavailable()) return;
+  const projectId = scope?.projectId || null;
+  if (isSessionOverviewOpen()) {
+    if (overviewProjectScope() === projectId) return;
+    closeSessionOverview('scope');
+  }
+  setOverviewScope(projectId ? { projectId } : null);
   overviewLifecycle ||= createOverviewLifecycle({ mount: mountSessionOverview, unmount: unmountSessionOverview });
   overviewLifecycle.open();
 }
@@ -178,6 +263,11 @@ function toggleSessionOverview() {
  * would mark it seen and clear what it had to say.
  */
 function openSessionNormally(id) {
+  // A project's Cards: the session opens in the tab's Split, under the same header.
+  if (overviewScope && typeof leaveProjectCards === 'function') {
+    leaveProjectCards(overviewScope.projectId, id);
+    return;
+  }
   closeSessionOverview('session');
   const projectsTab = document.querySelector('.sidebar-tab[data-tab="projects"]');
   if (!id) {
@@ -237,14 +327,17 @@ function overviewLastResults() {
 function setOverviewPrefs(patch) {
   const before = ensureOverviewPrefs();
   overviewPrefs = normalizeOverviewPrefs(mergeOverviewPrefs(overviewPrefs, patch));
-  saveOverviewPrefs(localStorage, overviewPrefs);
+  // A project's page holds its sessions only: no other place to filter on.
+  if (overviewScope) overviewPrefs.filters.place = null;
+  saveOverviewPrefs(localStorage, overviewPrefs, overviewPrefsKey());
   if (overviewPrefs.layout.mode !== before.layout.mode) ovState.page = 0;
   const switchedOn = key => !!overviewPrefs[key] && !before[key];
   const resort = !!patch && ('sort' in patch || overviewPrefs.group.by !== before.group.by
     || switchedOn('includeClosed') || switchedOn('showArchived'));
   refreshSessionOverview({ resort });
-  // The Sessions tab's controls show the choice, wherever it was made (a filter chip's ×).
+  // The Sessions tab's controls show the choice, wherever it was made (a filter chip's ×), and so does a project's bar.
   if (typeof refreshOverviewPanel === 'function') refreshOverviewPanel();
+  if (typeof refreshSessionsBar === 'function') refreshSessionsBar();
 }
 
 /** Prefs with a patch over them, one level deep (`dock` is a tree and is replaced whole). */
@@ -263,9 +356,18 @@ function mergeOverviewPrefs(prefs, patch) {
 function mountSessionOverview() {
   ovState.covered = false;
   if (typeof leaveTaskLogView === 'function') leaveTaskLogView();
-  // Reaches closeSessionOverview('page') through hideViewerPanels: ignored while mounting.
-  hideAllViewers();
-  terminalArea.style.display = 'none';
+  const inProject = !!overviewScope;
+  if (inProject) {
+    // A project's Cards: its header, tabs and the tab's bar stay; the cards take
+    // the place of the terminal area's own content (tiles.css, .sessions-cards).
+    terminalArea.classList.add('sessions-cards');
+    terminalArea.style.display = '';
+    if (typeof jsonlViewer !== 'undefined' && jsonlViewer) jsonlViewer.style.display = 'none';
+  } else {
+    // Reaches closeSessionOverview('page') through hideViewerPanels: ignored while mounting.
+    hideAllViewers();
+    terminalArea.style.display = 'none';
+  }
   placeholder.style.display = 'none';
 
   const root = document.createElement('div');
@@ -283,7 +385,8 @@ function mountSessionOverview() {
       <button type="button" class="ov-new-btn" hidden>+ New session</button>
     </div>
     <div class="ov-body"><div class="ov-cards"></div></div>`;
-  document.getElementById('main').appendChild(root);
+  root.classList.toggle('ov-in-project', inProject);
+  (inProject ? terminalArea : document.getElementById('main')).appendChild(root);
   ovState.root = root;
   ovState.cardsEl = root.querySelector('.ov-cards');
   // The body is a tile layout: the docked sessions, and the cards as its last leaf.
@@ -314,7 +417,7 @@ function mountSessionOverview() {
   ovState.resizeObserver.observe(ovState.cardsEl);
   ovState.timer = setInterval(() => refreshSessionOverview(), OV_REFRESH_MS);
   window.addEventListener('keydown', onOverviewKeydown, true);
-  document.getElementById('grid-toggle-btn')?.classList.add('active');
+  if (!inProject) document.getElementById('grid-toggle-btn')?.classList.add('active');
 
   renderSessionOverview();
   // The page that holds the session in focus.
@@ -361,6 +464,10 @@ function unmountSessionOverview(reason) {
   ovState.layout = null;
   ovState.results = null;
   document.getElementById('grid-toggle-btn')?.classList.remove('active');
+  terminalArea.classList.remove('sessions-cards');
+  // Closed, the page is every session's again: the Sessions tab's panel reads its prefs.
+  if (overviewScope) setOverviewScope(null);
+  if (typeof refreshSessionsBar === 'function') refreshSessionsBar();
 }
 
 /**
@@ -428,7 +535,9 @@ function overviewSessions() {
   };
   for (const folder of cachedAllProjects || []) for (const session of folder.sessions || []) add(session);
   for (const [id, entry] of openSessions) add(sessionMap.get(id) || entry.session);
-  return sessions;
+  // A project's page: its sessions only.
+  const projectId = overviewProjectScope();
+  return projectId ? sessions.filter(session => overviewProjectOf(session)?.id === projectId) : sessions;
 }
 
 /** `docked`: the sessions docked beside the cards, which are no cards. */
@@ -568,7 +677,9 @@ function drawOverviewHeader(counts, paged) {
   pager.querySelector('.ov-pager-label').textContent = `${ovState.page + 1} / ${ovState.pages}`;
   pager.querySelector('.ov-pager-prev').disabled = ovState.page === 0;
   pager.querySelector('.ov-pager-next').disabled = ovState.page >= ovState.pages - 1;
-  root.querySelector('.ov-new-btn').hidden = typeof showOverviewNewSession !== 'function';
+  // A project's page has the project header's New session, and the tab's name for a title.
+  root.querySelector('.ov-new-btn').hidden = typeof showOverviewNewSession !== 'function' || !!overviewScope;
+  root.querySelector('.ov-title').hidden = !!overviewScope;
 }
 
 /** The filters that hide sessions, as chips: a label, and the filter values that take each one off. */
@@ -757,7 +868,8 @@ function fillOverviewCardHeader(cardEl, session, prefs) {
   const project = overviewProjectOf(session);
   const projectChip = cardEl.querySelector('.ov-chip-project');
   projectChip.textContent = project?.name || '';
-  projectChip.hidden = !project || prefs.group.by === 'project' || project.name === folder.textContent;
+  // Not on a project's own page, nor when the groups are projects or it reads as the folder.
+  projectChip.hidden = !project || !!overviewScope || prefs.group.by === 'project' || project.name === folder.textContent;
 }
 
 /** Back to #terminals, out of view: no ov-mode, no visible. */
@@ -882,7 +994,7 @@ function overviewCardMenuItems(session) {
   const dockItems = typeof overviewDockMenuItems === 'function' ? overviewDockMenuItems(session) : [];
   const docked = dockItems.length > 0;
   return [
-    { label: 'Open in project', icon: OV_ICONS.openInProject, onClick: () => openSessionNormally(id) },
+    { label: overviewScope ? 'Show in Split' : 'Open in project', icon: OV_ICONS.openInProject, onClick: () => openSessionNormally(id) },
     { label: 'Maximize', icon: OV_ICONS.maximize, onClick: () => toggleOverviewMaximize(id) },
     ...(typeof sessionWindowMenuItems === 'function' ? sessionWindowMenuItems(session) : []),
     ...dockItems,
@@ -911,6 +1023,12 @@ function selectOverviewCard(id, { focusTerminal = true } = {}) {
   for (const other of ovState.cards.values()) other.classList.toggle('focused', other === card);
   if (typeof paintOverviewDock === 'function') paintOverviewDock();
   if (!ovState.maximized && card.classList.contains('ov-card')) card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  // A project's Cards: the tab's Split shows this session when the user goes back to it.
+  if (overviewScope && typeof rememberProjectSession === 'function') {
+    rememberProjectSession(overviewScope.projectId, id);
+    if (typeof saveProjectsUi === 'function') saveProjectsUi();
+  }
+  if (typeof refreshSessionsBar === 'function') refreshSessionsBar();
   if (focusTerminal) openSessions.get(id)?.terminal.focus();
 }
 
@@ -1132,6 +1250,10 @@ if (typeof document !== 'undefined') {
       const justStarted = pendingSessions.has(sessionId) && !!entry && ovState.bornHere.has(entry);
       if (sessionId && (ovState.adopted.has(sessionId) || justStarted)) {
         ovState.adopted.delete(sessionId);
+        return overviewFocus(sessionId);
+      }
+      // A project's Cards: a session with a card or a pane here is focused there.
+      if (overviewScope && sessionId && ovState.root?.contains(overviewHolderOf(sessionId) || null)) {
         return overviewFocus(sessionId);
       }
       return openSessionNormally(sessionId);

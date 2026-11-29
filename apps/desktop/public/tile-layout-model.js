@@ -117,6 +117,56 @@ function removeTile(tree, id) {
   return { split: tree.split, ratio: tree.ratio, a, b };
 }
 
+// ---- Dropping a session on a pane (drag and drop) ----
+
+const TILE_DROP_SIDES = Object.freeze(['left', 'right', 'up', 'down']);
+
+// Puts session `id` on one side of `targetId`'s pane: the pane is halved, the
+// session on that half. A session already in the tree moves: it leaves its
+// place first, its sibling taking that space. A drop on itself, on an id the
+// tree does not hold, or on no side changes nothing.
+function placeTile(tree, targetId, id, side) {
+  if (!tree) return null;
+  if (targetId === id || !TILE_DROP_SIDES.includes(side) || !tileHasSession(tree, targetId)) return tileCopy(tree);
+  const rest = tileHasSession(tree, id) ? removeTile(tree, id) : tileCopy(tree);
+  if (!rest || !tileHasSession(rest, targetId)) return tileCopy(tree);
+  const first = side === 'left' || side === 'up';
+  return tileReplaceLeaf(
+    rest,
+    node => node.session === targetId,
+    () => ({
+      split: side === 'left' || side === 'right' ? 'row' : 'col',
+      ratio: 0.5,
+      a: { session: first ? id : targetId },
+      b: { session: first ? targetId : id },
+    }),
+    null
+  );
+}
+
+// The side of `rect` a drop at `point` takes: the edge nearest to it, measured
+// against the pane's own proportions (so a wide pane is not all left and right).
+// Null outside the pane.
+function tileDropSide(rect, point) {
+  if (!rect || !(rect.width > 0) || !(rect.height > 0) || !point) return null;
+  const fx = (point.x - rect.x) / rect.width;
+  const fy = (point.y - rect.y) / rect.height;
+  if (!(fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1)) return null;
+  const distances = [['left', fx], ['right', 1 - fx], ['up', fy], ['down', 1 - fy]];
+  return distances.reduce((best, next) => (next[1] < best[1] ? next : best))[0];
+}
+
+// The half of `rect` a drop on `side` covers, for the highlight.
+function tileDropRect(rect, side) {
+  if (!rect || !TILE_DROP_SIDES.includes(side)) return null;
+  const halfW = rect.width / 2;
+  const halfH = rect.height / 2;
+  if (side === 'left') return { x: rect.x, y: rect.y, width: halfW, height: rect.height };
+  if (side === 'right') return { x: rect.x + halfW, y: rect.y, width: halfW, height: rect.height };
+  if (side === 'up') return { x: rect.x, y: rect.y, width: rect.width, height: halfH };
+  return { x: rect.x, y: rect.y + halfH, width: rect.width, height: halfH };
+}
+
 // Gives a pane another id (a session that was re-keyed keeps its place).
 function replaceTileId(tree, oldId, newId) {
   if (!tree) return null;

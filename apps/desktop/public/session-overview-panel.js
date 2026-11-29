@@ -22,6 +22,12 @@
 // refreshOverviewTab, and showAddProjectDialog (dialogs.js) takes { onAdded }.
 // Never in a project window or a session window.
 //
+// The same panel shows in a project's Sessions tab, in the bar's "Filter &
+// view" popover (sessions-tab.js): showOverviewPanelIn(el) draws it there for
+// the project's Cards, without the buttons on top and without Place, and every
+// choice goes to the project's prefs (setOverviewPrefs follows the page's
+// scope). hideOverviewPanelIn(el) gives the panel back to the sidebar.
+//
 // Depends on: ensureOverviewPrefs, setOverviewPrefs, refreshSessionOverview,
 // openSessionOverview, isSessionOverviewOpen, sessionOverviewReady,
 // sessionOverviewUnavailable, overviewSessions, overviewLastResults,
@@ -62,6 +68,7 @@ const ovPanel = {
   placeKey: '', // the same for the Place options
   frame: 0, // slider moves, drawn once a frame
   sliders: {},
+  popover: null, // the bar's popover the panel is drawn in (showOverviewPanelIn), or null
 };
 
 // ---- The tab ----
@@ -88,9 +95,30 @@ function showOverviewSidebar() {
   loadOverviewClis();
 }
 
-function overviewPanelShown() {
+/** Where the panel is in sight: a project's "Filter & view" popover, or the Sessions tab's sidebar; null when nowhere. */
+function overviewPanelHost() {
+  if (ovPanel.popover?.isConnected) return ovPanel.popover;
   const el = document.getElementById('overview-panel');
-  return !!el && !el.hidden;
+  return el && !el.hidden ? el : null;
+}
+
+function overviewPanelShown() {
+  return !!overviewPanelHost();
+}
+
+/** The panel in a project's "Filter & view" popover (sessions-tab.js). */
+function showOverviewPanelIn(el) {
+  if (!el) return;
+  ovPanel.popover = el;
+  renderOverviewPanel();
+  loadOverviewClis();
+}
+
+function hideOverviewPanelIn(el) {
+  if (ovPanel.popover !== el) return;
+  ovPanel.popover = null;
+  // Drawn again in the sidebar the next time it is in sight.
+  if (ovPanel.el === el) ovPanel.el = null;
 }
 
 /** refreshSidebar's last step: the sessions or their state moved, so the page and the panel are drawn again. */
@@ -324,7 +352,7 @@ const OVP_TEMPLATE = `
     <label class="ovp-field"><span>Pinned</span><select class="session-filter-select ovp-pinned"></select></label>
     <div class="ovp-field"><span>CLI</span><div class="ovp-clis" role="group" aria-label="CLI"></div></div>
     <label class="ovp-field"><span>Period</span><select class="session-filter-select ovp-period"></select></label>
-    <label class="ovp-field"><span>Place</span><select class="session-filter-select ovp-place"></select></label>
+    <label class="ovp-field ovp-place-field"><span>Place</span><select class="session-filter-select ovp-place"></select></label>
     <button type="button" class="ovp-link ovp-reset-filters">Reset filters</button>
   </section>
   <section class="ovp-section">
@@ -359,7 +387,7 @@ const OVP_TEMPLATE = `
 
 /** Draw the panel: built the first time, then each control set from the prefs, the CLIs and places known, and the results bar. */
 function renderOverviewPanel() {
-  const el = document.getElementById('overview-panel');
+  const el = overviewPanelHost() || document.getElementById('overview-panel');
   if (!el) return;
   if (ovPanel.el !== el) buildOverviewPanel(el);
   syncOverviewPanel();
@@ -371,6 +399,9 @@ function fillOverviewSelect(select, list) {
 
 function buildOverviewPanel(el) {
   ovPanel.el = el;
+  // The CLI boxes and the Place options are drawn anew in this element.
+  ovPanel.cliKey = '';
+  ovPanel.placeKey = '';
   el.innerHTML = OVP_TEMPLATE;
   const q = selector => el.querySelector(selector);
   const prefs = () => ensureOverviewPrefs();
@@ -400,9 +431,11 @@ function buildOverviewPanel(el) {
   }));
   q('.ovp-resort').addEventListener('click', () => refreshSessionOverview({ resort: true }));
 
-  // Search.
+  // Search: the field shows the search of the page in sight (a project's has its own).
   const input = q('.ovp-search-input');
   const clear = q('.ovp-search-clear');
+  input.value = overviewSearch?.query || '';
+  clear.hidden = !input.value;
   const searchNow = () => { clearTimeout(ovPanel.timer); runOverviewSearch(input.value); };
   input.addEventListener('input', () => {
     clear.hidden = !input.value;

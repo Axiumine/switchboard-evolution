@@ -53,57 +53,107 @@
   border: 1px solid rgba(255,255,255,0.06);
   border-radius: 6px;
   overflow: hidden;
+  /* The header drops what it can as the pane narrows (container queries below). */
+  container: tile-pane / inline-size;
 }
 .tile-pane.focused { border-color: rgb(from var(--accent) r g b / 0.5); }
 
+/* The session's own header, as #terminal-header is for a session shown alone. */
 .tile-pane-header {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: 30px;
   padding: 0 6px 0 10px;
   background: #18181f;
   border-bottom: 1px solid rgba(255,255,255,0.04);
   flex-shrink: 0;
   cursor: default;
   user-select: none;
+  min-width: 0;
 }
 .tile-pane-name {
   flex: 0 1 auto;
-  min-width: 0;
-  font-size: 11.5px;
+  min-width: 40px;
+  font-size: 12px;
+  font-weight: 500;
   color: #8a8aa0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .tile-pane.focused .tile-pane-name { color: #d0d0e0; }
+.tile-pane-id {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 10px;
+  color: #6a6a80;
+  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .tile-pane-spacer { flex: 1; }
+.tile-pane-status {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  margin-right: 2px;
+}
+.tile-pane-status.running { color: #3ecf5a; }
+.tile-pane-status.stopped { color: #7a7a90; }
+.tile-pane-ide { flex-shrink: 0; white-space: nowrap; margin-right: 2px; }
+.tile-pane-header [hidden] { display: none; }
 
+/* Always there: they no longer wait for the pointer. */
 .tile-btn {
   cursor: pointer;
   background: none;
   border: none;
-  padding: 3px;
+  padding: 4px;
   line-height: 1;
   color: #7a7a90;
   border-radius: 4px;
   display: flex;
   align-items: center;
   justify-content: center;
-  opacity: 0;
-  transition: all 0.15s;
+  flex-shrink: 0;
+  transition: color 0.15s, background 0.15s;
 }
-.tile-pane:hover .tile-btn,
-.tile-pane.focused .tile-btn,
-.tile-btn.active,
-.tile-btn:focus-visible { opacity: 1; }
 .tile-btn:hover,
 .tile-btn.active {
   color: color-mix(in srgb, var(--accent) 92%, white);
   background: rgb(from var(--accent) r g b / 0.1);
 }
 .tile-btn-remove:hover { color: #e05070; background: rgba(224,80,112,0.1); }
+.tile-btn-stop { color: #9b4058; }
+.tile-btn-stop:hover { color: #e05070; background: rgba(224,80,112,0.1); }
+
+/* In a project's Sessions tab, Commands and Improve prompt are in the tab's bar (sessions-tab.js). */
+#main.project-working .tile-pane .tile-btn-commands,
+#main.project-working .tile-pane .tile-btn-improve { display: none; }
+
+/* Narrow panes keep the name, the state's dot and the session's buttons as long
+   as they fit; what goes is in ⋯ or the tooltip. */
+@container tile-pane (max-width: 760px) {
+  .tile-pane-id-tail { display: none; }
+}
+@container tile-pane (max-width: 560px) {
+  .tile-pane-ide { display: none; }
+}
+@container tile-pane (max-width: 480px) {
+  .tile-pane-id, .tile-pane-status { display: none; }
+}
+@container tile-pane (max-width: 360px) {
+  .tile-btn-max, .tile-btn-remove { display: none; }
+}
+@container tile-pane (max-width: 280px) {
+  .tile-btn-window, .tile-btn-files, .tile-btn-split { display: none; }
+}
 
 .tile-pane-body {
   position: relative;
@@ -140,9 +190,10 @@
 .tile-resume-btn:hover { background: rgb(from var(--accent) r g b / 0.18); }
 .tile-resume-btn:disabled { opacity: 0.5; cursor: default; }
 
-/* ---- #terminal-header: Split and Open in new window ---- */
+/* ---- #terminal-header: Split, Open in new window and ⋯ ---- */
 #terminal-split-btn,
-#terminal-popout-btn {
+#terminal-popout-btn,
+#terminal-more-btn {
   cursor: pointer;
   background: none;
   border: none;
@@ -156,12 +207,21 @@
   transition: all 0.15s;
 }
 #terminal-split-btn:hover,
-#terminal-popout-btn:hover {
+#terminal-popout-btn:hover,
+#terminal-more-btn:hover {
   color: color-mix(in srgb, var(--accent) 92%, white);
   background: rgb(from var(--accent) r g b / 0.1);
 }
 #terminal-split-btn[hidden],
-#terminal-popout-btn[hidden] { display: none; }
+#terminal-popout-btn[hidden],
+#terminal-more-btn[hidden] { display: none; }
+
+/* With a split on screen each pane has the session's header: #terminal-header,
+   which shows the pane in focus, would span all of them. A session's own window
+   keeps it: it is the window's bar there (its pin). */
+body:not(.session-window) #terminal-area:has(#terminals > .tile-root .terminal-container.visible) > #terminal-header {
+  display: none !important;
+}
 
 /* ---- A session shown in a window of its own (session-window-host.js) ----
    Its terminal here is a shadow under the placeholder, wherever the terminal

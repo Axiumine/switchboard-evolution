@@ -145,6 +145,7 @@ test("a card's menu ends with Leave out of this search only during a search", ()
   const refreshed = [];
   const context = vm.createContext({
     Set, PICONS: icons,
+    overviewScope: null, // every session's page (a project's Sessions tab has its own scope)
     OV_ICONS: { openInProject: '', maximize: '' },
     sessionMenuItems: () => [{ label: 'Rename…' }],
     refreshSessionOverview: () => refreshed.push('page'),
@@ -157,6 +158,8 @@ test("a card's menu ends with Leave out of this search only during a search", ()
     body(panelSource, 'function leaveOutOfOverviewSearch('),
     body(panelSource, 'function refreshOverviewTab('),
     body(panelSource, 'function refreshOverviewPanel('),
+    'const ovPanel = { popover: null };',
+    body(panelSource, 'function overviewPanelHost('),
     body(panelSource, 'function overviewPanelShown('),
     body(overviewSource, 'function overviewCardMenuItems('),
   ].join('\n'), context);
