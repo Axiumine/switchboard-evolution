@@ -272,7 +272,7 @@ test('the remote parameters of a download are checked', async () => {
   assert.equal(calls.length, 2);
 });
 
-test('a path a session mentions is found in the folders a phone reaches, and nowhere else', () => {
+test('a path a session mentions is found in the folders a phone reaches, and nowhere else', async () => {
   const plans = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'remote-files-plans-')));
   after(() => fs.rmSync(plans, { recursive: true, force: true }));
   fs.writeFileSync(path.join(plans, 'brave-otter.md'), '# Plan\n');
@@ -281,19 +281,51 @@ test('a path a session mentions is found in the folders a phone reaches, and now
   const files = createPhoneFiles({ roots: () => [project], readRoots: () => [plans] });
 
   // Absolute, relative to the session's folder, or relative to a project folder.
-  assert.deepEqual(files.locate(path.join(project, 'docs', 'notes.md')), { ok: true, root: project, relativePath: path.join('docs', 'notes.md'), type: 'file' });
-  assert.deepEqual(files.locate('remote/client.ts', path.join(project, 'src')), { ok: true, root: project, relativePath: path.join('src', 'remote', 'client.ts'), type: 'file' });
-  assert.deepEqual(files.locate('src/remote/client.ts', '/somewhere/else'), { ok: true, root: project, relativePath: path.join('src', 'remote', 'client.ts'), type: 'file' });
-  assert.deepEqual(files.locate('src/remote'), { ok: true, root: project, relativePath: path.join('src', 'remote'), type: 'directory' });
+  assert.deepEqual(await files.locate(path.join(project, 'docs', 'notes.md')), { ok: true, root: project, relativePath: path.join('docs', 'notes.md'), type: 'file' });
+  assert.deepEqual(await files.locate('remote/client.ts', path.join(project, 'src')), { ok: true, root: project, relativePath: path.join('src', 'remote', 'client.ts'), type: 'file' });
+  assert.deepEqual(await files.locate('src/remote/client.ts', '/somewhere/else'), { ok: true, root: project, relativePath: path.join('src', 'remote', 'client.ts'), type: 'file' });
+  assert.deepEqual(await files.locate('src/remote'), { ok: true, root: project, relativePath: path.join('src', 'remote'), type: 'directory' });
   // Claude's plan, in the plans folder.
-  assert.deepEqual(files.locate(path.join(plans, 'brave-otter.md')), { ok: true, root: plans, relativePath: 'brave-otter.md', type: 'file' });
+  assert.deepEqual(await files.locate(path.join(plans, 'brave-otter.md')), { ok: true, root: plans, relativePath: 'brave-otter.md', type: 'file' });
 
-  assert.match(files.locate(path.join(root, 'outside.md')).error, /outside the folders/);
+  assert.match((await files.locate(path.join(root, 'outside.md'))).error, /outside the folders/);
   // A link out of the project counts where it leads.
-  assert.match(files.locate('escape.md', project).error, /outside the folders/);
-  assert.match(files.locate(path.relative(project, path.join(root, 'outside.md')), project).error, /outside the folders/);
-  assert.match(files.locate('missing.ts', project).error, /missing\.ts was not found/);
-  assert.equal(files.locate('').ok, false);
+  assert.match((await files.locate('escape.md', project)).error, /outside the folders/);
+  assert.match((await files.locate(path.relative(project, path.join(root, 'outside.md')), project)).error, /outside the folders/);
+  assert.match((await files.locate('missing.ts', project)).error, /missing\.ts was not found/);
+  assert.equal((await files.locate('')).ok, false);
+});
+
+test('a file named without its whole path is found by the end of its path, in the folders a phone reaches', async () => {
+  const { clearFileNameCache } = require('../file-name-search');
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'remote-files-names-')));
+  after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const web = path.join(base, 'web');
+  const api = path.join(base, 'api');
+  const elsewhere = path.join(base, 'elsewhere');
+  for (const dir of [path.join(web, 'src', 'components', 'chat'), path.join(api, 'src'), path.join(web, 'node_modules', 'lib'), elsewhere]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(web, 'src', 'components', 'chat', 'ChatView.tsx'), 'export {};\n');
+  fs.writeFileSync(path.join(web, 'src', 'index.ts'), 'export {};\n');
+  fs.writeFileSync(path.join(api, 'src', 'index.ts'), 'export {};\n');
+  fs.writeFileSync(path.join(web, 'node_modules', 'lib', 'secret.ts'), 'export {};\n');
+  fs.writeFileSync(path.join(elsewhere, 'hidden.ts'), 'export {};\n');
+  clearFileNameCache();
+  const files = createPhoneFiles({ roots: () => [web, api] });
+
+  const chat = path.join('src', 'components', 'chat', 'ChatView.tsx');
+  assert.deepEqual(await files.locate('ChatView.tsx'), { ok: true, root: web, relativePath: chat, type: 'file' });
+  assert.deepEqual(await files.locate('chat/ChatView.tsx', web), { ok: true, root: web, relativePath: chat, type: 'file' });
+  assert.deepEqual(await files.locate('./components/chat/ChatView.tsx', api), { ok: true, root: web, relativePath: chat, type: 'file' });
+  // The end of a name is not a name.
+  assert.match((await files.locate('View.tsx')).error, /View\.tsx was not found/);
+  // Several: the session's folder first, and all of them as choices.
+  const index = await files.locate('index.ts', api);
+  assert.deepEqual({ root: index.root, relativePath: index.relativePath }, { root: api, relativePath: path.join('src', 'index.ts') });
+  assert.deepEqual(index.choices, [{ root: api, relativePath: path.join('src', 'index.ts') }, { root: web, relativePath: path.join('src', 'index.ts') }]);
+  // Never in node_modules, nor in a folder that is not a project's (even as the session's folder).
+  assert.equal((await files.locate('secret.ts', web)).ok, false);
+  assert.equal((await files.locate('hidden.ts', elsewhere)).ok, false);
+  assert.equal((await files.locate('../hidden.ts', web)).ok, false);
 });
 
 test('Claude\'s plans can be read and saved, but not managed like a project\'s files', async () => {

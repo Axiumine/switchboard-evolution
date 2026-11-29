@@ -118,3 +118,35 @@ test('a link of a document resolves from the document\'s folder, files and folde
   assert.equal(await resolveDocumentLink('https://example.com/a.md', from), null);
   assert.equal(await resolveDocumentLink('README.md', 'relative.md'), null);
 });
+
+test('a name or the end of a path is looked for in the session, project and attached folders', async t => {
+  const { clearFileNameCache } = require('../file-name-search');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'switchboard-name-link-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, 'notes');
+  const app = path.join(root, 'app');
+  const site = path.join(root, 'site');
+  for (const dir of [projectRoot, path.join(app, 'src', 'chat'), path.join(app, 'node_modules', 'x'), path.join(site, 'src')]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(app, 'src', 'chat', 'ChatView.tsx'), 'a\nb\nc');
+  fs.writeFileSync(path.join(app, 'src', 'main.ts'), '');
+  fs.writeFileSync(path.join(site, 'src', 'main.ts'), '');
+  fs.writeFileSync(path.join(app, 'node_modules', 'x', 'dep.js'), '');
+  clearFileNameCache();
+  const context = { cwd: projectRoot, projectRoot, folders: [app, site] };
+  const [name, tail, cited, both, view, dep, absent] = await resolveTerminalFiles(
+    ['ChatView.tsx', 'chat/ChatView.tsx', 'chat/ChatView.tsx:2:4', 'src/main.ts', 'View.tsx', 'dep.js', '/nowhere/ChatView.tsx'], context);
+  const chatView = path.join(app, 'src', 'chat', 'ChatView.tsx');
+  assert.deepEqual(name, { filePath: chatView });
+  assert.deepEqual(tail, { filePath: chatView });
+  assert.deepEqual(cited, { filePath: chatView, line: 2, column: 4 });
+  assert.deepEqual(both.choices.map(c => [c.label, c.filePath]), [
+    ['app/src/main.ts', path.join(app, 'src', 'main.ts')],
+    ['site/src/main.ts', path.join(site, 'src', 'main.ts')],
+  ]);
+  assert.equal(view, null);
+  assert.equal(dep, null);
+  // An absolute path is where it says, or nowhere.
+  assert.equal(absent, null);
+  // Without folders to look in, a name stays unresolved.
+  assert.deepEqual(await resolveTerminalFiles(['ChatView.tsx']), [null]);
+});

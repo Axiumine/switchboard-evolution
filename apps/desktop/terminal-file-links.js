@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { isViewableFile } = require('./project-files');
+const { findFilesByName } = require('./file-name-search');
 
 const EDITOR_SCHEMES = new Set(['vscode:', 'vscode-insiders:', 'cursor:', 'windsurf:']);
 
@@ -65,12 +66,39 @@ function parseTerminalFileReference(reference, { platform = process.platform, ho
   });
 }
 
+/** The folders a name is looked for in: the session's, the project's, then its attached folders. */
+function searchFolders(context) {
+  const folders = [context?.cwd, context?.projectRoot, ...(Array.isArray(context?.folders) ? context.folders : [])];
+  return [...new Set(folders.filter(folder => typeof folder === 'string' && path.isAbsolute(folder)))].slice(0, 32);
+}
+
+/**
+ * A relative reference that is not where it says (`ChatView.tsx`,
+ * `components/ChatView.tsx:12`): the files of `folders` whose path ends with
+ * it. One is the target; several are choices, labeled with their folder.
+ */
+async function resolveByName(reference, folders) {
+  if (typeof reference !== 'string' || !folders.length) return null;
+  const location = splitFileLocation(reference);
+  // As with paths: a literal name first ("notes#L10"), then a citation.
+  const candidates = [{ path: reference }, ...(location.path !== reference ? [location] : [])];
+  for (const candidate of candidates) {
+    const matches = await findFilesByName(candidate.path, folders);
+    if (!matches.length) continue;
+    const at = candidate.line ? { line: candidate.line, column: candidate.column } : {};
+    if (matches.length === 1) return { filePath: matches[0].filePath, ...at };
+    return { choices: matches.map(match => ({ filePath: match.filePath, ...at, label: `${path.basename(match.folder)}/${match.relativePath}` })) };
+  }
+  return null;
+}
+
 async function resolveTerminalFiles(references, context = {}) {
   if (!Array.isArray(references) || references.length > 32) return [];
   const bases = [
     { cwd: context?.cwd, label: 'Session working directory' },
     { cwd: context?.projectRoot, label: 'Project folder' },
   ];
+  const folders = searchFolders(context);
   return Promise.all(references.map(async reference => {
     for (const candidate of parseTerminalFileReference(reference)) {
       try {
@@ -90,7 +118,10 @@ async function resolveTerminalFiles(references, context = {}) {
       }
     }
     const targets = choices.map(({ realPath, ...target }) => target);
-    return targets.length > 1 ? { choices: targets } : targets[0] || null;
+    if (targets.length) return targets.length > 1 ? { choices: targets } : targets[0];
+    // Only a name, or the end of a path: look for it in the project's folders.
+    if (parseTerminalFileReference(reference).length) return null;
+    return resolveByName(reference, folders);
   }));
 }
 

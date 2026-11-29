@@ -14,6 +14,7 @@ const {
   checkEntryName, entryExists, resolveTargetFolder,
 } = require('./file-management');
 const fileTimeline = require('./file-timeline');
+const { findFilesByName } = require('./file-name-search');
 const projectSearch = require('./project-search');
 const { resolveProjectEntry, isViewableFile, previewType, readProjectFile, listProjectDirectory, MAX_PREVIEW_BYTES } = require('./project-files');
 
@@ -292,9 +293,13 @@ function createPhoneFiles({ roots, readRoots = () => [], shell, uploadsDir = nul
      * Where a path a session mentions is, for a phone to open it: { ok, root,
      * relativePath, type } with `root` one of the folders above, as they are
      * listed. An absolute or ~/ path is taken as is; a relative one is looked
-     * for in the session's folder (`cwd`), then in each folder.
+     * for in the session's folder (`cwd`), then in each folder. A relative
+     * one that is not there (only a file's name, or the end of its path) is
+     * the file whose path ends with it, in those folders; when there are
+     * several, `choices` lists them all ({ root, relativePath }), the first
+     * one being the answer itself.
      */
-    locate(filePath, cwd) {
+    async locate(filePath, cwd) {
       if (typeof filePath !== 'string' || !filePath.trim()) return { ok: false, error: 'No path' };
       const home = os.homedir();
       const wanted = filePath === '~' ? home : filePath.startsWith('~/') ? path.join(home, filePath.slice(2)) : filePath;
@@ -316,6 +321,10 @@ function createPhoneFiles({ roots, readRoots = () => [], shell, uploadsDir = nul
         if (!match) { outside = true; continue; }
         const type = fs.statSync(real).isDirectory() ? 'directory' : 'file';
         return { ok: true, root: match.folder, relativePath: path.relative(match.real, real), type };
+      }
+      if (!path.isAbsolute(wanted) && !wanted.startsWith('~')) {
+        const placed = await locateByName(wanted, cwd, folders);
+        if (placed.length) return { ok: true, ...placed[0], type: 'file', ...(placed.length > 1 ? { choices: placed } : {}) };
       }
       return { ok: false, error: outside ? 'This file is outside the folders of your projects' : `${filePath} was not found` };
     },
@@ -369,6 +378,31 @@ function createPhoneFiles({ roots, readRoots = () => [], shell, uploadsDir = nul
       ? projectSearch.search(projectPath, options, { caller: `phone:${client?.device?.id || 'phone'}` }) : refused),
     replace: (projectPath, options) => (known(projectPath) ? projectSearch.replace(projectPath, options) : refused),
   };
+
+  /**
+   * The files of the folders whose path ends with `name`, as { root,
+   * relativePath }: the session's folder first (when it is one of them or
+   * inside one), then the folders in the order they are listed.
+   */
+  async function locateByName(name, cwd, folders) {
+    const listed = [...roots(), ...readRoots()];
+    const searched = [];
+    if (typeof cwd === 'string' && path.isAbsolute(cwd)) {
+      try {
+        const real = fs.realpathSync(cwd);
+        if (folders.some(({ real: folder }) => isInside(folder, real))) searched.push(cwd);
+      } catch {}
+    }
+    for (const folder of listed) if (folders.some(entry => entry.folder === folder)) searched.push(folder);
+    const placed = [];
+    for (const match of await findFilesByName(name, searched)) {
+      let real;
+      try { real = fs.realpathSync(match.filePath); } catch { continue; }
+      const owner = folders.find(({ real: folder }) => isInside(folder, real));
+      if (owner) placed.push({ root: owner.folder, relativePath: path.relative(owner.real, real) });
+    }
+    return placed;
+  }
 
   async function guard(paths, fn) {
     if (!paths.every(known)) return refused;

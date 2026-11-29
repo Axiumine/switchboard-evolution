@@ -45,6 +45,32 @@ export function looksLikePath(text: string): boolean {
   return !!ext && EXTENSIONS.has(ext.toLowerCase()) && /^[\w@+-]/.test(name);
 }
 
+/** A path among the words of a text (see pathsInText). */
+export type TextPath = { path: string };
+
+/**
+ * Plain text cut into the paths to files it names (as looksLikePath reads
+ * them) and the text around them, the punctuation next to a path left as
+ * text: "See src/app.ts:12." gives ['See ', { path: 'src/app.ts:12' }, '.'].
+ */
+export function pathsInText(text: string): (string | TextPath)[] {
+  const parts: (string | TextPath)[] = [];
+  let from = 0;
+  for (const match of text.matchAll(/\S+/g)) {
+    const word = match[0];
+    const lead = /^[(["'«“‘<]*/.exec(word)![0].length;
+    const trail = /[)\]"'»”’>.,;:!?]*$/.exec(word.slice(lead))![0].length;
+    const path = word.slice(lead, word.length - trail);
+    if (!path || !looksLikePath(path)) continue;
+    const start = match.index! + lead;
+    if (start > from) parts.push(text.slice(from, start));
+    parts.push({ path });
+    from = start + path.length;
+  }
+  if (from < text.length) parts.push(text.slice(from));
+  return parts;
+}
+
 /** The path a markdown link points at on the computer, or null for a web or mail link or a section. */
 export function localLinkPath(url: string): string | null {
   const link = parseMarkdownLink(url);

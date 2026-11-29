@@ -10,6 +10,8 @@ export type ChatItem =
   | { kind: 'user'; id: string; text: string; images?: ChatImage[]; time?: string }
   | { kind: 'assistant'; id: string; text: string; images?: ChatImage[]; time?: string }
   | { kind: 'command'; id: string; text: string; output?: string; time?: string }
+  /** The summary a compaction left for the conversation to go on from: Claude Code writes it as a user message. */
+  | { kind: 'compact'; id: string; text: string; time?: string }
   /** Claude's thinking (only with `new Transcript({ thinking: true })`). */
   | { kind: 'thinking'; id: string; text: string; time?: string }
   | {
@@ -76,6 +78,14 @@ export function toolSummary(name: string, input: any): string {
   return line.length > 160 ? `${line.slice(0, 160)}…` : line;
 }
 
+// How Claude Code's compaction summary starts, for transcripts without the isCompactSummary mark.
+const COMPACT_SUMMARY = /^This session is being continued from a previous conversation\b/;
+
+/** Whether a transcript entry is the summary a compaction left (Claude Code marks it isCompactSummary). */
+export function isCompactSummary(entry: any, text: string): boolean {
+  return entry?.type === 'user' && (entry.isCompactSummary === true || COMPACT_SUMMARY.test(text));
+}
+
 /** A slash command as Claude Code records it: <command-name>/x</command-name><command-args>…</command-args>. */
 function slashCommand(text: string): string | null {
   const name = /<command-name>([\s\S]*?)<\/command-name>/.exec(text)?.[1]?.trim();
@@ -132,6 +142,7 @@ export class Transcript {
         }
         const text = cleanText(block.text);
         if (!text) return;
+        if (isCompactSummary(entry, text)) { changed = this.push({ kind: 'compact', id, text, time }) || changed; return; }
         changed = this.push({ kind: entry.type, id, text, ...(images ? { images } : {}), time }) || changed;
         images = null;
       } else if (block?.type === 'thinking' && this.options.thinking) {

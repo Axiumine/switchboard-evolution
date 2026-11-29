@@ -5,6 +5,7 @@ import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Switch, T
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { WebView as RNWebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 
+import { useFileOpener } from '@/components/chat/OpenFile';
 import { useLayoutClass } from '@/layout/size';
 import { onDesktopEvent, request, useConnection } from '@/store/connection';
 import { onTerminalCommand } from '@/terminal/commands';
@@ -44,8 +45,11 @@ function useAppActive() {
  * after the spinner, so the tap that opened the terminal shows at once.
  * `visible` false keeps it loading and attached out of sight (the session's
  * chat in front of it) and takes the focus away from it.
+ *
+ * A tap on a file's path opens the file, a relative one from the session's
+ * folder `cwd` (or found by its name in the project's folders).
  */
-export function TerminalView({ sessionId, onInput, visible = true }: { sessionId: string; onInput?: (send: (data: string) => void) => void; visible?: boolean }) {
+export function TerminalView({ sessionId, onInput, visible = true, cwd }: { sessionId: string; onInput?: (send: (data: string) => void) => void; visible?: boolean; cwd?: string }) {
   const webRef = useRef<WebViewHandle>(null);
   const ready = useRef(false);
   const pending = useRef<string[]>([]);
@@ -66,6 +70,8 @@ export function TerminalView({ sessionId, onInput, visible = true }: { sessionId
   const [error, setError] = useState('');
   const [page, setPage] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const files = useFileOpener(cwd);
+  const openFile = files.can ? files.open : null;
   // Attached while open and connected, in front or not.
   const attached = online && appActive;
 
@@ -164,8 +170,13 @@ export function TerminalView({ sessionId, onInput, visible = true }: { sessionId
       setSize({ cols: message.cols || 0, rows: message.rows || 0, width: message.width || 0 });
     } else if (message.type === 'measure' && fitRef.current && message.cols && message.rows) {
       request('fit-terminal', [idRef.current, message.cols, message.rows]).catch(() => {});
+    } else if (message.type === 'file' && typeof message.reference === 'string') {
+      // The tap did not focus the terminal: it does now, unless a file opens.
+      const focus = () => webRef.current?.injectJavaScript('sb.focus();true;');
+      if (!openFile) focus();
+      else openFile(message.reference, undefined, { quiet: true }).then((opened) => { if (!opened) focus(); }, focus);
     }
-  }, [send]);
+  }, [send, openFile]);
 
   const setFit = useCallback((next: boolean) => {
     if (next === fitRef.current) return;
@@ -270,6 +281,7 @@ export function TerminalView({ sessionId, onInput, visible = true }: { sessionId
           </View>
         )}
       </View>
+      {files.sheet}
     </View>
   );
 }

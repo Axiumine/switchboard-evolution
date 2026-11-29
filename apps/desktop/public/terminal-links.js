@@ -1,3 +1,6 @@
+// Copied from packages/shared/terminal-links.js by scripts/sync-shared.mjs.
+// Do not edit: change it in packages/shared and run npm run sync-shared.
+
 // Terminal links that do not arrive as OSC 8 hyperlinks (notably Codex file
 // references). Work on xterm's buffer cells; never rewrite the PTY stream.
 (function (root) {

@@ -18,6 +18,9 @@ const xtermCss = read('@xterm/xterm/css/xterm.css');
 const fitJs = read('@xterm/addon-fit/lib/addon-fit.js');
 // The terminal answers no questions: see terminal-replies.cjs.
 const { quietReplies, isFocusReport } = createRequire(import.meta.url)('./terminal-replies.cjs');
+// The file paths in the terminal's lines, as the desktop's terminal finds them
+// (packages/shared/terminal-links.js): a tap on one opens the file.
+const terminalLinksJs = readFileSync(join(root, 'src', 'shared', 'vendor', 'terminal-links.js'), 'utf8');
 
 // The terminal font. A WebView cannot use the app's fonts, and Android has
 // neither Menlo nor the symbols Claude Code and Codex print, so the page
@@ -188,13 +191,35 @@ const bridge = `
       keepNewestInView();
     }
 
+    // The file path under a point of the screen, as the desktop's terminal
+    // finds them (TerminalFileLinks), or null.
+    function fileAt(clientX, clientY) {
+      var s = screen();
+      if (!s || !window.TerminalFileLinks) return null;
+      var rect = s.getBoundingClientRect();
+      var col = Math.floor((clientX - rect.left) / cellWidth()) + 1;
+      var row = Math.floor((clientY - rect.top) / cellHeight());
+      if (col < 1 || col > term.cols || row < 0 || row >= term.rows) return null;
+      var y = term.buffer.active.viewportY + row + 1;
+      var line = TerminalFileLinks.logicalLine(term, y);
+      if (!line) return null;
+      var found = TerminalFileLinks.findFileReferences(line.text);
+      for (var i = 0; i < found.length; i++) {
+        for (var k = found[i].start; k < found[i].end; k++) {
+          var cell = line.positions[k];
+          if (cell && cell.start.y === y && col >= cell.start.x && col <= cell.end.x) return found[i].reference;
+        }
+      }
+      return null;
+    }
+
     var touch = null;
     var fling = 0;
     wrap.addEventListener('touchstart', function (e) {
       cancelAnimationFrame(fling);
       if (e.touches.length !== 1) { touch = null; return; }
       var t = e.touches[0];
-      touch = { x: t.clientX, y: t.clientY, left: wrap.scrollLeft, pos: position(), axis: null, moves: [{ x: t.clientX, y: t.clientY, at: e.timeStamp }] };
+      touch = { x: t.clientX, y: t.clientY, left: wrap.scrollLeft, pos: position(), axis: null, at: e.timeStamp, moves: [{ x: t.clientX, y: t.clientY, at: e.timeStamp }] };
     }, { passive: true });
     wrap.addEventListener('touchmove', function (e) {
       if (!touch || e.touches.length !== 1) return;
@@ -213,6 +238,14 @@ const bridge = `
     wrap.addEventListener('touchend', function (e) {
       var done = touch;
       touch = null;
+      // A tap on a file's path: the app opens it, and focuses the terminal
+      // instead when the computer finds no such file. Not focusing it here
+      // keeps the keyboard down while the file opens.
+      if (done && !done.axis && e.timeStamp - done.at < 500) {
+        var reference = fileAt(done.x, done.y);
+        if (reference) { e.preventDefault(); post({ type: 'file', reference: reference }); }
+        return;
+      }
       if (!done || !done.axis || done.moves.length < 2) return;
       // Keep going for a moment at the speed the finger left with.
       var first = done.moves[0], last = done.moves[done.moves.length - 1];
@@ -319,6 +352,7 @@ html, body { margin: 0; height: 100%; background: #111118; }
 <div id="hbar"></div>
 <script>${xtermJs}</script>
 <script>${fitJs}</script>
+<script>${terminalLinksJs}</script>
 <script>${bridge}</script>
 </body>
 </html>`;

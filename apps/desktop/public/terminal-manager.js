@@ -418,15 +418,20 @@ function createTerminalEntry(session) {
 
   const linkTooltip = TerminalFileLinks.createTooltip(container);
   const linkActions = {
-    getContext: () => ({
-      cwd: entry.cwd || entry.session.projectPath,
-      projectRoot: typeof projectForSession === 'function' ? projectForSession(entry.session)?.project.root : null,
-    }),
+    getContext: () => {
+      const project = typeof projectForSession === 'function' ? projectForSession(entry.session)?.project : null;
+      return {
+        cwd: entry.cwd || entry.session.projectPath,
+        projectRoot: project?.root || null,
+        // A name without its folder is looked for in these too.
+        folders: (project?.folders || []).map(folder => folder.path),
+      };
+    },
     resolve: references => window.api.resolveTerminalFiles(references, linkActions.getContext()),
     chooseFile: (event, choices, open) => {
       const position = { x: event?.clientX || 20, y: event?.clientY || 20 };
       const menu = showContextMenu([
-        { head: 'Open relative file from…' },
+        { head: 'Open which file?' },
         ...choices.map(choice => ({ label: choice.label, hint: TerminalFileLinks.formatTarget(choice), onClick: () => open(choice) })),
       ], position);
       menu.classList.add('terminal-file-choices');
