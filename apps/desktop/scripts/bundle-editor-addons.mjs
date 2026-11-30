@@ -8,6 +8,9 @@
 // extensions foreign to the editor. The build fails if one of those packages
 // still ends up inside an add-on.
 //
+// What each bundle has inside goes to build/licenses/meta, for the notices
+// (third-party-notices.js).
+//
 //   node scripts/bundle-editor-addons.mjs          build every add-on
 //   node scripts/bundle-editor-addons.mjs --sizes  and print their sizes
 import { build } from 'esbuild';
@@ -16,6 +19,7 @@ import * as path from 'node:path';
 
 const APP_DIR = path.resolve(import.meta.dirname, '..');
 const ADDONS_DIR = path.join(APP_DIR, 'public/editor/addons');
+const METAFILE = path.join(APP_DIR, 'build/licenses/meta/editor-addons.json');
 
 /** The packages an add-on takes from the main bundle. */
 export const SHARED_MODULES = [
@@ -49,6 +53,7 @@ export async function bundleAddons({ sizes = false } = {}) {
   const names = fs.existsSync(ADDONS_DIR)
     ? fs.readdirSync(ADDONS_DIR).filter(f => f.endsWith('.mjs')).map(f => f.replace(/\.mjs$/, ''))
     : [];
+  const outputs = {};
   for (const name of names) {
     const outfile = path.join(APP_DIR, `public/editor-${name}-bundle.js`);
     const result = await build({
@@ -58,6 +63,7 @@ export async function bundleAddons({ sizes = false } = {}) {
       platform: 'browser',
       minify: true,
       outfile,
+      absWorkingDir: APP_DIR,
       metafile: true,
       plugins: [sharedModules],
       logLevel: 'warning',
@@ -67,8 +73,11 @@ export async function bundleAddons({ sizes = false } = {}) {
       fs.rmSync(outfile, { force: true });
       throw new Error(`editor-${name}-bundle.js would carry its own copy of shared modules:\n  ${stray.join('\n  ')}`);
     }
+    Object.assign(outputs, result.metafile.outputs);
     if (sizes) console.log(`public/editor-${name}-bundle.js  ${fs.statSync(outfile).size} bytes`);
   }
+  fs.mkdirSync(path.dirname(METAFILE), { recursive: true });
+  fs.writeFileSync(METAFILE, JSON.stringify({ outputs }));
   return names;
 }
 

@@ -13,7 +13,7 @@
     "test": "node --test",
     "electron": "electron .",
     "electron-dev": "SWITCHBOARD_DATA_DIR=\"$HOME/.switchboard-dev\" electron .",
-    "bundle:codemirror": "esbuild public/codemirror-setup.js --bundle --outfile=public/codemirror-bundle.js --format=iife --platform=browser --minify",
+    "bundle:codemirror": "esbuild public/codemirror-setup.js --bundle --outfile=public/codemirror-bundle.js --format=iife --platform=browser --minify --metafile=build/licenses/meta/codemirror.json",
     "generate-icons": "node scripts/generate-icons.js && node scripts/generate-dmg-background.js",
     "build": "npm run bundle && electron-builder",
     "build:mac": "npm run bundle && electron-builder --mac && node scripts/postinstall.js",
@@ -22,11 +22,12 @@
     "build:linux": "npm run bundle && electron-builder --linux",
     "release": "npm run bundle && electron-builder --publish always",
     "postinstall": "node scripts/postinstall.js",
-    "bundle": "npm run bundle:codemirror && npm run bundle:addons && npm run bundle:pptx && npm run bundle:jsonc",
+    "bundle": "npm run bundle:codemirror && npm run bundle:addons && npm run bundle:pptx && npm run bundle:jsonc && npm run bundle:notices",
     "bundle:addons": "node scripts/bundle-editor-addons.mjs --sizes",
-    "bundle:pptx": "esbuild public/pptx-preview.js --bundle --outfile=public/pptx-preview-bundle.js --format=iife --platform=browser --minify",
+    "bundle:pptx": "esbuild public/pptx-preview.js --bundle --outfile=public/pptx-preview-bundle.js --format=iife --platform=browser --minify --metafile=build/licenses/meta/pptx.json",
     "build-command-catalog": "node scripts/build-command-catalog.mjs",
-    "bundle:jsonc": "esbuild node_modules/jsonc-parser/lib/esm/main.js --bundle --outfile=public/jsonc-parser-bundle.js --format=iife --global-name=JsoncParser --platform=browser --minify"
+    "bundle:jsonc": "esbuild node_modules/jsonc-parser/lib/esm/main.js --bundle --outfile=public/jsonc-parser-bundle.js --format=iife --global-name=JsoncParser --platform=browser --minify --metafile=build/licenses/meta/jsonc.json",
+    "bundle:notices": "node scripts/third-party-notices.js"
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "1.2.4",
@@ -102,6 +103,7 @@
   "build": {
     "appId": "io.github.vivi7.switchboard-e",
     "productName": "Switchboard Evolution",
+    "copyright": "Copyright © 2026 Vincenzo Favara. Portions Copyright © 2025 Doctly.",
     "files": [
       "*.js",
       "harnesses/**/*",

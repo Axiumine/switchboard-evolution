@@ -1,17 +1,23 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
-const { afterPack, herdrTarget, resourcesDir, isNewerVersion, HC_VERSION } = require('../scripts/after-pack-herdr');
+const { afterPack, fetchHerdrCore, herdrTarget, resourcesDir, isNewerVersion, HC_VERSION } = require('../scripts/after-pack-herdr');
 
 function packed(platform, arch) {
   const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'after-pack-'));
   const bin = path.join(appOutDir, 'fetched-herdr-core');
   fs.writeFileSync(bin, '#!/bin/sh\n');
+  const license = path.join(appOutDir, 'fetched-LICENSE');
+  const notices = path.join(appOutDir, 'fetched-NOTICES');
+  fs.writeFileSync(license, 'Apache License\n');
+  fs.writeFileSync(notices, 'Ghostty (MIT)\n');
   const context = { electronPlatformName: platform, arch, appOutDir, packager: { appInfo: { productFilename: 'Switchboard Evolution' } } };
-  return { context, appOutDir, bin };
+  return { context, appOutDir, fetched: { bin, license, notices } };
 }
 
 test('herdrTarget names the herdr-core build of each Mac and Linux, and none for Windows', () => {
@@ -31,12 +37,55 @@ test('resourcesDir is where process.resourcesPath points in the packed app', () 
 });
 
 test('afterPack puts the arch\'s herdr-core in the app as bin/herdr-core, executable', async () => {
-  const { context, appOutDir, bin } = packed('darwin', 3);
+  const { context, appOutDir, fetched } = packed('darwin', 3);
   const asked = [];
-  const dest = await afterPack(context, { fetchBinary: async (target) => { asked.push(target); return bin; }, latest: async () => null, env: {}, log: () => {} });
+  const dest = await afterPack(context, { fetchBinary: async (target) => { asked.push(target); return fetched; }, latest: async () => null, env: {}, log: () => {} });
   assert.deepEqual(asked, ['macos-aarch64']);
   assert.equal(dest, path.join(appOutDir, 'Switchboard Evolution.app', 'Contents', 'Resources', 'bin', 'herdr-core'));
   assert.equal(fs.statSync(dest).mode & 0o111, 0o111);
+});
+
+test('afterPack puts herdr-core\'s licence and the notices of what it includes in licenses/herdr-core', async () => {
+  const { context, appOutDir, fetched } = packed('linux', 1);
+  await afterPack(context, { fetchBinary: async () => fetched, latest: async () => null, env: {}, log: () => {} });
+  const dir = path.join(appOutDir, 'resources', 'licenses', 'herdr-core');
+  assert.equal(fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8'), 'Apache License\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'THIRD-PARTY-NOTICES'), 'utf8'), 'Ghostty (MIT)\n');
+});
+
+/** Serve a herdr-core release whose archive has `files`, and count the archives downloaded. */
+function serveRelease(t, files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'herdr-release-'));
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+  execFileSync('tar', ['-czf', 'hc.tar.gz', ...Object.keys(files)], { cwd: dir });
+  const archive = fs.readFileSync(path.join(dir, 'hc.tar.gz'));
+  const sha256 = crypto.createHash('sha256').update(archive).digest('hex');
+  const served = { archives: 0, cache: path.join(dir, 'cache') };
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (String(url).endsWith('manifest.json')) return new Response(JSON.stringify({ targets: { 'linux-x86_64': { url: 'https://example.com/hc.tar.gz', sha256 } } }));
+    served.archives += 1;
+    return new Response(archive);
+  });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return served;
+}
+
+test('fetchHerdrCore keeps the licences beside the program, and downloads again a cache with the program alone', async (t) => {
+  const served = serveRelease(t, { 'herdr-core': 'new', LICENSE: 'Apache License', 'THIRD-PARTY-NOTICES': 'Ghostty' });
+  const old = path.join(served.cache, '1.0.0', 'linux-x86_64');
+  fs.mkdirSync(old, { recursive: true });
+  fs.writeFileSync(path.join(old, 'herdr-core'), 'old');
+  const fetched = await fetchHerdrCore('linux-x86_64', { version: '1.0.0', cache: served.cache });
+  assert.equal(fs.readFileSync(fetched.bin, 'utf8'), 'new');
+  assert.equal(fs.readFileSync(fetched.license, 'utf8'), 'Apache License');
+  assert.equal(fs.readFileSync(fetched.notices, 'utf8'), 'Ghostty');
+  assert.deepEqual(await fetchHerdrCore('linux-x86_64', { version: '1.0.0', cache: served.cache }), fetched);
+  assert.equal(served.archives, 1, 'a whole cache is used as it is');
+});
+
+test('fetchHerdrCore refuses an archive without its licences', async (t) => {
+  const served = serveRelease(t, { 'herdr-core': 'new', LICENSE: 'Apache License' });
+  await assert.rejects(fetchHerdrCore('linux-x86_64', { version: '1.0.0', cache: served.cache }), /THIRD-PARTY-NOTICES/);
 });
 
 test('afterPack stops the build when herdr-core cannot be fetched, unless it is left out on purpose', async () => {
@@ -62,9 +111,9 @@ test('isNewerVersion compares herdr-core versions number by number', () => {
 });
 
 test('afterPack says when releases.herdr.dev has a newer herdr-core, as a warning in GitHub Actions', async () => {
-  const { context, bin } = packed('darwin', 3);
+  const { context, fetched } = packed('darwin', 3);
   const lines = [];
-  const options = { fetchBinary: async () => bin, latest: async () => '9.9.9', log: (line) => lines.push(line) };
+  const options = { fetchBinary: async () => fetched, latest: async () => '9.9.9', log: (line) => lines.push(line) };
   await afterPack(context, { ...options, env: {} });
   await afterPack(context, { ...options, env: { GITHUB_ACTIONS: 'true' } });
   assert.match(lines.find(l => l.includes('9.9.9')), new RegExp(`herdr-core 9\\.9\\.9 is out, the app carries ${HC_VERSION.replace(/\./g, '\\.')}`));
