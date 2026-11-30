@@ -237,6 +237,7 @@ class HcPty {
     this._decoder = new StringDecoder('utf8');
     this._exited = false;
     this._detached = false;
+    this._wasAttached = false;
     this._killWhenStarted = false;
   }
 
@@ -300,11 +301,13 @@ class HcPty {
     this._engine._call('terminal.label', { terminal: this.address, labels: sent }).catch(() => {});
   }
 
+  /** `resumed`: by a reconnection, after a drop. It is part of it, so it cannot wait for it to end. */
   async _attach({ history = 0, resumed = false } = {}) {
     const result = await this._engine._call('terminal.attach', {
       terminal: this.address, cols: this.cols, rows: this.rows, history, resumed,
-    });
+    }, { wait: !resumed });
     if (this._detached) { this._engine._wire().closeChannel(result.channel); return; }
+    this._wasAttached = true;
     this.channel = result.channel;
     if (result.terminal?.pid) this.pid = result.terminal.pid;
     if (result.terminal?.foreground?.name) this._foreground = result.terminal.foreground.name;
@@ -418,8 +421,10 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
     else if (type === 'removed') pty._finish({});
   }
 
+  // A drop during a reconnection is for that one to deal with. Another one next
+  // to it would connect too, and attach every terminal a second time.
   function onDrop(dropped) {
-    if (closing || dropped !== wire) return;
+    if (closing || reconnecting || dropped !== wire) return;
     log.warn?.('[hc] connection lost; reconnecting');
     reconnecting = reconnect();
   }
@@ -430,11 +435,20 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
       if (closing) return;
       try {
         await dial();
-        for (const pty of [...live.values()]) {
-          pty.channel = null;
+        // A terminal not attached yet is left out: its first attach waits for this to end.
+        const attached = [...live.values()].filter(pty => pty._wasAttached);
+        // All at once: on this connection, an old number may be another terminal's.
+        for (const pty of attached) pty.channel = null;
+        for (const pty of attached) {
           await pty._attach({ resumed: true }).catch(err => {
             if (err.kind === 'not_found') pty._finish({});
           });
+        }
+        if (closing) return;
+        if (wire.closed) {
+          // It had connected, so this is a new drop: the tries start over, and what waits goes on waiting.
+          log.warn?.('[hc] connection lost; reconnecting');
+          return reconnect();
         }
         log.info?.('[hc] reconnected');
         reconnecting = null;
@@ -452,8 +466,8 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
   const engine = {
     get version() { return info?.version; },
     _wire: () => wire,
-    _call: async (method, params) => {
-      if (reconnecting) await reconnecting;
+    _call: async (method, params, { wait = true } = {}) => {
+      if (reconnecting && wait) await reconnecting;
       return wire.call(method, params);
     },
     _forget: (pty) => { if (pty.address && live.get(pty.address) === pty) live.delete(pty.address); },
