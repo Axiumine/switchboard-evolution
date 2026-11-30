@@ -61,7 +61,28 @@ test('--worktree is dropped on resume, kept on a new session', () => {
   const fresh = claude.buildLaunchArgs({
     sessionId: 'a', isNew: true, options: { worktree: true, worktreeName: 'wt' },
   });
-  assert.deepEqual(fresh, ['--session-id', 'a', '--worktree', 'wt']);
+  assert.deepEqual(fresh, ['--worktree', 'wt', '--session-id', 'a']);
+});
+
+test('--worktree goes before the session selector, so without a name it never takes the prompt', () => {
+  // The first two are prompts as session-control.js changes them: the space it
+  // adds does not keep them from being taken as a name.
+  for (const initialPrompt of [' logout', ' --flag', 'Review the login form']) {
+    const argv = options => claude.buildLaunchArgs({
+      sessionId: 'a', isNew: true, options: { worktree: true, initialPrompt, ...options },
+    });
+    assert.deepEqual(argv({}), ['--worktree', '--session-id', 'a', initialPrompt]);
+    assert.deepEqual(argv({ worktreeName: 'wt' }), ['--worktree', 'wt', '--session-id', 'a', initialPrompt]);
+    assert.deepEqual(argv({ addDirs: '/one', permissionMode: 'plan', model: 'opus' }),
+      ['--add-dir', '/one', '--worktree', '--session-id', 'a', '--permission-mode', 'plan', '--model', 'opus', initialPrompt]);
+  }
+});
+
+test('a fork can have a worktree too, before its own three options', () => {
+  const fork = options => claude.buildLaunchArgs({ sessionId: 'new', isNew: true, options: { forkFrom: 'src', worktree: true, ...options } });
+  const selector = ['--resume', 'src', '--fork-session', '--session-id', 'new'];
+  assert.deepEqual(fork({}), ['--worktree', ...selector]);
+  assert.deepEqual(fork({ worktreeName: 'wt', initialPrompt: 'ignored' }), ['--worktree', 'wt', ...selector]);
 });
 
 test('addDirs splits on commas and trims, skipping empties', () => {

@@ -437,6 +437,8 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
   // session selector so it ends their lists before the positional prompt.
   // Otherwise project attachments can consume a schedule's entire prompt
   // as one more --add-dir value, leaving an empty interactive session.
+  // --worktree is with them because its name is optional: without one, it
+  // could take the prompt as its name.
   if (options?.allowedTools) args.push('--allowedTools', String(options.allowedTools));
   // An MCP server for this session only (the project's code graph, when the
   // agent has none of its own: knowledge.js sessionLaunch).
@@ -444,6 +446,18 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
   if (options?.addDirs) {
     const dirs = String(options.addDirs).split(',').map(d => d.trim()).filter(Boolean);
     for (const dir of dirs) args.push('--add-dir', dir);
+  }
+  // --worktree only applies when STARTING a session — it creates a fresh
+  // isolated git worktree. Resuming (isNew === false) must reuse the
+  // session's existing directory, so ignore the worktree option on resume
+  // regardless of which call site supplied it (sidebar click, schedule
+  // creator, fork, …). Otherwise a resume tries to spin up a new worktree
+  // and fails to attach.
+  if (isNew && options?.worktree) {
+    args.push('--worktree');
+    if (options.worktreeName) {
+      args.push(String(options.worktreeName));
+    }
   }
   if (options?.forkFrom) {
     // The fork gets the id chosen for it, so its map key is its real id from the start.
@@ -466,18 +480,6 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
     }
     if (EFFORT_LEVELS.has(options.effort)) {
       args.push('--effort', options.effort);
-    }
-    // --worktree only applies when STARTING a session — it creates a fresh
-    // isolated git worktree. Resuming (isNew === false) must reuse the
-    // session's existing directory, so ignore the worktree option on resume
-    // regardless of which call site supplied it (sidebar click, schedule
-    // creator, fork, …). Otherwise a resume tries to spin up a new worktree
-    // and fails to attach.
-    if (isNew && options.worktree) {
-      args.push('--worktree');
-      if (options.worktreeName) {
-        args.push(String(options.worktreeName));
-      }
     }
     if (options.chrome) {
       args.push('--chrome');
