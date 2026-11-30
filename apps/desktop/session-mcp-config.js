@@ -135,6 +135,11 @@ function withoutToken(text, token) {
   return token ? String(text).replaceAll(token, '[token]') : String(text);
 }
 
+/** A text without the hash of any token (session-control-tokens.js), as it can be shown or logged. */
+function withoutHashes(text) {
+  return String(text).replace(/[0-9a-f]{64}/gi, '[hash]');
+}
+
 module.exports = {
-  TOKEN_VAR, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken,
+  TOKEN_VAR, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken, withoutHashes,
 };

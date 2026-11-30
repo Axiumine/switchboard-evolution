@@ -15,7 +15,7 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { StringDecoder } = require('string_decoder');
-const { TOKEN_VAR, withoutToken } = require('./session-mcp-config');
+const { TOKEN_VAR, withoutToken, withoutHashes } = require('./session-mcp-config');
 
 const KIND = { DATA: 0, CREDIT: 1, CLOSE: 2, RESIZE: 3, FOCUS: 4, FACTS: 5, AUTOMATIC_INPUT: 6 };
 const GENERATION = 1;
@@ -124,8 +124,11 @@ function createWire({ input, output, onClose = () => {} }) {
     if (msg.id !== undefined && msg.id !== null && pending.has(msg.id)) {
       const { resolve, reject } = pending.get(msg.id);
       pending.delete(msg.id);
-      if (msg.error) reject(Object.assign(new Error(msg.error.message || 'hc error'), { kind: msg.error.data?.kind, data: msg.error.data }));
-      else resolve(msg.result);
+      if (msg.error) {
+        // It may quote a terminal's labels, and is logged and shown: no hash of a token may be in it.
+        const error = JSON.parse(withoutHashes(JSON.stringify(msg.error)));
+        reject(Object.assign(new Error(error.message || 'hc error'), { kind: error.data?.kind, data: error.data }));
+      } else resolve(msg.result);
     } else if (msg.method) ev.emit('notification', msg);
   }
 
@@ -383,7 +386,7 @@ function hasEnded(record) {
 async function createHcEngine({ binary, env, log = console, connect } = {}) {
   const open = connect || (() => {
     const child = spawn(binary, ['connect'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-    child.stderr.on('data', d => log.warn?.(`[hc] ${String(d).trim()}`));
+    child.stderr.on('data', d => log.warn?.(`[hc] ${withoutHashes(d).trim()}`));
     child.on('error', err => log.error?.('[hc] connect failed', err));
     return { input: child.stdin, output: child.stdout, kill: () => child.kill() };
   });

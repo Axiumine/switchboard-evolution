@@ -3936,14 +3936,15 @@ function recordedIds(records) {
   return ids;
 }
 
-/** What endTools needs for a session herdr-core kept. Its token's hash is in its row, under its current id. */
-function keptTools(sessionId, launchId = null) {
-  try {
-    return { launchId, tokenHash: getMeta(sessionId)?.controlTokenHash ?? null };
-  } catch (err) {
-    log.error(`[session-control] could not read the token of ${sessionId}`, err);
-    return { launchId, tokenHash: null };
-  }
+const TOKEN_HASH = /^[0-9a-f]{64}$/;
+
+/**
+ * What endTools needs for a session herdr-core kept, from its own labels. Not
+ * from its row: of several processes of one session, only the newest one's
+ * token is there. Without a hash in the label, its exit clears no token.
+ */
+function keptTools({ launchId = null, tokenHash }) {
+  return { launchId, tokenHash: typeof tokenHash === 'string' && TOKEN_HASH.test(tokenHash) ? tokenHash : null };
 }
 
 /**
@@ -3989,7 +3990,7 @@ async function adoptHcSessions() {
         // only reconnects to one that is back within seconds: its diffs now
         // show in the terminal until it is resumed.
         mcpServer: null, ideLost: labels.ide === '1',
-        tools: isPlainTerminal ? null : keptTools(sessionId, labels.launchId),
+        tools: isPlainTerminal ? null : keptTools(labels),
         _openedAt: Number(labels.openedAt) || record.created_ms || Date.now(),
         adopted: true,
       };
@@ -4421,8 +4422,10 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         sid: sessionId, kind: 'cli', runtime: runtimeId, projectPath,
         projectId: sessionOptions?.projectId, trackId: sessionOptions?.trackId, forkFrom: sessionOptions?.forkFrom,
         ide: mcpServer ? '1' : undefined,
-        // Its file's name, which a change of the session's id leaves as it is.
+        // Its file's name and the hash of its token (never the token), which a
+        // change of the session's id leaves as they are.
         launchId: given?.tools.launchId,
+        tokenHash: given?.tools.tokenHash,
       });
 
     }

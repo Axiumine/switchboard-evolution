@@ -748,3 +748,36 @@ test('the list for picking up sessions is the live terminals; what may be runnin
   }
   engine.close();
 });
+
+const needsShell = { skip: process.platform === 'win32' && 'it needs /bin/sh' };
+test('no hash of a token is in an error of herdr-core, nor in what it writes to its error output', needsShell, async (t) => {
+  const hash = 'a1b2'.repeat(16);
+  const other = 'c3d4'.repeat(16).toUpperCase();
+  const clean = 'not a hash: ' + 'a1b2'.repeat(15) + 'a1b';
+  const core = fakeCore({
+    onCall(msg) {
+      if (msg.method !== 'terminal.list') return false;
+      const error = { code: -32000, message: `refused ${hash}, ${hash} and ${clean}`, data: { kind: 'broken', list: [{ tokenHash: other }, 7, null] } };
+      core.toEngine.write(frameBytes(0, KIND.DATA, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error }))));
+      return true;
+    },
+  });
+  const engine = await createHcEngine({ connect: core.connect, log: quiet });
+  const error = await engine.list().then(() => null, err => err);
+  assert.equal(error.message, `refused [hash], [hash] and ${clean}`);
+  assert.deepEqual([error.kind, error.data], ['broken', { kind: 'broken', list: [{ tokenHash: '[hash]' }, 7, null] }]);
+  engine.close();
+
+  // The real connection, to a program that writes something and ends.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-stderr-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binary = path.join(dir, 'says-something');
+  fs.writeFileSync(binary, `#!/bin/sh\necho 'labels: ${hash} ${other}' >&2\nsleep 0.2\n`, { mode: 0o755 });
+  const warned = [];
+  const started = createHcEngine({ binary, env: { PATH: '/usr/bin:/bin' }, log: { ...quiet, warn: text => warned.push(text) } });
+  await assert.rejects(Promise.race([
+    started, new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('not in time')), 4000).unref(); }),
+  ]), /connection closed/);
+  assert.ok(warned.includes('[hc] labels: [hash] [hash]'), warned.join(' | '));
+  assert.equal(warned.join().includes(hash) || warned.join().includes(other), false);
+});
