@@ -12,6 +12,7 @@ const code = between('/** The .jsonl files of a Claude project folder', "ipcMain
 async function adopt(records, { active = new Map(), meta = {} } = {}) {
   const wired = [];
   const adopted = [];
+  const claimed = [];
   const context = vm.createContext({
     path, fs, process: { platform: 'darwin' },
     PROJECTS_DIR: '/nonexistent', DEFAULT_HARNESS: 'claude',
@@ -23,6 +24,7 @@ async function adopt(records, { active = new Map(), meta = {} } = {}) {
     createTerminalActivity: opts => ({ opts }),
     startTerminalActivitySweep: () => {},
     activeSessions: active,
+    claimSessionId: id => claimed.push(id),
     wireSessionPty: (id, session, harness) => wired.push({ id, harness: harness?.id || null }),
     log: { info() {}, error() {} },
     hcEngine: {
@@ -32,11 +34,11 @@ async function adopt(records, { active = new Map(), meta = {} } = {}) {
   });
   vm.runInContext(code, context);
   await context.adoptHcSessions();
-  return { active, wired, adopted };
+  return { active, wired, adopted, claimed };
 }
 
 test('a kept CLI session is rebuilt from its labels and wired like a new one', async () => {
-  const { active, wired, adopted } = await adopt([{
+  const { active, wired, adopted, claimed } = await adopt([{
     address: 't3', cwd: '/src/api', created_ms: 1000,
     labels: { app: 'switchboard', sid: 'abc', kind: 'cli', runtime: 'codex', projectPath: '/src/api', projectId: 'p1', trackId: 't1', openedAt: '5000', pendingTag: 'switchboard_abc', pendingSpawnedAt: '4000' },
   }]);
@@ -53,10 +55,11 @@ test('a kept CLI session is rebuilt from its labels and wired like a new one', a
   assert.equal(s.exited, false);
   assert.deepEqual(adopted, [{ address: 't3', history: 1000 }]);
   assert.deepEqual(wired, [{ id: 'abc', harness: 'codex' }]);
+  assert.deepEqual(claimed, [], 'a Codex session still waits for its id');
 });
 
 test('a kept terminal gets its shell back for the activity sweep, and a resumed session its project', async () => {
-  const { active } = await adopt([
+  const { active, claimed } = await adopt([
     { address: 't1', cwd: '/src/web', labels: { app: 'switchboard', sid: 'term-1', kind: 'terminal', shell: 'fish', projectPath: '/src/web' } },
     { address: 't2', cwd: '/src/api', labels: { app: 'switchboard', sid: 'resumed', kind: 'cli', projectPath: '/src/api', ide: '1' } },
   ], { meta: { resumed: { projectId: 'p9', trackId: null } } });
@@ -69,6 +72,7 @@ test('a kept terminal gets its shell back for the activity sweep, and a resumed 
   assert.equal(resumed.projectFolder, '-src-api');
   assert.equal(resumed.projectId, 'p9');
   assert.equal(resumed.ideLost, true, 'it had an IDE server, gone with the old Switchboard');
+  assert.deepEqual(claimed, ['resumed'], 'the Claude session\'s id, not the terminal\'s');
 });
 
 test('a session already known, or a record with no session id, is left alone', async () => {

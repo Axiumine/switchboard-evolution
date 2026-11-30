@@ -46,6 +46,7 @@ async function adopt(records, { transcripts = [], cached = [], projectFolder = '
       createTerminalActivity: opts => ({ opts }),
       startTerminalActivitySweep: () => {},
       activeSessions: active,
+      claimSessionId: transitions.claimSessionId,
       wireSessionPty() {},
       log: { info() {}, error: (...args) => logged.push(args) },
       hcEngine: {

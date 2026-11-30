@@ -3634,6 +3634,23 @@ function adoptedIdIsReal(known, sessionId) {
 }
 
 /**
+ * Claim a Claude session's id as soon as it is known: when the session starts,
+ * and when it is picked up from herdr-core. Until the app closes, its
+ * transcript is then never taken for another session's new id, even if this
+ * session has exited or changed id before the transcript is first seen. The
+ * transcript of a fork of a branched session names an older ancestor, which
+ * may be running and would take it.
+ * Not for a fork from an older build that waits for its id: its key is a
+ * temporary one. Never for Codex or OpenCode: resolvePendingLaunches gives a
+ * new session of theirs its id, and refuses one that is already claimed (for
+ * OpenCode, the very id it was started on). A plain terminal has no runtime.
+ */
+function claimKnownClaudeId(sessionId, session) {
+  if (session.runtime !== DEFAULT_HARNESS || session.pendingLaunch) return;
+  claimSessionId(sessionId);
+}
+
+/**
  * The sessions herdr-core kept running while Switchboard was closed: each is
  * rebuilt from its labels and attached again, its screen and history first,
  * so the list shows it running and opening it shows where it is.
@@ -3685,6 +3702,7 @@ async function adoptHcSessions() {
         try { session.pty?.relabel?.({ pendingTag: '', pendingSpawnedAt: '' }); } catch (err) { log.error(`[hc] could not clear the labels of ${sessionId}`, err); }
       }
       activeSessions.set(sessionId, session);
+      claimKnownClaudeId(sessionId, session);
       if (session.activity) startTerminalActivitySweep();
       wireSessionPty(sessionId, session, harness);
       log.info(`[hc] picked up ${sessionId} (${labels.kind || 'cli'}) running in ${record.address}`);
@@ -4081,6 +4099,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     mcpServer, _openedAt: Date.now(),
   };
   activeSessions.set(sessionId, session);
+  claimKnownClaudeId(sessionId, session);
   // Started from a session window: its output goes there (session-windows.js).
   sessionWindows.takeOwnership(session, _event?.sender || null);
   if (session.activity) startTerminalActivitySweep();
@@ -4286,10 +4305,11 @@ function startProjectsWatcher() {
     const folders = new Set(pendingFolders);
     pendingFolders.clear();
 
-    // Claim a fork's transcript before indexing it, so the renderer learns the
-    // real id in the same beat the row appears. A Claude fork mints its own id
-    // (--fork-session ignores --session-id), so it needs this exactly as codex
-    // sessions do.
+    // Claim a waiting fork's transcript before indexing it, so the renderer
+    // learns the real id in the same beat the row appears. A Claude fork now
+    // starts with its real id (--fork-session --session-id), so this only
+    // serves forks that an older build started under a temporary id and
+    // herdr-core kept running.
     if (hasPendingLaunches()) {
       const candidates = [];
       for (const folder of folders) {

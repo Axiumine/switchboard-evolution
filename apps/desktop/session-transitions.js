@@ -8,8 +8,10 @@ const fs = require('fs');
 const { emit } = require('./broadcast');
 
 let PROJECTS_DIR, activeSessions, log, rekeyMcpServer, copySessionAssignment, rekeySessionLaunch;
-// The ids this run has given to a session, for as long as the app runs. A
-// transcript goes to one session once, even if that session has exited since.
+// The ids claimed for a session, for as long as the app runs: a Claude
+// session's when it starts or is picked up from herdr-core, and any id given to
+// a session later. A transcript goes to one session once, even if that session
+// has exited or changed id since.
 let claimedIds = new Set();
 
 function init(ctx) {
@@ -26,7 +28,10 @@ function init(ctx) {
   claimedIds = new Set();
 }
 
-/** Remember that a transcript's id was given to a session (here or by resolvePendingLaunches). */
+/**
+ * Remember that an id is a session's: known from its start (main.js,
+ * claimKnownClaudeId), or given to it here or by resolvePendingLaunches.
+ */
 function claimSessionId(id) {
   claimedIds.add(id);
 }
@@ -110,9 +115,9 @@ function isWaitingForId(session) {
 
 /**
  * Is this transcript already some other session's? Another live session has
- * the id as its key or as the real id it adopted, or the id was given to a
- * session this run (which may have exited since). Then it is not a new id for
- * the session being checked: a live source whose fork was claimed would
+ * the id as its key or as the real id it adopted, or the id was claimed for a
+ * session this run (which may have exited or changed id since). Then it is not
+ * a new id for the session being checked: a live source whose fork was claimed would
  * otherwise take the fork's id, and its launch data with it.
  */
 function belongsToAnotherSession(session, id) {
@@ -167,8 +172,8 @@ function detectSessionTransitions(folder) {
       const newFilePath = path.join(folderPath, newFile);
       const newId = path.basename(newFile, '.jsonl');
       // The session's own transcript (a fork's, from the id it was started with)
-      // is never a change of id. Nor is another session's: live, or given to a
-      // session earlier in this run. Either way nothing is left to do, so it
+      // is never a change of id. Nor is another session's: live, or claimed for
+      // a session earlier in this run. Either way nothing is left to do, so it
       // counts as known.
       if (newId === sessionId || belongsToAnotherSession(session, newId)) continue;
       const signals = readNewSessionSignals(newFilePath);

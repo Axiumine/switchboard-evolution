@@ -700,3 +700,419 @@ test('with the real database, a live session and a new fork of a session branche
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+// --- The app claims a Claude session's id as soon as it knows it ---
+
+/**
+ * The app over one Claude project folder, in a temporary directory. Its own
+ * code, cut from main.js and run as written: open-terminal, what happens when a
+ * session exits, the adoption from herdr-core, the start of the detector, the
+ * pass over a changed folder and resolvePendingLaunches. The detector and the
+ * harnesses are the real ones; what is around them is a stub, and an error the
+ * app would only log is thrown. Nothing here claims an id but that code.
+ * It uses nothing outside itself, so that the real-database test can run it
+ * under Electron too. `root` is apps/desktop; `db` is the real database, or none.
+ */
+function startApp(root, db = null) {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const transitions = require(path.join(root, 'session-transitions'));
+  const { addSink, emit } = require(path.join(root, 'broadcast'));
+  const { encodeProjectPath } = require(path.join(root, 'encode-project-path'));
+  const { getHarness, DEFAULT_HARNESS } = require(path.join(root, 'harnesses'));
+
+  const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  const cut = (from, to) => {
+    const start = main.indexOf(from);
+    const end = main.indexOf(to, start);
+    if (start < 0 || end < 0) throw new Error(`main.js has nothing from "${from}" to "${to}"`);
+    return main.slice(start, end);
+  };
+  const code = [
+    cut('function wireSessionPty(', "ipcMain.handle('get-terminal-engine'"),
+    cut('function withoutWindowLaunch(', '// --- IPC: terminal-input'),
+    cut('// Session transitions → session-transitions.js', "// --- fs.watch on each non-Claude harness's sessions directory ---"),
+  ].join('\n');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchboard-claims-'));
+  const projectPath = path.join(dir, 'app');
+  const projectsDir = path.join(dir, 'projects');
+  const folder = encodeProjectPath(projectPath);
+  fs.mkdirSync(projectPath);
+  fs.mkdirSync(path.join(projectsDir, folder), { recursive: true });
+
+  const activeSessions = new Map();
+  const cached = new Map(); // the sessions with a cached row: id → runtime
+  const openCodeRows = new Set(); // the sessions OpenCode has recorded (its database is the user's)
+  const rekeyed = [];
+  const changes = []; // the events that say a session has a new id
+  const removeSink = addSink((channel, args) => {
+    if (channel === 'session-forked' || channel === 'session-detected') changes.push([channel, ...args]);
+  });
+  const rekeySessionLaunch = (...args) => { rekeyed.push(args); db?.rekeySessionLaunch(...args); };
+  const newPty = () => ({ onData() {}, onExit(fn) { this.exit = () => fn({ exitCode: 0 }); }, relabel() {} });
+  const handlers = {};
+  let spawnFails = false;
+  let folderChanged = null;
+  let flush = null;
+
+  const context = vm.createContext({
+    require: () => transitions,
+    path, os, process, console,
+    fs: { ...fs, watch: (_dir, _options, listener) => { folderChanged = listener; return { on() {} }; } },
+    setTimeout: (fn) => { flush = fn; return 1; }, clearTimeout() {},
+    log: { info() {}, debug() {}, warn() {}, error: (...args) => { throw new Error(args.map(String).join(' ')); } },
+    PROJECTS_DIR: projectsDir, DEFAULT_HARNESS, activeSessions, emit, encodeProjectPath,
+    readHead: require(path.join(root, 'jsonl-scan')).readHead,
+    ...require(path.join(root, 'session-launch')),
+    getHarness: id => (id === 'opencode'
+      ? { ...getHarness(id), readLaunchSignals: sid => (openCodeRows.has(sid) ? { sessionId: sid } : null) }
+      : getHarness(id)),
+    claudeHarness: getHarness(DEFAULT_HARNESS),
+    harnessEnabled: () => true, refreshFolder() {}, notifyRendererProjectsChanged() {},
+    ipcMain: { handle: (name, fn) => { handlers[name] = fn; } },
+    mainWindow: {}, sessionsReady: null, appIsQuitting: false, hcEngine: null, cleanPtyEnv: {},
+    pty: { spawn() { if (spawnFails) throw new Error('no such shell'); return newPty(); } },
+    effectiveShellProfileId: () => 'test', resolveShell: () => ({ id: 'test', path: '/bin/zsh' }),
+    isWslShell: () => false, shellArgs: (_shell, command) => ['-c', command],
+    quoteArgvForShell: (_shell, argv) => argv.join(' '), envSourcePrefix: () => '',
+    startMcpServer: async () => ({ port: 1 }), shutdownMcpServer() {}, rekeyMcpServer() {},
+    createTerminalActivity: () => ({}), startTerminalActivitySweep() {},
+    sessionWindows: { takeOwnership() {}, reattach() {} },
+    knowledge: { sessionLaunch: () => ({}), sessionEnded() {} },
+    projects: { recordSessionLaunch: (id, launch) => db?.setSessionLaunch(id, launch) },
+    getMeta: id => db?.getMeta(id) || null,
+    getCachedSession: id => (cached.has(id) ? { sessionId: id, runtime: cached.get(id) } : null),
+    copySessionAssignment: () => false, moveSessionAssignment() {}, rekeyPlanLinks() {},
+    rekeySessionLaunch, dbModule: { rekeyScheduleSession() {}, rekeySessionLaunch },
+  });
+  vm.runInContext(code, context);
+  context.startProjectsWatcher();
+
+  const app = {
+    context, activeSessions, openCodeRows, rekeyed, changes, projectPath,
+    /** Start a session, as the launcher does (a call without an event). */
+    open: (id, options = {}, isNew = true) => handlers['open-terminal'](null, id, projectPath, isNew, options),
+    resume: (id, runtime = 'claude') => { cached.set(id, runtime); return app.open(id, {}, false); },
+    /** Pick up what herdr-core kept running: one set of labels for each session. */
+    async adopt(...kept) {
+      context.hcEngine = {
+        list: async () => kept.map(labels => ({ cwd: projectPath, labels: { kind: 'cli', projectPath, ...labels } })),
+        adopt: async () => newPty(),
+      };
+      await context.adoptHcSessions();
+      context.hcEngine = null;
+    },
+    failToSpawn: (fails) => { spawnFails = fails; },
+    exit: id => activeSessions.get(id).pty.exit(),
+    write(name, ...entries) {
+      const file = path.join(projectsDir, folder, name + '.jsonl');
+      fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry) + '\n').join(''));
+      return file;
+    },
+    /** The folder changed, and the wait after the last change is over. */
+    pass() { folderChanged('change', path.join(folder, 'some.jsonl')); flush(); },
+    claimed: id => transitions.isSessionIdClaimed(id),
+    close() { removeSink(); fs.rmSync(dir, { recursive: true, force: true }); },
+  };
+  return app;
+}
+
+const DESKTOP = path.join(__dirname, '..');
+
+// G is live. Z was branched from G, and B is a fork of Z: the first user row of
+// B's transcript still names G as its source.
+for (const how of ['started', 'adopted']) {
+  for (const order of [['G', 'B'], ['B', 'G']]) {
+    const startGAndB = async (app) => {
+      if (how === 'adopted') {
+        await app.adopt(...order.map(id => ({ sid: id, runtime: 'claude', ...(id === 'B' && { forkFrom: 'Z' }) })));
+      } else {
+        for (const id of order) await (id === 'G' ? app.resume('G') : app.open('B', { forkFrom: 'Z' }));
+      }
+      assert.deepEqual([...app.activeSessions.keys()], order);
+    };
+
+    test(`a fork of a branched session that exits before its transcript is seen does not lose it to an older ancestor (${how}, ${order})`, async () => {
+      const app = startApp(DESKTOP);
+      try {
+        await startGAndB(app);
+        const g = app.activeSessions.get('G');
+        app.write('B', ...forkOfBranched('B', 'G'));
+        app.exit('B');
+        assert.deepEqual([...app.activeSessions.keys()], ['G'], 'B has left the list before the first pass');
+        for (const look of ['first', 'second']) {
+          app.pass();
+          assert.deepEqual(app.rekeyed, [], `${look} pass`);
+          assert.deepEqual(app.changes, []);
+          assert.equal(g.realSessionId, undefined);
+          assert.deepEqual([...app.activeSessions], [['G', g]]);
+          assert.ok(g.knownJsonlFiles.has('B.jsonl'), 'it counts as known');
+        }
+      } finally { app.close(); }
+    });
+
+    test(`a fork of a branched session that is first seen with its own /branch changes to it, and an older ancestor takes nothing (${how}, ${order})`, async () => {
+      const app = startApp(DESKTOP);
+      try {
+        await startGAndB(app);
+        const g = app.activeSessions.get('G');
+        const b = app.activeSessions.get('B');
+        app.write('B', ...forkOfBranched('B', 'G'));
+        app.write('C', ...branchOf('C', 'B'));
+        for (const look of ['first', 'second']) {
+          app.pass();
+          assert.deepEqual(app.rekeyed, [['B', 'C']], `${look} pass`);
+          assert.deepEqual(app.changes, [['session-forked', 'B', 'C']]);
+          assert.equal(b.realSessionId, 'C');
+          assert.equal(g.realSessionId, undefined);
+          assert.deepEqual([...app.activeSessions.keys()].sort(), ['C', 'G']);
+          assert.equal(app.activeSessions.get('C'), b);
+          assert.equal(app.activeSessions.get('G'), g);
+          for (const s of [g, b]) assert.deepEqual([...s.knownJsonlFiles].sort(), ['B.jsonl', 'C.jsonl']);
+        }
+      } finally { app.close(); }
+    });
+  }
+}
+
+for (const then of ['exits', 'branches']) {
+  test(`with the real database, a fork of a branched session that ${then} before the first pass and its older ancestor keep their own launch data`, () => {
+    for (const order of [['G', 'B'], ['B', 'G']]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchboard-transitions-db-'));
+      try {
+        const r = spawnSync(electronBin, ['-e', `
+          const assert = require('node:assert/strict');
+          const db = require('./db');
+          ${startApp}
+          const rows = ${JSON.stringify({ B: forkOfBranched('B', 'G'), C: branchOf('C', 'B') })};
+          const launches = {
+            G: { launch: { launchedBy: 'g-parent', squadId: 'sq-g', squadName: 'claude-1' } },
+            B: { forkFrom: 'Z', launch: { launchedBy: 'b-parent', squadId: 'sq-b', squadName: 'claude-2' } },
+          };
+          (async () => {
+            const app = startApp(process.cwd(), db);
+            try {
+              for (const id of ${JSON.stringify(order)}) {
+                assert.equal((await app.open(id, launches[id])).ok, true);
+                db.setControlTokenHash(id, 'hash-' + id);
+                db.setSessionLaunch('child-of-' + id, { launchedBy: id });
+              }
+              app.write('B', ...rows.B);
+              if (${JSON.stringify(then)} === 'exits') app.exit('B'); else app.write('C', ...rows.C);
+              app.pass();
+              const fork = ${JSON.stringify(then)} === 'exits' ? 'B' : 'C';
+              const launchOf = (id) => { const m = db.getMeta(id); return [m.launchedBy, m.squadId, m.squadName]; };
+              assert.equal(db.sessionIdForTokenHash('hash-G'), 'G');
+              assert.equal(db.sessionIdForTokenHash('hash-B'), fork);
+              assert.deepEqual(launchOf('G'), ['g-parent', 'sq-g', 'claude-1']);
+              assert.deepEqual(launchOf(fork), ['b-parent', 'sq-b', 'claude-2']);
+              assert.deepEqual(db.squadMembers('sq-g').map(m => m.sessionId), ['G']);
+              assert.deepEqual(db.squadMembers('sq-b').map(m => m.sessionId), [fork]);
+              assert.equal(db.getMeta('child-of-G').launchedBy, 'G');
+              assert.equal(db.getMeta('child-of-B').launchedBy, fork);
+            } finally { app.close(); db.closeDb(); }
+          })().catch((err) => { console.error(err); process.exitCode = 1; });
+        `], {
+          cwd: DESKTOP,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', SWITCHBOARD_DATA_DIR: dir },
+          encoding: 'utf8',
+        });
+        assert.equal(r.status, 0, `${order}: ${r.stderr || r.stdout}`);
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
+  });
+}
+
+test('the id of a Claude session is claimed when it starts and when it is picked up from herdr-core', async () => {
+  const app = startApp(DESKTOP);
+  try {
+    await app.open('new');
+    await app.open('fork', { forkFrom: 'Z' });
+    await app.resume('resumed');
+    await app.open('never-wrote', {}, false); // no cached row: it starts again as a new session
+    // The last one's labels still say it waits, as older builds left them, but its transcript is there.
+    app.write('kept-old-labels', ...appFork('kept-old-labels'));
+    await app.adopt({ sid: 'kept', runtime: 'claude' }, { sid: 'kept-fork', runtime: 'claude', forkFrom: 'Z' },
+      { sid: 'kept-old-labels', runtime: 'claude', forkFrom: 'Z', pendingSpawnedAt: '4000' });
+    const ids = ['new', 'fork', 'resumed', 'never-wrote', 'kept', 'kept-fork', 'kept-old-labels'];
+    assert.deepEqual([...app.activeSessions.keys()], ids);
+    assert.deepEqual(ids.filter(id => !app.claimed(id)), []);
+  } finally { app.close(); }
+});
+
+test('no id is claimed for a terminal, a waiting fork from an older build, or a Codex or OpenCode session', async () => {
+  const app = startApp(DESKTOP);
+  try {
+    await app.open('terminal', { type: 'terminal' });
+    for (const runtime of ['codex', 'opencode']) {
+      await app.open(`${runtime}-new`, { runtime });
+      await app.resume(`${runtime}-resumed`, runtime);
+    }
+    await app.open('codex-fork', { runtime: 'codex', forkFrom: 'Z' });
+    assert.equal((await app.open('opencode-fork', { runtime: 'opencode', forkFrom: 'Z' })).ok, false, 'OpenCode cannot fork');
+    await app.adopt(
+      { sid: 'terminal-kept', kind: 'terminal' },
+      { sid: 'waiting-fork', runtime: 'claude', forkFrom: 'Z', pendingSpawnedAt: '4000' },
+      { sid: 'codex-kept', runtime: 'codex' },
+      { sid: 'codex-kept-waiting', runtime: 'codex', pendingTag: 'switchboard_kept', pendingSpawnedAt: '4000' },
+      { sid: 'ses_kept', runtime: 'opencode' },
+      { sid: 'opencode-kept-waiting', runtime: 'opencode', pendingTag: 'ses_waiting', pendingSpawnedAt: '4000' },
+    );
+    const ids = [...app.activeSessions.keys()];
+    assert.deepEqual(ids, ['terminal', 'codex-new', 'codex-resumed', 'opencode-new', 'opencode-resumed', 'codex-fork',
+      'terminal-kept', 'waiting-fork', 'codex-kept', 'codex-kept-waiting', 'ses_kept', 'opencode-kept-waiting']);
+    // Nor the id a waiting session was started on (OpenCode), or its tag (Codex).
+    const tags = [...app.activeSessions.values()].map(s => s.pendingLaunch?.tag).filter(Boolean);
+    assert.equal(tags.length, 5);
+    assert.deepEqual([...ids, 'opencode-fork', ...tags].filter(app.claimed), []);
+  } finally { app.close(); }
+});
+
+test('Codex and OpenCode sessions still get their id from resolvePendingLaunches', async () => {
+  const app = startApp(DESKTOP);
+  try {
+    // Codex: the id is in the name of the rollout, which carries the tag of the launch, or the source of a fork.
+    const rollout = (id, meta) => app.write(`rollout-2026-08-26T11-55-02-${id}`,
+      { type: 'session_meta', payload: { cwd: app.projectPath, timestamp: new Date().toISOString(), ...meta } });
+    const [NEW_ID, FORK_ID] = ['01a03f6c-fdf9-7c83-86e3-c388f81d7651', '01a03f6c-fdf9-7c83-86e3-c388f81d7652'];
+    await app.open('temp-codex', { runtime: 'codex' });
+    await app.open('temp-codex-fork', { runtime: 'codex', forkFrom: 'codex-source' });
+    const codex = app.activeSessions.get('temp-codex');
+    const codexFork = app.activeSessions.get('temp-codex-fork');
+    app.context.resolvePendingLaunches([rollout(NEW_ID, { originator: codex.pendingLaunch.tag }), rollout(FORK_ID, { forked_from_id: 'codex-source' })]);
+    assert.equal(app.activeSessions.get(NEW_ID), codex);
+    assert.equal(app.activeSessions.get(FORK_ID), codexFork);
+
+    // OpenCode: the id was chosen at launch, and the session gets it once OpenCode has recorded it.
+    await app.open('temp-opencode', { runtime: 'opencode' });
+    await app.adopt({ sid: 'temp-kept', runtime: 'opencode', pendingTag: 'ses_kept', pendingSpawnedAt: '4000' });
+    const opencode = app.activeSessions.get('temp-opencode');
+    const kept = app.activeSessions.get('temp-kept');
+    const chosen = opencode.pendingLaunch.tag;
+    assert.match(chosen, /^ses_/);
+    const harness = app.context.getHarness('opencode');
+    const look = () => app.context.resolvePendingLaunches(app.context.pendingLaunchTags(harness), 'opencode');
+    look();
+    assert.equal(app.activeSessions.get('temp-opencode'), opencode, 'not recorded yet');
+    app.openCodeRows.add(chosen).add('ses_kept');
+    look();
+    assert.equal(app.activeSessions.get(chosen), opencode);
+    assert.equal(app.activeSessions.get('ses_kept'), kept);
+
+    const moved = [['temp-codex', NEW_ID], ['temp-codex-fork', FORK_ID], ['temp-opencode', chosen], ['temp-kept', 'ses_kept']];
+    assert.deepEqual(app.rekeyed, moved);
+    assert.deepEqual(app.changes, moved.map(ids => ['session-detected', ...ids]));
+  } finally { app.close(); }
+});
+
+/** S makes a new transcript, N, inside its own CLI. */
+const CHANGES_OF_ID = {
+  '/branch': (app) => app.write('N', ...branchOf('N', 'S')),
+  'an accepted plan': (app) => {
+    app.write('S', { type: 'assistant', slug: 'calm-river', message: 'ExitPlanMode' });
+    app.write('N', { type: 'user', slug: 'calm-river', planContent: 'the plan', sessionId: 'N' });
+  },
+};
+
+/** S changes its id to N, and nothing else happens. */
+function assertChangesToN(app, makeN) {
+  const session = app.activeSessions.get('S');
+  makeN(app);
+  app.pass();
+  assert.equal(session.realSessionId, 'N');
+  assert.equal(app.activeSessions.get('N'), session);
+  assert.equal(app.activeSessions.has('S'), false);
+  assert.deepEqual(app.rekeyed, [['S', 'N']]);
+  assert.deepEqual(app.changes, [['session-forked', 'S', 'N']]);
+}
+
+for (const [how, start] of Object.entries({
+  new: app => app.open('S'),
+  forked: app => app.open('S', { forkFrom: 'Z' }),
+  resumed: app => app.resume('S'),
+  adopted: app => app.adopt({ sid: 'S', runtime: 'claude' }),
+})) {
+  for (const [what, makeN] of Object.entries(CHANGES_OF_ID)) {
+    test(`${what} still changes the id of a Claude session: ${how}`, async () => {
+      const app = startApp(DESKTOP);
+      try {
+        await start(app);
+        assertChangesToN(app, makeN);
+      } finally { app.close(); }
+    });
+  }
+}
+
+test('a Claude session can start again under an id that is already claimed, and still changes id', async () => {
+  for (const [what, makeN] of Object.entries(CHANGES_OF_ID)) {
+    for (const [why, before] of Object.entries({
+      'its PTY did not start': async (app) => {
+        app.failToSpawn(true);
+        assert.equal((await app.open('S')).ok, false);
+        assert.equal(app.activeSessions.has('S'), false);
+        app.failToSpawn(false);
+        return app.open('S');
+      },
+      // As when herdr-core cannot start a terminal: the session ends once it is in the list.
+      'it ended at once': async (app) => { await app.open('S'); app.exit('S'); return app.open('S'); },
+      'it is resumed': async (app) => { await app.open('S'); app.write('S', ...appFork('S')); app.pass(); app.exit('S'); return app.resume('S'); },
+      'it got the id from /branch': async (app) => {
+        await app.open('first');
+        app.write('S', ...branchOf('S', 'first'));
+        app.pass();
+        app.exit('S');
+        assert.deepEqual(app.rekeyed.splice(0), [['first', 'S']]);
+        app.changes.length = 0;
+        return app.resume('S');
+      },
+    })) {
+      const app = startApp(DESKTOP);
+      try {
+        const result = await before(app);
+        assert.deepEqual([result.ok, result.reattached], [true, false], `${what}, ${why}`);
+        assertChangesToN(app, makeN);
+      } finally { app.close(); }
+    }
+  }
+});
+
+test('a fork from an older build that is waiting still gets its id, beside its source', async () => {
+  for (const order of [['A', 'temp-w'], ['temp-w', 'A']]) {
+    const app = startApp(DESKTOP);
+    try {
+      await app.adopt(...order.map(id => ({ sid: id, runtime: 'claude', ...(id === 'temp-w' && { forkFrom: 'A', pendingSpawnedAt: '4000' }) })));
+      const source = app.activeSessions.get('A');
+      const fork = app.activeSessions.get('temp-w');
+      app.write('W', ...appFork('W'));
+      app.pass();
+      assert.equal(app.activeSessions.get('W'), fork, String(order));
+      assert.equal(fork.pendingLaunch, null);
+      assert.equal(app.activeSessions.get('A'), source);
+      assert.equal(source.realSessionId, undefined);
+      assert.deepEqual(app.rekeyed, [['temp-w', 'W']]);
+      assert.deepEqual(app.changes, [['session-forked', 'temp-w', 'W']]);
+      assert.equal(app.claimed('W'), true);
+    } finally { app.close(); }
+  }
+});
+
+test('an id is claimed in the same step that adds its session to the list, and the claims are reset only when the app loads', () => {
+  const main = fs.readFileSync(path.join(DESKTOP, 'main.js'), 'utf8');
+  const between = (from, to) => main.slice(main.indexOf(from), main.indexOf(to));
+  for (const [where, body, start] of [
+    ['launch', between("ipcMain.handle('open-terminal'", '// --- IPC: terminal-input'), 'ptyProcess = spawnSessionPty('],
+    ['adoption', between('async function adoptHcSessions(', "ipcMain.handle('get-terminal-engine'"), 'await hcEngine.adopt('],
+  ]) {
+    assert.match(body, /\n *activeSessions\.set\(sessionId, session\);\n *claimKnownClaudeId\(sessionId, session\);\n/, where);
+    const claim = body.indexOf('claimKnownClaudeId(sessionId, session);');
+    const started = body.lastIndexOf(start);
+    assert.ok(started > 0 && started < claim, where);
+    assert.doesNotMatch(body.slice(started + start.length, claim), /\bawait\b/, `${where}: nothing can run in between`);
+  }
+  assert.equal(main.split('activeSessions.set(sessionId, session);').length, 3, 'a session is added only there');
+  assert.equal(main.split('sessionTransitions.init(').length, 2);
+  assert.ok(main.includes('\nsessionTransitions.init('), 'while main.js loads, before any session is added');
+});
