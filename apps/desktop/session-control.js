@@ -25,6 +25,7 @@ const CLI_NAMES = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' };
 const MAX_PROJECT_SESSIONS = 50;
 
 const NOT_OPEN = 'This session is not open in Switchboard. Open it there to use these tools.';
+const TOOLS_OFF = "Switchboard's tools are turned off for this folder.";
 const TURNED_OFF = 'Starting sessions is turned off for this folder.';
 const NOT_IN_SQUAD = 'That session is not in your squad.';
 const NOT_YOURS_TO_STOP = 'You can only stop sessions you started, or that they started.';
@@ -129,6 +130,10 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  * Returns:
  *   call(callerId, tool, args, { signal })  resolves { ok: true, value } or
  *                           { ok: false, error }, and never throws
+ *   checkCaller(id)         { ok: true, callerId } with its current id if this session may
+ *                           use the tools now, or { ok: false, error }. A transport must
+ *                           ask before every call: of the tools, only start_session
+ *                           checks this itself
  *   tools()                 the tools, as an MCP server lists them
  *   onLiveEvent(channel, args)  must get every event of broadcast.js (addSink), from
  *                           the start of the app
@@ -138,6 +143,22 @@ function createSessionControl({
   setTimer, clearTimer,
 }) {
   const live = createLiveSessions({ liveState, setTimer, clearTimer });
+
+  // --- Who may call ---
+
+  /** The live state of a session of a CLI that is running in this app, or null. */
+  function runningSession(id) {
+    const session = liveState(id);
+    return session && !session.exited && session.type === 'cli' ? session : null;
+  }
+
+  function checkCaller(id) {
+    const callerId = live.currentId(id);
+    const session = runningSession(callerId);
+    if (!session) return { ok: false, error: NOT_OPEN };
+    if (!settingsFor(session.projectPath).agentSessions) return { ok: false, error: TOOLS_OFF };
+    return { ok: true, callerId };
+  }
 
   // --- Squads ---
 
@@ -291,8 +312,8 @@ function createSessionControl({
   async function startSession(caller, args, signal) {
     if (signal?.aborted) refuse(CANCELLED);
     const prompt = safePrompt(args.prompt);
-    const session = liveState(caller.id);
-    if (!session || session.exited || session.type !== 'cli') refuse(NOT_OPEN);
+    const session = runningSession(caller.id);
+    if (!session) refuse(NOT_OPEN);
     const callerSettings = settingsFor(session.projectPath);
     if (!callerSettings.agentSessions) refuse(TURNED_OFF);
     checkLimits(caller.id, callerSettings);
@@ -473,7 +494,7 @@ function createSessionControl({
     }
   }
 
-  return { call, tools: () => TOOLS, onLiveEvent: live.onEvent };
+  return { call, checkCaller, tools: () => TOOLS, onLiveEvent: live.onEvent };
 }
 
 // --- The last messages of a conversation ---

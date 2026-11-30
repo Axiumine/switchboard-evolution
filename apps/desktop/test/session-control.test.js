@@ -1442,6 +1442,61 @@ test('list_sessions: at most 50 of the project, and none without a project', asy
   assert.deepEqual(await app.call('loose', 'list_sessions', { scope: 'project' }), { ok: true, value: [] });
 });
 
+// --- Who may call, as the transports ask ---
+
+const TOOLS_OFF = "Switchboard's tools are turned off for this folder.";
+
+test('checkCaller: only a CLI session that is running in this app may use the tools', () => {
+  const app = createApp();
+  for (const runtime of ['claude', 'codex', 'opencode', null]) {
+    app.open('caller', { runtime });
+    assert.deepEqual(app.control.checkCaller('caller'), { ok: true, callerId: 'caller' }, String(runtime));
+  }
+  app.open('gone', { exited: true });
+  app.open('terminal', { type: 'terminal', runtime: null });
+  app.row('closed', { squadId: 'squad', squadName: 'lead' });
+  for (const id of ['gone', 'terminal', 'closed', 'never seen', '', null, undefined]) {
+    assert.deepEqual(app.control.checkCaller(id), { ok: false, error: NOT_OPEN }, String(id));
+  }
+  app.exit('lead');
+  assert.deepEqual(app.control.checkCaller('lead'), { ok: false, error: NOT_OPEN });
+});
+
+test('checkCaller: the tools must be on in the folder the session runs in, each time', () => {
+  const settings = {};
+  const folders = { '/Users/demo/app-api': { agentSessions: false }, '/Users/demo/app': settings };
+  const app = createApp({ folders });
+  // Its row is in a project whose root is on: only the folder of its live state counts.
+  app.open('api', { projectPath: '/Users/demo/app-api', projectId: 'p1' });
+  app.row('api', { projectId: 'p1' });
+  app.cached.set('api', { sessionId: 'api', projectPath: '/Users/demo/app' });
+  assert.deepEqual(app.control.checkCaller('api'), { ok: false, error: TOOLS_OFF });
+  for (const agentSessions of [true, false, true]) {
+    settings.agentSessions = agentSessions;
+    const expected = agentSessions ? { ok: true, callerId: 'lead' } : { ok: false, error: TOOLS_OFF };
+    assert.deepEqual(app.control.checkCaller('lead'), expected);
+  }
+  // A session that is not open says so, wherever it was.
+  app.exit('api');
+  assert.deepEqual(app.control.checkCaller('api'), { ok: false, error: NOT_OPEN });
+});
+
+test('checkCaller: an old id leads to the session that has changed it, unless another one has it now', () => {
+  const app = createApp();
+  app.move('lead', 'second');
+  app.move('second', 'third', 'session-detected');
+  for (const id of ['lead', 'second', 'third']) {
+    assert.deepEqual(app.control.checkCaller(id), { ok: true, callerId: 'third' }, id);
+  }
+  app.open('lead', { projectPath: '/Users/demo/other' });
+  assert.deepEqual(app.control.checkCaller('lead'), { ok: true, callerId: 'lead' });
+  assert.deepEqual(app.control.checkCaller('second'), { ok: true, callerId: 'third' });
+  app.exit('lead');
+  assert.deepEqual(app.control.checkCaller('lead'), { ok: false, error: NOT_OPEN }, 'not the one that had the id before');
+  app.exit('third');
+  assert.deepEqual(app.control.checkCaller('second'), { ok: false, error: NOT_OPEN });
+});
+
 // --- Any call ---
 
 test('tools() are the tools of session-control-tools.js, and each one can be called', async () => {

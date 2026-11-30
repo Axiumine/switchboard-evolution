@@ -590,6 +590,7 @@ const stmts = {
     ON CONFLICT(sessionId) DO UPDATE SET controlTokenHash = excluded.controlTokenHash
   `),
   tokenHashOwner: db.prepare('SELECT sessionId FROM session_meta WHERE controlTokenHash = ?'),
+  tokenHashClearAll: db.prepare('UPDATE session_meta SET controlTokenHash = NULL WHERE controlTokenHash IS NOT NULL'),
   launchMove: db.prepare(`
     INSERT INTO session_meta (sessionId, launchedBy, squadId, squadName, controlTokenHash) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(sessionId) DO UPDATE SET launchedBy = excluded.launchedBy, squadId = excluded.squadId,
@@ -1089,6 +1090,11 @@ function sessionIdForTokenHash(hash) {
   return stmts.tokenHashOwner.get(hash)?.sessionId || null;
 }
 
+/** Every token stops working, until its session gets a new one. */
+function clearControlTokenHashes() {
+  stmts.tokenHashClearAll.run();
+}
+
 // A session whose id changes (codex learns its real id late; claude forks or
 // accepts a plan) keeps who launched it, its squad and its token, and the
 // sessions it launched keep pointing at it. The values move, never copy, so a
@@ -1163,7 +1169,7 @@ module.exports = {
   getImportedScheduleFiles, importLegacySchedule,
   recordScheduleRun, rekeyScheduleSession,
   setSessionAssignment, copySessionAssignment, moveSessionAssignment,
-  setSessionLaunch, setControlTokenHash, sessionIdForTokenHash, rekeySessionLaunch, countLaunchedBy, squadMembers,
+  setSessionLaunch, setControlTokenHash, sessionIdForTokenHash, clearControlTokenHashes, rekeySessionLaunch, countLaunchedBy, squadMembers,
   insertPlanLink, listPlanLinks, rekeyPlanLinks,
   closeDb,
   DATA_DIR,

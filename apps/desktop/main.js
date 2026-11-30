@@ -23,6 +23,9 @@ const PromptImproverModel = require('./public/prompt-improver-model');
 const { markBusy, markIdle, applyStatusReport, takeStatusRecords } = require('./cli-state');
 const { createTerminalFanout } = require('./terminal-fanout');
 const { createSessionLauncher } = require('./remote-launch');
+const { createSessionControl, lastMessages } = require('./session-control');
+const { createControlTokens } = require('./session-control-tokens');
+const { createMcpHttpServer } = require('./session-control-mcp');
 const { goesThroughLink } = require('./folder-links');
 const { createSessionNotices } = require('./session-notices');
 const { createSessionAlerts } = require('./session-alerts');
@@ -3249,6 +3252,107 @@ const sessionLauncher = createSessionLauncher({
 });
 ipcMain.handle('launch-session', (_event, spec) => sessionLauncher.launch(spec || {}));
 
+// --- Switchboard's tools for sessions (session-control.js) ---
+// What a running session may do to others. Claude and Codex use them through a
+// local MCP server (session-control-mcp.js), each session with its own token
+// (session-control-tokens.js).
+
+/** The sessions the Sessions tab shows in a project, its tracks' too. */
+function projectSessionRows(projectId) {
+  const node = projects.buildProjectTree(false).projects.find(project => project.id === projectId);
+  return node ? [...node.sessions, ...node.tracks.flatMap(track => track.sessions)] : [];
+}
+
+/** Are there sessions, archived ones too, in a folder written exactly like this? Plain terminals are not sessions. */
+function folderHasSessions(folder) {
+  return buildProjectsFromCache(true)
+    .some(entry => entry.projectPath === folder && entry.sessions.some(session => session.type !== 'terminal'));
+}
+
+/** A session's last messages. A read error is thrown: its text may show a path, so the core only logs it. */
+async function readLastMessages(sessionId, count) {
+  const row = getCachedSession(sessionId);
+  if (!row) return { messages: [] }; // it has no transcript yet
+  return { messages: lastMessages(readViewerEntriesSince(getHarness(row.runtime), row, 0).entries, count) };
+}
+
+const sessionControl = createSessionControl({
+  launcher: sessionLauncher,
+  db: dbModule,
+  projects: {
+    listProjects: dbModule.listProjects,
+    listProjectFolders: dbModule.listProjectFolders,
+    listTracks: dbModule.listTracks,
+    resolveScheduleContext: projects.resolveScheduleContext,
+    isInside: projects.isInside,
+    listProjectSessions: projectSessionRows,
+    hasSessions: folderHasSessions,
+  },
+  liveStates: () => sessionStates(activeSessions),
+  liveState: id => sessionStates(activeSessions).find(session => session.sessionId === id) || null,
+  readTail: readLastMessages,
+  stopSession: async id => getHandler('stop-session').fn(null, id),
+  settingsFor: effectiveSettings,
+  isCliEnabled: cli => !disabledHarnessIds().has(cli),
+  newId: () => require('crypto').randomUUID(),
+  log,
+});
+addSink((channel, args) => sessionControl.onLiveEvent(channel, args));
+
+const sessionControlTokens = createControlTokens({ db: dbModule });
+const sessionControlServer = createMcpHttpServer({
+  control: sessionControl, tokens: sessionControlTokens, log, appVersion: app.getVersion(),
+});
+// Over once the server has started, or cannot (its url() is then ''). Never rejects.
+let sessionControlReady = Promise.resolve();
+let sessionControlStopped = false; // for good, when the app quits
+
+// The sessions herdr-core keeps running know only the port they started with.
+const CONTROL_PORT_KEY = 'agentSessions:port';
+
+function savedControlPort() {
+  const port = getSetting(CONTROL_PORT_KEY);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+/** Start the server, on the same port as last time if it is free, once the sessions herdr-core kept are known. */
+async function startSessionControl() {
+  try {
+    await sessionsReady;
+    if (sessionControlStopped) return;
+    const savedPort = savedControlPort();
+    const port = await sessionControlServer.start(savedPort ?? 0);
+    if (!sessionControlStopped) {
+      keepControlPort(port, savedPort);
+      return;
+    }
+  } catch (err) {
+    if (!sessionControlStopped) log.error('[session-control] the MCP server could not start', err);
+  }
+  // It may be open: the app is quitting, or its port could not be kept. It stops
+  // listening at once, and sessionControlReady must not wait for its connections.
+  sessionControlServer.stop();
+}
+
+/**
+ * Sessions that are still running go on sending their tokens to the old port,
+ * where another program may listen now: none of those tokens may work on the
+ * new one. This runs before any request, because nothing else can run between
+ * the start of the server and this. If any of it fails, the server must stop:
+ * the old tokens would work, or the next start would not know of this port.
+ */
+function keepControlPort(port, savedPort) {
+  if (port === savedPort) return;
+  if (savedPort !== null) dbModule.clearControlTokenHashes();
+  setSetting(CONTROL_PORT_KEY, port);
+}
+
+/** For the quit, which does not wait for it. Nothing starts the server again, not even a start in progress. */
+function stopSessionControl() {
+  sessionControlStopped = true;
+  sessionControlServer.stop();
+}
+
 const remoteAuth = createRemoteAuth({ nacl, getSetting, setSetting });
 const remoteServer = createRemoteServer({
   protocol: createRemoteProtocol(nacl),
@@ -4774,6 +4878,7 @@ function startScheduleTicker() {
     buildMenu();
     initializeHiddenProjectTimestamps();
     sessionsReady = startTerminalEngine();
+    sessionControlReady = startSessionControl();
     createWindow();
     startProjectsWatcher();
     startHarnessWatchers();
@@ -4838,6 +4943,7 @@ app.on('before-quit', (event) => {
   freezeOpenWindows();
   remoteTunnels.stop();
   remoteServer.stop();
+  stopSessionControl();
   knowledge.stopWatching();
   cbmClient.stop();
   lspManager.stopAll();
