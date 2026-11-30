@@ -89,6 +89,31 @@ test('injected user turns never become the summary', () => {
   }
 });
 
+test('one rule says what codex wrote in the user\'s place, for the index and the viewer', () => {
+  const texts = {
+    '<environment_context>\n  <cwd>/p</cwd>\n</environment_context>': true,
+    '<recommended_plugins>x</recommended_plugins>': true,
+    '<turn_aborted>\nx': true,
+    '<task>Fix the login</task>': true,
+    ' \n\t<task>Fix the login</task>': true,
+    'Task:\n<task>Fix the login</task>': false,
+    '<Task>Fix the login</Task>': false,
+    '<TASK>Fix the login</TASK>': false,
+    '<task id="1">Fix the login</task>': false,
+    'Fix <task>this</task>': false,
+    'Fix the login': false,
+  };
+  for (const [text, injected] of Object.entries(texts)) {
+    assert.equal(codex.isInjectedText(text), injected, text);
+    withFixture({ [NAME]: rollout({ cwd: '/p', turns: [['user', text], ['assistant', 'done']] }) }, (dir) => {
+      const file = path.join(dir, NAME);
+      assert.equal(codex.readSessionFile(file, 'f') === null, injected, text);
+      const records = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.deepEqual(codex.toViewerEntries(records).map(e => e.message.content[0].text), injected ? ['done'] : [text, 'done']);
+    });
+  }
+});
+
 test('a session with no user turn is skipped', () => {
   // Launched, then abandoned before saying anything — nothing to show.
   withFixture({ [NAME]: rollout({ cwd: '/p', turns: [] }) }, (dir) => {

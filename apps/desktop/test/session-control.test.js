@@ -9,10 +9,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { getEventListeners } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const realProjects = require('../projects');
 const sessionConfig = require('../public/session-config');
 const { createSessionLauncher } = require('../remote-launch');
+const { readViewerEntriesSince } = require('../transcript-reader');
 const claude = require('../harnesses/claude');
 const codex = require('../harnesses/codex');
 const opencode = require('../harnesses/opencode');
@@ -529,6 +533,65 @@ test('through the real launcher, each CLI gets the prompt as a prompt', async ()
       assert.ok(!argv.includes('--dangerously-skip-permissions'), 'neither the agent nor the launcher\'s own defaults');
       if (cli !== 'opencode') assert.equal(argv.at(-1), sent);
     }
+  }
+});
+
+const TAGGED_PROMPTS = [
+  // given, what reaches the launcher for Codex
+  ['<task>Fix the login</task>', 'Task:\n<task>Fix the login</task>'],
+  ['  \n\t<task>Fix the login</task>', 'Task:\n  \n\t<task>Fix the login</task>'],
+  ['<environment_context>\nnot really', 'Task:\n<environment_context>\nnot really'],
+  ['Task:\n<task>Fix the login</task>', 'Task:\n<task>Fix the login</task>'],
+  ['<Task>Fix the login</Task>', '<Task>Fix the login</Task>'],
+  ['<TASK>Fix the login</TASK>', '<TASK>Fix the login</TASK>'],
+  ['<task id="1">Fix the login</task>', '<task id="1">Fix the login</task>'],
+  ['Fix <task>this</task>', 'Fix <task>this</task>'],
+];
+
+test('a prompt Codex would take for its own text gets a line in front, only for Codex', async () => {
+  const limits = { agentSessionsMaxChildren: 20, agentSessionsMaxRunning: 50 };
+  for (const [cli, column] of [['codex', 1], ['claude', 0], ['opencode', 0]]) {
+    const named = createApp({ settings: limits });
+    for (const [prompt] of TAGGED_PROMPTS) await named.start({ prompt, cli });
+    assert.deepEqual(named.launches.map(l => l.spec.initialPrompt), TAGGED_PROMPTS.map(row => row[column]), cli);
+    const own = createApp();
+    own.open('same', { runtime: cli });
+    await own.start({ prompt: TAGGED_PROMPTS[0][0] }, 'same');
+    assert.equal(own.launches[0].spec.initialPrompt, TAGGED_PROMPTS[0][column], `the caller's own ${cli}`);
+  }
+});
+
+/** A Codex rollout as the CLI writes it, with its own texts around a prompt and an answer. */
+function codexRollout(prompt, answer) {
+  const line = (second, type, payload) => JSON.stringify({ timestamp: `2026-01-01T10:00:0${second}.000Z`, type, payload });
+  const message = (second, role, type, text) => line(second, 'response_item', { type: 'message', role, content: [{ type, text }] });
+  return [
+    line(0, 'session_meta', { id: 'x', cwd: '/Users/demo/app' }),
+    message(1, 'developer', 'input_text', 'Rules'),
+    message(2, 'user', 'input_text', '<environment_context>\n  <cwd>/Users/demo/app</cwd>\n</environment_context>'),
+    message(3, 'user', 'input_text', prompt),
+    message(4, 'assistant', 'output_text', answer),
+    '',
+  ].join('\n');
+}
+
+test('a Codex session is indexed, and its prompt and answer can be read, whatever its prompt', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-control-'));
+  try {
+    for (const [prompt] of [...TAGGED_PROMPTS, ...PROMPTS]) {
+      const app = createApp();
+      await app.start({ prompt, cli: 'codex' });
+      const { spec } = app.launches[0];
+      const sent = codex.buildLaunchArgs({ isNew: true, options: { initialPrompt: spec.initialPrompt } }).at(-1);
+      const file = path.join(dir, 'rollout-2026-01-01T10-00-00-01a03f6c-fdf9-7c83-86e3-c388f81d765c.jsonl');
+      fs.writeFileSync(file, codexRollout(sent, 'It is fixed.'));
+      const row = codex.readSessionFile(file, 'codex/2026/01/01');
+      assert.equal(row?.messageCount, 2, `${JSON.stringify(prompt)} is indexed, without Codex's own text`);
+      assert.deepEqual(lastMessages(readViewerEntriesSince(codex, row, 0).entries, 5),
+        [{ role: 'user', text: sent.trim() }, { role: 'assistant', text: 'It is fixed.' }]);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -199,6 +199,15 @@ function transcriptPath({ sessionFile }) {
 const INJECTED_RE = /^\s*<[a-z_]+>/;
 
 /**
+ * Would this user message be taken for codex's own text? The index, the viewer
+ * and session-control.js (for the prompts agents write) all ask here, so there
+ * is only one rule.
+ */
+function isInjectedText(text) {
+  return INJECTED_RE.test(text);
+}
+
+/**
  * Is this rollout a sub-agent thread rather than a conversation the user had?
  *
  * Any one of these is conclusive; they do not all appear together, and older
@@ -275,7 +284,7 @@ function readSessionFile(filePath, folder) {
       if (role !== 'user' && role !== 'assistant') return; // 'developer' is CLI scaffolding
 
       const text = messageText(payload);
-      if (role === 'user' && INJECTED_RE.test(text)) return;
+      if (role === 'user' && isInjectedText(text)) return;
 
       // Settings, usage records and injected context can be appended when an
       // old thread is opened. Only conversation messages advance its date.
@@ -346,7 +355,7 @@ function toViewerEntries(entries) {
       if (role !== 'user' && role !== 'assistant') continue;
       const text = partsText(p.content);
       if (!text) continue;
-      if (role === 'user' && INJECTED_RE.test(text)) continue;
+      if (role === 'user' && isInjectedText(text)) continue;
       out.push({ type: role, timestamp, message: { role, content: [{ type: 'text', text }] } });
       continue;
     }
@@ -678,5 +687,5 @@ module.exports = {
   available, codexHome, sessionsRoot, listFolders, folderPath, folderForProject,
   listTranscripts, sessionIdFromPath, transcriptPath, isSubagentMeta,
   deriveProjectPath,
-  readSessionFile, toViewerEntries,
+  readSessionFile, toViewerEntries, isInjectedText,
 };

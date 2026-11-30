@@ -9,10 +9,12 @@
 //
 // Agents choose the CLI, the model and the effort of a session they start,
 // never its permissions: every other option comes from its folder's settings,
-// and its prompt cannot be taken for an option or a subcommand of the CLI.
+// and its prompt cannot be taken for an option or a subcommand of the CLI, or
+// for text that Codex wrote.
 
 const path = require('path');
 const sessionConfig = require('./public/session-config');
+const { isInjectedText } = require('./harnesses/codex');
 const { turnsFromEntries } = require('./prompt-improver');
 const { TOOLS, readArguments } = require('./session-control-tools');
 const { createLiveSessions } = require('./session-control-live');
@@ -60,6 +62,16 @@ function safePrompt(prompt) {
   if (!prompt.trim() || prompt.includes('\0')) refuse('"prompt" must not be blank or contain NUL characters.');
   const looksLikeCommand = prompt.startsWith('-') || BARE_WORD.test(prompt.trim());
   return looksLikeCommand && !/^\s/.test(prompt) ? ` ${prompt}` : prompt;
+}
+
+/**
+ * The app takes a Codex message that starts with a tag, such as <task>, for
+ * text Codex wrote. As the first prompt, it could keep the whole session out of
+ * the index, so that read_session finds nothing. Claude and OpenCode have no
+ * such rule.
+ */
+function readablePrompt(cli, prompt) {
+  return cli === 'codex' && isInjectedText(prompt) ? `Task:\n${prompt}` : prompt;
 }
 
 /** The new session's options: its folder's settings, then the model and the effort the agent chose. */
@@ -267,7 +279,8 @@ function createSessionControl({
     const link = { launchedBy: caller.id, squadId: callerSquadId || newId(), squadName: name };
     const projectId = project?.id ?? null;
     const launched = await launcher.launch({
-      mode: 'new', projectPath: folder, projectId, trackId, runtime: cli, initialPrompt: prompt, options,
+      mode: 'new', projectPath: folder, projectId, trackId, runtime: cli,
+      initialPrompt: readablePrompt(cli, prompt), options,
     }, { launch: link });
     if (launched.error) refuse(launched.error);
 
