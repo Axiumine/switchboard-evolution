@@ -1,6 +1,6 @@
 # Switchboard Evolution compared with Switchboard
 
-`apps/desktop` started from [Switchboard](https://github.com/doctly/switchboard) by Doctly and still contains all of it: every upstream commit up to `e594fa9` (Switchboard 0.0.37) is in, as is or adapted, and the [Upstream sync](../.github/workflows/upstream-sync.yml) workflow brings in the later ones. This page lists what Switchboard Evolution adds on top, as of version 1.23.3 (November 2026) and the work on `master` since then.
+`apps/desktop` started from [Switchboard](https://github.com/doctly/switchboard) by Doctly and still contains all of it: every upstream commit up to `e594fa9` (Switchboard 0.0.37) is in, as is or adapted, and the [Upstream sync](../.github/workflows/upstream-sync.yml) workflow brings in the later ones. This page lists what Switchboard Evolution adds on top, as of version 1.24.0 (November 2026) and the work on `master` since then.
 
 ## At a glance
 
@@ -54,13 +54,14 @@ git diff --shortstat e594fa9 HEAD:apps/desktop
 | 29 Nov | Switchboard Evolution 1.23.1 | Split, Split right and Split down ask what the new half starts, in the same folder, project and track: like this session, Claude, Codex or OpenCode with the folder's defaults, a plain terminal, or a CLI set up in the New session form. The Split buttons open the same list, and it takes the place of "New split session with configuration…". |
 | 29 Nov | Switchboard Evolution 1.23.2 | In the phone's chat a table or code wider than the screen scrolls sideways under the finger instead of changing the project's tab, each column of a table as wide as its text asks, with a fade on the edge that has more. A compaction summary is a small card, "Conversation compacted", folded to three lines with More and Less, no longer a message of the user. A file named without its whole path (`ChatView.tsx`, `chat/ChatView.tsx:12`) opens from the desktop's terminal and from the phone's chat and terminal: it is looked for in the session's, the project's and the attached folders, and when several files have that name you choose one. On the phone, file names in a message's plain text become links, and a tap on a path in the terminal opens it. |
 | 29 Nov | Switchboard Evolution 1.23.3 | In the phone's chat, code and wide tables also scroll sideways when the finger rests for a moment before moving: the message around them no longer keeps the touch. A tap on a link in a table and the long press that copies the message still work. |
+| 30 Nov | Switchboard Evolution 1.24.0 | System notifications, on the computer and the phone, when a session needs you or finishes while nobody is looking at it; a click or a tap opens it. On Android a foreground service can keep the phone connected in the background, at some cost in battery; each has its switch in Settings, and a phone that does not allow notifications shows a banner while the app is open. On the computer, bars beside the line numbers of a file open to edit mark its new, edited and removed lines. The file and prompt improver windows no longer log an error as they open. |
 
 What "an app of its own" means:
 
 - App id `io.github.vivi7.switchboard-e`, installed as `Switchboard Evolution.app`. Phones pair through the `switchboard-e://` scheme.
 - It runs next to the official Switchboard. Both can be open at once and share `~/.switchboard` (projects, session index), while their window settings stay apart.
 - It has no auto-update feed, so an official release never replaces it.
-- Its version is its own (1.23.3, the same for the desktop and the phone app), far from upstream's 0.0.x. Upstream's build workflow exists only on `main`, so a tag on `master` never starts it.
+- Its version is its own (1.24.0, the same for the desktop and the phone app), far from upstream's 0.0.x. Upstream's build workflow exists only on `main`, so a tag on `master` never starts it.
 - At its first start it copies OmniboardV's settings.
 
 ## What it adds, by area
