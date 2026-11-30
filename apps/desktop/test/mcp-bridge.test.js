@@ -1,6 +1,9 @@
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { once } = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const WebSocket = require('ws');
@@ -97,4 +100,34 @@ test('a pending diff follows its session to a new id', async () => {
   assert.deepEqual(events.at(-1), ['mcp-diff-resolved', 's-new', pending.diffId, 'accept']);
   bridge.shutdownMcpServer('s-new');
   claude.close();
+});
+
+test('a server whose lock file cannot be written does not stay open', async (t) => {
+  const { writeFileSync } = fs;
+  const ideDir = path.join(home, '.claude', 'ide');
+  const before = fs.readdirSync(ideDir);
+  let port = null;
+  // One that stays open would keep this file from ending.
+  const { createServer } = http;
+  t.mock.method(http, 'createServer', (...args) => {
+    const server = createServer(...args);
+    t.after(() => server.close());
+    return server;
+  });
+  t.mock.method(fs, 'writeFileSync', (file, text, ...rest) => {
+    port = Number(path.basename(String(file), '.lock'));
+    writeFileSync(file, text.slice(0, 10), ...rest);
+    throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(bridge.startMcpServer('s-failed', [home], log), { code: 'ENOSPC' });
+  fs.writeFileSync.mock.restore();
+  assert.deepEqual(fs.readdirSync(ideDir), before, 'no half-written file');
+  await new Promise((resolve) => { setTimeout(resolve, 50); }); // it may not have listened yet
+  const socket = net.connect(port, '127.0.0.1');
+  t.after(() => socket.destroy());
+  const outcome = await Promise.race([
+    once(socket, 'connect').then(() => 'open', err => err.code),
+    new Promise((resolve) => { setTimeout(resolve, 4000, 'not in time').unref(); }),
+  ]);
+  assert.equal(outcome, 'ECONNREFUSED');
 });

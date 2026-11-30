@@ -208,6 +208,16 @@ function envSourcePrefix(shellPath, files, { windows = isWindows } = {}) {
   return `set -a; ${sources.join('; ')}; set +a; `;
 }
 
+/**
+ * What goes after envSourcePrefix's, for variables that neither the environment
+ * files nor the user's own startup files may change: `export ONE='1'; `. Empty
+ * for the shells that do not source the files.
+ */
+function envExportPrefix(shellPath, vars) {
+  if (!isPosixShell(shellPath)) return '';
+  return Object.entries(vars).map(([name, value]) => `export ${name}=${quoteArgForShell(shellPath, value)}; `).join('');
+}
+
 // Returns spawn args appropriate for the resolved shell
 function shellArgs(shellPath, cmd, extraArgs) {
   const base = path.basename(shellPath).toLowerCase();
@@ -236,4 +246,4 @@ function shellArgs(shellPath, cmd, extraArgs) {
   return [];
 }
 
-module.exports = { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgForShell, quoteArgvForShell, isPosixShell, envSourcePrefix };
+module.exports = { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgForShell, quoteArgvForShell, isPosixShell, envSourcePrefix, envExportPrefix };

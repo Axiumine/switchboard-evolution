@@ -734,3 +734,34 @@ test('MCP servers for one session become -c overrides with TOML values, and odd 
     'mcp_servers.codebase-memory-mcp.args=["--tool-profile=scout"]',
   ]);
 });
+
+test('an MCP server with a URL gets its address, the variable with its token, its timeout and its approval mode', () => {
+  const codexHarness = require('../harnesses/codex');
+  const overridesOf = (mcpServers, rest = {}) => codexHarness.buildLaunchArgs({ sessionId: 'x', isNew: true, options: { mcpServers }, ...rest })
+    .filter((a, i, args) => args[i - 1] === '-c' && a.startsWith('mcp_servers.'));
+  const switchboard = {
+    name: 'switchboard', url: 'http://127.0.0.1:47000/mcp', bearerTokenEnvVar: 'SWITCHBOARD_MCP_TOKEN', toolTimeoutSec: 660, approvalMode: 'approve',
+  };
+  const graph = { name: 'codebase-memory-mcp', command: '/opt/cbm/codebase-memory-mcp', args: [] };
+  const expected = [
+    'mcp_servers.switchboard.url="http://127.0.0.1:47000/mcp"',
+    'mcp_servers.switchboard.bearer_token_env_var="SWITCHBOARD_MCP_TOKEN"',
+    'mcp_servers.switchboard.tool_timeout_sec=660',
+    'mcp_servers.switchboard.default_tools_approval_mode="approve"',
+  ];
+  assert.deepEqual(overridesOf([graph, switchboard]), [
+    'mcp_servers.codebase-memory-mcp.command="/opt/cbm/codebase-memory-mcp"',
+    'mcp_servers.codebase-memory-mcp.args=[]',
+    ...expected,
+  ], 'the graph has no approval mode, and switchboard no command');
+  assert.deepEqual(overridesOf([switchboard], { isNew: false }), expected, 'a resumed session');
+  assert.deepEqual(overridesOf([{ name: 'plain', url: 'http://127.0.0.1:1/mcp' }]), ['mcp_servers.plain.url="http://127.0.0.1:1/mcp"']);
+  assert.deepEqual(overridesOf([
+    { ...switchboard, name: 'bad name]' }, { ...switchboard, url: '' }, { ...switchboard, url: 7 }, { name: 'nothing' },
+  ]), [], 'odd names and servers without an address are left out');
+  // Pre-approved tools are for switchboard alone.
+  assert.ok(!overridesOf([{ ...graph, approvalMode: 'approve' }, { ...switchboard, name: 'other' }]).some(a => a.includes('approval')));
+  for (const approvalMode of ['auto', 'never', true, undefined]) {
+    assert.deepEqual(overridesOf([{ ...switchboard, approvalMode }]), expected.slice(0, 3), String(approvalMode));
+  }
+});

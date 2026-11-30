@@ -779,7 +779,9 @@ function startApp(root, db = null) {
     pty: { spawn() { if (spawnFails) throw new Error('no such shell'); return newPty(); } },
     effectiveShellProfileId: () => 'test', resolveShell: () => ({ id: 'test', path: '/bin/zsh' }),
     isWslShell: () => false, shellArgs: (_shell, command) => ['-c', command],
-    quoteArgvForShell: (_shell, argv) => argv.join(' '), envSourcePrefix: () => '',
+    quoteArgvForShell: (_shell, argv) => argv.join(' '), envSourcePrefix: () => '', envExportPrefix: () => '',
+    // Without Switchboard's tools: session-tools.test.js has them.
+    ...require(path.join(root, 'session-mcp-config')), CLIS_WITH_TOOLS: new Set(), giveTools: () => null, endTools() {},
     goesThroughLink: () => false, // folder-links.js has its own tests
     startMcpServer: async () => ({ port: 1 }), shutdownMcpServer() {}, rekeyMcpServer() {},
     createTerminalActivity: () => ({}), startTerminalActivitySweep() {},

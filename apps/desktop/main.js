@@ -26,6 +26,7 @@ const { createSessionLauncher } = require('./remote-launch');
 const { createSessionControl, lastMessages } = require('./session-control');
 const { createControlTokens } = require('./session-control-tokens');
 const { createMcpHttpServer } = require('./session-control-mcp');
+const { TOKEN_VAR, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken } = require('./session-mcp-config');
 const { goesThroughLink } = require('./folder-links');
 const { createSessionNotices } = require('./session-notices');
 const { createSessionAlerts } = require('./session-alerts');
@@ -96,7 +97,7 @@ const { shouldStartFresh, shouldBlockArchivedSession } = require('./session-laun
 const { createTerminalActivity } = require('./terminal-activity');
 
 // Shell profiles → shell-profiles.js
-const { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgvForShell, envSourcePrefix } = require('./shell-profiles');
+const { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgvForShell, envSourcePrefix, envExportPrefix } = require('./shell-profiles');
 const { scanSchedules } = require('./schedule-runner');
 const shellEnv = require('./shell-env');
 const { encodeProjectPath } = require('./encode-project-path');
@@ -3320,6 +3321,7 @@ async function startSessionControl() {
   try {
     await sessionsReady;
     if (sessionControlStopped) return;
+    removeEndedMcpFiles();
     const savedPort = savedControlPort();
     const port = await sessionControlServer.start(savedPort ?? 0);
     if (!sessionControlStopped) {
@@ -3351,6 +3353,92 @@ function keepControlPort(port, savedPort) {
 function stopSessionControl() {
   sessionControlStopped = true;
   sessionControlServer.stop();
+}
+
+/** Where the sessions' own MCP configs are (session-mcp-config.js). */
+function sessionMcpDir() {
+  return path.join(app.getPath('userData'), 'session-mcp');
+}
+
+// The ids of what herdr-core ran when the app started (recordedIds), or null
+// when they are not all known.
+let keptSessionIds = null;
+
+/**
+ * Remove the files of sessions that ended while the app was closed. Only at the
+ * start, before the server runs: a launch that makes a file waits for that
+ * (sessionControlReady), so there can be no new file here. Without every id
+ * from herdr-core, nothing says which processes still use theirs: all stay.
+ */
+function removeEndedMcpFiles() {
+  if (!keptSessionIds) return;
+  const open = [...activeSessions].flatMap(([id, session]) => [id, session.realSessionId, session.tools?.launchId]);
+  try {
+    removeSessionMcpFiles(sessionMcpDir(), [...keptSessionIds, ...open]);
+  } catch (err) {
+    log.error('[session-control] could not remove the files of ended sessions', err);
+  }
+}
+
+// OpenCode does not get its tools when it starts.
+const CLIS_WITH_TOOLS = new Set(['claude', 'codex']);
+
+/**
+ * Give a session that is about to start Switchboard's tools. Returns null when
+ * it starts without them, or
+ *   options, env  for its CLI (session-mcp-config.js); Codex's token is in `env`
+ *   token         only to keep it out of an error
+ *   tools         what endTools needs when the session ends, or does not start:
+ *                 { launchId, tokenHash }. Claude's file has the launch's id,
+ *                 and the token is known by its hash, so that neither depends
+ *                 on the session's id, which may change. Codex has no file
+ *
+ * Nothing here may keep a session from starting. After an error, what was made
+ * is undone, and it starts without the tools.
+ */
+function giveTools(sessionId, { harnessId, projectPath, graph }) {
+  if (!CLIS_WITH_TOOLS.has(harnessId)) return null;
+  let isIssued = false;
+  let token = null;
+  try {
+    const url = effectiveSettings(projectPath).agentSessions ? sessionControlServer.url() : '';
+    if (!url) return null;
+    isIssued = true; // even if it fails: it may have replaced the old one
+    token = sessionControlTokens.issue(sessionId);
+    const { controlTokenHash: tokenHash } = getMeta(sessionId);
+    const dir = sessionMcpDir();
+    const launchId = harnessId === 'claude' ? newLaunchId(dir, sessionId) : null;
+    // The file comes last: nothing after it can fail.
+    const { env, ...options } = sessionMcpOptions({ harnessId, url, token, graph, dir, sessionId: launchId });
+    return { options, env, token, tools: { launchId, tokenHash } };
+  } catch (err) {
+    log.error(`[session-control] ${sessionId} starts without Switchboard's tools: ${withoutToken(err.message, token)}`);
+  }
+  try {
+    if (isIssued) dbModule.setControlTokenHash(sessionId, null);
+  } catch (err) {
+    log.error(`[session-control] could not undo the token of ${sessionId}`, err);
+  }
+  return null;
+}
+
+/**
+ * The end of what giveTools made: the token stops working and the file is
+ * removed. They are only this process's, also when the same session has been
+ * started again. Never throws. While the app quits, the database may already be
+ * closed: what is left there is of no use to anybody.
+ */
+function endTools(tools) {
+  if (!tools) return;
+  const steps = [
+    () => dbModule.clearControlTokenHash(tools.tokenHash),
+    () => { if (tools.launchId) removeLaunchFiles(sessionMcpDir(), tools.launchId); },
+  ];
+  for (const step of steps) {
+    try { step(); } catch (err) {
+      if (!appIsQuitting) log.error("[session-control] could not remove a session's token or file", err);
+    }
+  }
 }
 
 const remoteAuth = createRemoteAuth({ nacl, getSetting, setSetting });
@@ -3649,8 +3737,10 @@ function wireSessionPty(sessionId, session, harness) {
     terminalFanout.feed(session, data);
   });
 
-  ptyProcess.onExit(({ exitCode, signal }) => {
+  ptyProcess.onExit(({ exitCode, signal, lost }) => {
     session.exited = true;
+    // A `lost` one may still be running in herdr-core, and need them (hc-engine.js).
+    if (!lost) endTools(session.tools);
     // Clean up MCP server
     const mcpId = session.realSessionId || sessionId;
     shutdownMcpServer(mcpId);
@@ -3788,6 +3878,36 @@ function claimKeptClaudeIds(records) {
 }
 
 /**
+ * The launch ids and the current ids in herdr-core's records, whether or not
+ * their sessions can be picked up. Null when a record has no id that can be
+ * read, or its launch id cannot: that one names its file. A session without a
+ * launch id has no file. An older build may have started it; its `sid` counts.
+ */
+function recordedIds(records) {
+  const ids = [];
+  const isId = id => typeof id === 'string' && id !== '';
+  for (const record of records) {
+    let sid;
+    let launchId;
+    try { ({ launchId } = record.labels); } catch { return null; }
+    try { ({ sid } = record.labels); } catch {} // the launch id is enough
+    if (!isId(launchId ?? sid)) return null;
+    ids.push(...[launchId, sid].filter(isId));
+  }
+  return ids;
+}
+
+/** What endTools needs for a session herdr-core kept. Its token's hash is in its row, under its current id. */
+function keptTools(sessionId, launchId = null) {
+  try {
+    return { launchId, tokenHash: getMeta(sessionId)?.controlTokenHash ?? null };
+  } catch (err) {
+    log.error(`[session-control] could not read the token of ${sessionId}`, err);
+    return { launchId, tokenHash: null };
+  }
+}
+
+/**
  * The sessions herdr-core kept running while Switchboard was closed: each is
  * rebuilt from its labels and attached again, its screen and history first,
  * so the list shows it running and opening it shows where it is.
@@ -3830,6 +3950,7 @@ async function adoptHcSessions() {
         // only reconnects to one that is back within seconds: its diffs now
         // show in the terminal until it is resumed.
         mcpServer: null, ideLost: labels.ide === '1',
+        tools: isPlainTerminal ? null : keptTools(sessionId, labels.launchId),
         _openedAt: Number(labels.openedAt) || record.created_ms || Date.now(),
         adopted: true,
       };
@@ -3850,6 +3971,7 @@ async function adoptHcSessions() {
       log.error(`[hc] could not pick up ${sessionId || 'a session'}`, err);
     }
   }
+  keptSessionIds = recordedIds(records);
 }
 
 ipcMain.handle('get-terminal-engine', () => terminalEngineStatus);
@@ -3922,6 +4044,17 @@ function launchedSessionError(projectPath, sessionOptions) {
   if (linked) return `The folder ${linked} goes through a symbolic link, so a session cannot start another one that uses it.`;
   if (hcEngine && !hcEngine.isConnected()) return 'Switchboard is reconnecting to herdr-core. Try again in a few seconds.';
   return null;
+}
+
+/**
+ * The environment a session that another one asked for always has, over the
+ * user's, the project's and its local.env.sh files'. Claude attaches any file
+ * that its prompt mentions with @, also outside its folder, without asking. With
+ * this, it gets only the paths, and has to use its tools, with their permissions.
+ */
+function launchedSessionEnv(harnessId, sessionOptions) {
+  if (!sessionOptions?.launch || harnessId !== 'claude') return {};
+  return { CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' };
 }
 
 ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, sessionOptions) => {
@@ -4002,20 +4135,6 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     }
   }
 
-  // The local.env.sh files the session's shell sources before it starts: in
-  // the project folder only the project's, in an attached folder the
-  // project's and then the folder's (projects.envFilesFor). A file that
-  // cannot be read is logged and the session starts without it.
-  let envFiles = [];
-  const envProjectId = sessionOptions?.projectId || getMeta(sessionId)?.projectId || null;
-  if (envProjectId) {
-    try {
-      envFiles = await projects.envFilesFor(envProjectId, projectPath);
-    } catch (err) {
-      log.error('[projects] environment files failed', err);
-    }
-  }
-
   // Which CLI drives this session. The cached row is authoritative for anything
   // that already exists on disk; the caller only gets to say for a brand-new
   // session, which has no row yet.
@@ -4030,6 +4149,26 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
   }
   if (harness && harness.canFork === false && sessionOptions?.forkFrom) {
     return { ok: false, error: `${harness.label} sessions cannot be forked yet` };
+  }
+  // Both are raw shell by design, added to the command as they are (e.g.
+  // --settings '{"outputStyle": "Learning"}', or "aws-vault exec profile --"):
+  // only newlines are blocked, here, before anything is made or waited for.
+  for (const key of harness ? ['customArgs', 'preLaunchCmd'] : []) {
+    if (/[\r\n]/.test(String(sessionOptions?.[key] || ''))) return { ok: false, error: `${key} must not contain newlines` };
+  }
+
+  // The local.env.sh files the session's shell sources before it starts: in
+  // the project folder only the project's, in an attached folder the
+  // project's and then the folder's (projects.envFilesFor). A file that
+  // cannot be read is logged and the session starts without it.
+  let envFiles = [];
+  const envProjectId = sessionOptions?.projectId || getMeta(sessionId)?.projectId || null;
+  if (envProjectId) {
+    try {
+      envFiles = await projects.envFilesFor(envProjectId, projectPath);
+    } catch (err) {
+      log.error('[projects] environment files failed', err);
+    }
   }
 
   // Claude asks about every --add-dir it does not trust, again in every session.
@@ -4098,6 +4237,12 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
 
   let ptyProcess;
   let mcpServer = null;
+  let given = null; // Switchboard's tools (giveTools)
+  // Nothing this launch made may stay when its session does not start.
+  const undoLaunch = () => {
+    endTools(given?.tools);
+    if (mcpServer) shutdownMcpServer(sessionId);
+  };
   try {
     if (isPlainTerminal) {
       // Plain terminal: interactive login shell, no claude command
@@ -4131,49 +4276,21 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         projectId: sessionOptions?.projectId, trackId: sessionOptions?.trackId,
       });
     } else {
-      // Argv is built by the harness and quoted here, so a value can never be
-      // spliced into the command line as shell syntax.
       // A project with the code graph on: its sessions get CBM's MCP server
       // when the agent has none of its own (knowledge.js sessionLaunch).
+      let graph = {};
       try {
-        const graph = knowledge.sessionLaunch(sessionOptions?.projectId || getMeta(sessionId)?.projectId || null, harness.id);
-        if (graph.mcpConfig || graph.mcpServers) sessionOptions = { ...(sessionOptions || {}), ...graph };
+        graph = knowledge.sessionLaunch(sessionOptions?.projectId || getMeta(sessionId)?.projectId || null, harness.id);
+        const { claudeServers: _forGiveTools, ...graphOptions } = graph;
+        if (graphOptions.mcpConfig || graphOptions.mcpServers) sessionOptions = { ...(sessionOptions || {}), ...graphOptions };
       } catch (err) {
         log.warn('[knowledge] session launch', err.message);
       }
-      const cliArgs = harness.buildLaunchArgs({
-        sessionId: launchId, isNew: startFresh, options: sessionOptions,
-      });
 
-      let claudeCmd = harness.binary;
-      if (cliArgs.length) claudeCmd += ' ' + quoteArgvForShell(shell, cliArgs);
-
-      // customArgs is raw shell too, like preLaunchCmd below: the user's shell
-      // does the quoting, e.g. --settings '{"outputStyle": "Learning"}'
-      if (sessionOptions?.customArgs) {
-        const custom = String(sessionOptions.customArgs);
-        if (/[\r\n]/.test(custom)) {
-          return { ok: false, error: 'customArgs must not contain newlines' };
-        }
-        claudeCmd += ' ' + custom;
-      }
-
-      // preLaunchCmd is raw shell by design (e.g. "aws-vault exec profile --") — block newlines only
-      if (sessionOptions?.preLaunchCmd) {
-        const pre = String(sessionOptions.preLaunchCmd);
-        if (/[\r\n]/.test(pre)) {
-          return { ok: false, error: 'preLaunchCmd must not contain newlines' };
-        }
-        claudeCmd = pre + ' ' + claudeCmd;
-      }
-
-      // The environment files come first, after the user's own startup files
-      // (-l -i) and ahead of preLaunchCmd, so its wrapper and the CLI both see
-      // the variables. Only bash, zsh and sh (envSourcePrefix).
-      const envPrefix = envSourcePrefix(shell, envFiles);
-      if (envPrefix) {
-        claudeCmd = envPrefix + claudeCmd;
-        log.info(`[env] ${sessionId} sources ${envFiles.join(', ')}`);
+      // Every wait comes before giveTools. While the app starts, the server for
+      // the tools may not run yet. Even if this wait failed, the session starts.
+      if (CLIS_WITH_TOOLS.has(harness.id)) {
+        try { await sessionControlReady; } catch (err) { log.error('[session-control] not ready', err); }
       }
 
       // Start MCP server for this session so Claude CLI sends diffs/file opens to Switchboard
@@ -4181,11 +4298,42 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       if (isClaudeSession && sessionOptions?.mcpEmulation !== false) {
         try {
           mcpServer = await startMcpServer(sessionId, [projectPath], log);
-          claudeCmd += ' --ide';
         } catch (err) {
           log.error(`[mcp] Failed to start MCP server for ${sessionId}: ${err.message}`);
         }
       }
+
+      // The options are final (giveTools only adds MCP servers to them). Nothing
+      // may be awaited from here until the process starts.
+      const launchError = launchedSessionError(projectPath, sessionOptions);
+      if (launchError) {
+        undoLaunch();
+        return { ok: false, error: launchError };
+      }
+      given = giveTools(sessionId, { harnessId: harness.id, projectPath, graph });
+
+      // Argv is built by the harness and quoted here, so a value can never be
+      // spliced into the command line as shell syntax.
+      const cliArgs = harness.buildLaunchArgs({
+        sessionId: launchId, isNew: startFresh, options: given ? { ...sessionOptions, ...given.options } : sessionOptions,
+      });
+
+      let claudeCmd = harness.binary;
+      if (cliArgs.length) claudeCmd += ' ' + quoteArgvForShell(shell, cliArgs);
+      // The user's shell does the quoting of these two.
+      if (sessionOptions?.customArgs) claudeCmd += ' ' + String(sessionOptions.customArgs);
+      if (sessionOptions?.preLaunchCmd) claudeCmd = String(sessionOptions.preLaunchCmd) + ' ' + claudeCmd;
+
+      // The environment files come first, after the user's own startup files
+      // (-l -i) and ahead of preLaunchCmd, so its wrapper and the CLI both see
+      // the variables. Only bash, zsh and sh (envSourcePrefix). What these must
+      // not change is set again after them.
+      const launchedEnv = launchedSessionEnv(harness.id, sessionOptions);
+      const envPrefix = envSourcePrefix(shell, envFiles);
+      claudeCmd = envPrefix + envExportPrefix(shell, launchedEnv) + claudeCmd;
+      if (envPrefix) log.info(`[env] ${sessionId} sources ${envFiles.join(', ')}`);
+
+      if (mcpServer) claudeCmd += ' --ide';
 
       const ptyEnv = {
         ...cleanPtyEnv,
@@ -4199,10 +4347,9 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       if (mcpServer) {
         ptyEnv.CLAUDE_CODE_SSE_PORT = String(mcpServer.port);
       }
-
-      // The options are final. Nothing may be awaited from here until the process starts.
-      const launchError = launchedSessionError(projectPath, sessionOptions);
-      if (launchError) return { ok: false, error: launchError };
+      // Only a session's own token, and only where its CLI looks for it.
+      delete ptyEnv[TOKEN_VAR];
+      Object.assign(ptyEnv, given?.env, launchedEnv);
 
       ptyProcess = spawnSessionPty(shell, shellArgs(shell, claudeCmd, shellExtraArgs), {
         name: 'xterm-256color',
@@ -4217,11 +4364,14 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         sid: sessionId, kind: 'cli', runtime: runtimeId, projectPath,
         projectId: sessionOptions?.projectId, trackId: sessionOptions?.trackId, forkFrom: sessionOptions?.forkFrom,
         ide: mcpServer ? '1' : undefined,
+        // Its file's name, which a change of the session's id leaves as it is.
+        launchId: given?.tools.launchId,
       });
 
     }
   } catch (err) {
-    return { ok: false, error: `Error spawning PTY: ${err.message}` };
+    undoLaunch();
+    return { ok: false, error: `Error spawning PTY: ${withoutToken(err.message, given?.token)}` };
   }
 
   const session = {
@@ -4260,6 +4410,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       spawnedAt: Date.now(),
     } : null,
     mcpServer, _openedAt: Date.now(),
+    tools: given?.tools || null,
   };
   activeSessions.set(sessionId, session);
   claimKnownClaudeId(sessionId, session, { resumed: !startFresh });
@@ -4963,6 +5114,7 @@ app.on('before-quit', (event) => {
     if (session.exited) continue;
     if (session.pty?.detach) continue;
     try { session.pty.kill(); } catch {}
+    endTools(session.tools); // the app may be gone before its exit
   }
   if (hcEngine) { try { hcEngine.close(); } catch {} }
 });

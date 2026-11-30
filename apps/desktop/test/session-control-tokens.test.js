@@ -158,3 +158,27 @@ test('with the real database, deleting every hash makes every token an old one a
     assert.deepEqual([issued[1], renewed].map(createControlTokens({ db }).resolve), [null, 's1']);
   `);
 });
+
+test('with the real database, one token stops working, whatever its session is called by then, and no other', () => {
+  onRealDatabase(`
+    const tokens = createControlTokens({ db });
+    const hashOf = id => db.getMeta(id)?.controlTokenHash ?? null;
+    db.setSessionLaunch('s1', { launchedBy: 'root', squadId: 'sq', squadName: 'claude-1' });
+    const [first, other] = ['s1', 'other'].map(tokens.issue);
+    const firstHash = hashOf('s1');
+    db.rekeySessionLaunch('s1', 's2');
+    const reopened = tokens.issue('s1');
+    const rows = db.getAllMeta().size;
+
+    db.clearControlTokenHash(firstHash);
+    assert.deepEqual([first, other, reopened].map(tokens.resolve), [null, 'other', 's1']);
+    assert.deepEqual([hashOf('s2'), db.getMeta('s2').squadName], [null, 'claude-1'], 'only the hash is gone');
+
+    // Again, or for one that was replaced, nothing happens; and no row is made.
+    const replaced = hashOf('s1');
+    const renewed = tokens.issue('s1');
+    for (const hash of [firstHash, replaced, 'nothing', '', null, undefined]) db.clearControlTokenHash(hash);
+    assert.deepEqual([other, renewed].map(tokens.resolve), ['other', 's1']);
+    assert.equal(db.getAllMeta().size, rows);
+  `);
+});

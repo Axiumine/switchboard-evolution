@@ -49,3 +49,9 @@ test('a Claude Code session Switchboard was started from is not passed on', () =
   });
   assert.deepEqual(Object.keys(env).sort(), ['CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'CLAUDE_CONFIG_DIR', 'LANG', 'PATH']);
 });
+
+test("a session's token for Switchboard's tools is not passed on", () => {
+  // Switchboard may have been started from a Codex session that has one.
+  const env = buildPtyEnv({ LANG: 'en_US.UTF-8', SWITCHBOARD_MCP_TOKEN: 'another', Switchboard_Mcp_Token: 'on Windows', SWITCHBOARD_DATA_DIR: '/data' });
+  assert.deepEqual(env, { LANG: 'en_US.UTF-8', SWITCHBOARD_DATA_DIR: '/data' });
+});

@@ -590,6 +590,7 @@ const stmts = {
     ON CONFLICT(sessionId) DO UPDATE SET controlTokenHash = excluded.controlTokenHash
   `),
   tokenHashOwner: db.prepare('SELECT sessionId FROM session_meta WHERE controlTokenHash = ?'),
+  tokenHashClear: db.prepare('UPDATE session_meta SET controlTokenHash = NULL WHERE controlTokenHash = ?'),
   tokenHashClearAll: db.prepare('UPDATE session_meta SET controlTokenHash = NULL WHERE controlTokenHash IS NOT NULL'),
   launchMove: db.prepare(`
     INSERT INTO session_meta (sessionId, launchedBy, squadId, squadName, controlTokenHash) VALUES (?, ?, ?, ?, ?)
@@ -1090,6 +1091,11 @@ function sessionIdForTokenHash(hash) {
   return stmts.tokenHashOwner.get(hash)?.sessionId || null;
 }
 
+/** One token stops working, whatever its session's id is by now. */
+function clearControlTokenHash(hash) {
+  if (hash) stmts.tokenHashClear.run(hash);
+}
+
 /** Every token stops working, until its session gets a new one. */
 function clearControlTokenHashes() {
   stmts.tokenHashClearAll.run();
@@ -1169,7 +1175,7 @@ module.exports = {
   getImportedScheduleFiles, importLegacySchedule,
   recordScheduleRun, rekeyScheduleSession,
   setSessionAssignment, copySessionAssignment, moveSessionAssignment,
-  setSessionLaunch, setControlTokenHash, sessionIdForTokenHash, clearControlTokenHashes, rekeySessionLaunch, countLaunchedBy, squadMembers,
+  setSessionLaunch, setControlTokenHash, sessionIdForTokenHash, clearControlTokenHash, clearControlTokenHashes, rekeySessionLaunch, countLaunchedBy, squadMembers,
   insertPlanLink, listPlanLinks, rekeyPlanLinks,
   closeDb,
   DATA_DIR,

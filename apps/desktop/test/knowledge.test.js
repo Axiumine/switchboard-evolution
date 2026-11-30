@@ -477,6 +477,9 @@ test('sessions get CBM\'s MCP server only with the graph on and when the agent h
   const claude = knowledge.sessionLaunch('p1', 'claude');
   assert.equal(claude.mcpConfig, path.join(dir, 'mcp-scout.json'));
   assert.deepEqual(JSON.parse(fs.readFileSync(claude.mcpConfig, 'utf8')), { mcpServers: { 'codebase-memory-mcp': { type: 'stdio', command: '/opt/cbm/codebase-memory-mcp', args: ['--tool-profile=scout'] } } });
+  // For a config that has other servers too (session-mcp-config.js).
+  assert.deepEqual(claude.claudeServers, JSON.parse(fs.readFileSync(claude.mcpConfig, 'utf8')).mcpServers);
+  assert.deepEqual(Object.keys(claude), ['mcpConfig', 'claudeServers']);
   assert.deepEqual(knowledge.sessionLaunch('p1', 'codex'), { mcpServers: [{ name: 'codebase-memory-mcp', command: '/opt/cbm/codebase-memory-mcp', args: ['--tool-profile=scout'] }] });
   assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), {});
   assert.deepEqual(knowledge.sessionLaunch(null, 'claude'), {});

@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { StringDecoder } = require('string_decoder');
+const { TOKEN_VAR, withoutToken } = require('./session-mcp-config');
 
 const KIND = { DATA: 0, CREDIT: 1, CLOSE: 2, RESIZE: 3, FOCUS: 4, FACTS: 5, AUTOMATIC_INPUT: 6 };
 const GENERATION = 1;
@@ -169,7 +170,8 @@ function createWire({ input, output, onClose = () => {} }) {
   const finish = (reason) => {
     if (closed) return;
     closed = true;
-    for (const { reject } of pending.values()) reject(Object.assign(new Error('hc connection closed'), { kind: 'disconnected' }));
+    // These were sent: the core may have done what they ask.
+    for (const { reject } of pending.values()) reject(Object.assign(new Error('hc connection closed'), { kind: 'disconnected', sent: true }));
     pending.clear();
     onClose(reason);
     ev.emit('close', reason);
@@ -333,25 +335,37 @@ class HcPty {
     }
   }
 
-  _finish({ exit_code: exitCode = null, signal = null } = {}) {
+  /**
+   * The end, for Switchboard. `lost` when the program may go on in hc, out of
+   * reach until the next start: what it uses must stay.
+   */
+  _finish({ exit_code: exitCode = null, signal = null, lost = false } = {}) {
     if (this._exited) return;
     this._exited = true;
     this._engine._forget(this);
     const tail = this._decoder.end();
     if (tail) this._emitData(tail);
     // node-pty reports a signal kill as exitCode 0 plus the signal.
-    const info = { exitCode: exitCode ?? 0, signal: signal ?? undefined };
+    const info = { exitCode: exitCode ?? 0, signal: signal ?? undefined, ...(lost && { lost }) };
     for (const fn of [...this._exitListeners]) fn(info);
   }
 
   _failStart(err) {
     const message = `\r\n\x1b[31mSwitchboard could not start this terminal in herdr-core: ${err.message}\x1b[0m\r\n`;
     this._emitData(message);
-    this._finish({ exit_code: 1 });
+    // With an address, the program was started. Then it is over only if hc no longer has it.
+    const lost = this.address ? err.kind !== 'not_found' : !!err.sent;
+    this._finish({ exit_code: 1, lost });
   }
 }
 
 // --- The engine ---
+
+/** An error that can be shown: the core's may quote the request, with the terminal's environment. */
+function errorWithoutToken(err, token) {
+  if (!token) return err;
+  return Object.assign(new Error(withoutToken(err.message, token)), { kind: err.kind, sent: err.sent });
+}
 
 /**
  * Start a connection to Switchboard's hc session. `connect` makes the stdio
@@ -458,7 +472,7 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
       }
     }
     // hc is gone for good: whatever it ran is out of reach.
-    for (const pty of [...live.values()]) pty._finish({});
+    for (const pty of [...live.values()]) pty._finish({ lost: true });
   }
 
   await dial();
@@ -491,8 +505,9 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
         if (pty._killWhenStarted) { pty.kill(); }
         await pty._attach({ history: 0 });
       })().catch(err => {
-        log.error?.('[hc] could not start a terminal', err);
-        pty._failStart(err);
+        const shown = errorWithoutToken(err, termEnv[TOKEN_VAR]);
+        log.error?.('[hc] could not start a terminal', shown);
+        pty._failStart(shown);
       });
       return pty;
     },

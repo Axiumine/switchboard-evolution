@@ -1,6 +1,6 @@
 // Environment for PTY children.
 //
-// Three jobs:
+// Four jobs:
 //
 // 1. Strip Electron internals that cause nested Electron apps (or node-pty
 //    inside them) to malfunction.
@@ -16,6 +16,8 @@
 //    LC_CTYPE alone is deliberate. It fixes character handling and nothing
 //    else — collation, dates, and number formatting stay on the system
 //    default rather than being forced to some guessed region.
+
+const { TOKEN_VAR } = require('./session-mcp-config');
 
 const LOCALE_VARS = ['LC_ALL', 'LC_CTYPE', 'LANG'];
 
@@ -41,6 +43,12 @@ const INHERITED_CLAUDE_SESSION_VARS = new Set([
   'CLAUDE_CODE_SSE_PORT',
 ]);
 
+// 4. Forget the token of a session that Switchboard may have been started
+//    from in the same way. It is that session's alone: whoever has it can use
+//    Switchboard's tools as that session. A session that has its own gets it
+//    when it starts (main.js). In any case, as Windows reads the names.
+const isSessionToken = name => name.toUpperCase() === TOKEN_VAR;
+
 function buildPtyEnv(sourceEnv) {
   const env = Object.fromEntries(
     Object.entries(sourceEnv).filter(([k]) =>
@@ -49,6 +57,7 @@ function buildPtyEnv(sourceEnv) {
       k !== 'NODE_OPTIONS' &&
       k !== 'ORIGINAL_XDG_CURRENT_DESKTOP' &&
       k !== 'WT_SESSION' &&
+      !isSessionToken(k) &&
       !INHERITED_CLAUDE_SESSION_VARS.has(k)
     )
   );

@@ -1812,8 +1812,9 @@ function agentsStatus() {
 /**
  * What a session of the project needs for CBM's MCP server, for the harness
  * that starts it: nothing when the graph is off or the agent already has the
- * server in its own config; else { mcpConfig } (Claude: a JSON file for
- * --mcp-config) or { mcpServers } (Codex: -c overrides).
+ * server in its own config; else { mcpConfig, claudeServers } (Claude: a JSON
+ * file for --mcp-config, and its servers, for a config that has others too:
+ * session-mcp-config.js) or { mcpServers } (Codex: -c overrides).
  */
 function sessionLaunch(projectId, harnessId) {
   if (!projectId) return {};
@@ -1839,7 +1840,7 @@ function sessionLaunch(projectId, harnessId) {
       log.warn?.('[knowledge] could not write the MCP config', err.message);
       return {};
     }
-    return { mcpConfig: file };
+    return { mcpConfig: file, claudeServers: config.mcpServers };
   }
   if (harnessId === 'codex') {
     if (agents.codex === 'global') return {};

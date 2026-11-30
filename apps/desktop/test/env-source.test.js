@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { isPosixShell, envSourcePrefix, shellArgs } = require('../shell-profiles');
+const { isPosixShell, envSourcePrefix, envExportPrefix, shellArgs } = require('../shell-profiles');
 
 const have = (shell) => fs.existsSync(shell);
 
@@ -75,3 +75,31 @@ test('zsh: the folder wins over the project and the startup files, and VAR=value
 test('bash: the same through a login profile', { skip: !have('/bin/bash') && 'no bash' }, () => {
   assert.deepEqual(runSession('/bin/bash', '.bash_profile'), ['folder', 'exported', 'kept']);
 });
+
+test('envExportPrefix exports variables in the shells that source the files, and only there', () => {
+  assert.equal(envExportPrefix('/bin/zsh', { ONE: '1' }), "export ONE='1'; ");
+  assert.equal(envExportPrefix('/bin/sh', { ONE: '1', TWO: "it's $HOME" }), "export ONE='1'; export TWO='it'\\''s $HOME'; ");
+  assert.equal(envExportPrefix('/bin/bash', {}), '');
+  for (const shell of ['/opt/homebrew/bin/fish', 'powershell.exe', 'wsl.exe', 'C:\\Windows\\System32\\cmd.exe']) {
+    assert.equal(envExportPrefix(shell, { ONE: '1' }), '', shell);
+  }
+});
+
+for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
+  test(`${shell}: an exported variable wins over the startup files and the environment files`, { skip: !have(shell) && 'not installed' }, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'switchboard-env-home-'));
+    try {
+      const startup = 'export SB_VAR=startup\n';
+      for (const name of ['.zshrc', '.zshenv', '.profile', '.bash_profile']) fs.writeFileSync(path.join(home, name), startup);
+      const file = path.join(home, 'local.env.sh');
+      for (const content of [null, 'SB_VAR=0\n', 'export SB_VAR=0\n', 'unset SB_VAR\n', 'SB_VAR=\n']) {
+        if (content !== null) fs.writeFileSync(file, content);
+        const prefix = envSourcePrefix(shell, content === null ? [] : [file], { windows: false }) + envExportPrefix(shell, { SB_VAR: '1' });
+        const run = spawnSync(shell, shellArgs(shell, prefix + 'printenv SB_VAR'), {
+          cwd: home, env: { HOME: home, ZDOTDIR: home, PATH: '/usr/bin:/bin', TERM: 'dumb', SB_VAR: 'process' }, encoding: 'utf8', timeout: 20000,
+        });
+        assert.equal(run.stdout.trim().split('\n').at(-1), '1', String(content));
+      }
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  });
+}

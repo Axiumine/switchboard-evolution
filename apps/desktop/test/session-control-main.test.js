@@ -611,12 +611,13 @@ async function startWholeApp(root, home) {
   const context = vm.createContext({
     require: name => (name.startsWith('./') ? load(name) : require(name)),
     path, fs, os: require('node:os'), process, console, log, ipcMain, activeSessions,
-    app: { getVersion: () => '1.2.3' },
+    app: { getVersion: () => '1.2.3', getPath: () => path.join(home, 'user-data') },
     ...db, dbModule: db, projects, buildProjectsFromCache,
     ...broadcast, getHandler: registry.getHandler,
     ...load('resolve-effective-settings'), ...load('cli-state'), ...load('session-launch'), ...load('session-states'),
     ...load('transcript-reader'), ...load('remote-launch'), ...load('folder-links'), ...load('encode-project-path'),
     ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
+    ...load('session-mcp-config'),
     createSessionControl(deps) {
       captured.deps = deps;
       return load('session-control').createSessionControl(deps);
@@ -624,6 +625,7 @@ async function startWholeApp(root, home) {
     getHarness: harnesses.getHarness, DEFAULT_HARNESS: harnesses.DEFAULT_HARNESS, progressBusyState: harnesses.progressBusyState,
     PROJECTS_DIR: projectsDir, MAX_BUFFER_SIZE: 1 << 20,
     isWslShell: shells.isWslShell, shellArgs: shells.shellArgs, quoteArgvForShell: shells.quoteArgvForShell, envSourcePrefix: shells.envSourcePrefix,
+    envExportPrefix: shells.envExportPrefix,
     resolveShell: () => ({ id: 'test', path: '/bin/zsh' }), effectiveShellProfileId: () => 'test',
     claimSessionId: quiet, notifyRendererProjectsChanged: quiet, shutdownMcpServer: quiet,
     createTerminalActivity: () => ({ feedData: () => null }), startTerminalActivitySweep: quiet,

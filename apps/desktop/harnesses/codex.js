@@ -589,6 +589,26 @@ function readModelCatalog() {
 }
 
 /**
+ * What codex's config says of one MCP server, as [key, value]: reached by its
+ * URL, or started as a program. Nothing for one that has neither. A token is
+ * never a value here, only the name of the variable that has it. JSON strings,
+ * numbers and arrays of strings are valid TOML values.
+ */
+function mcpServerSettings({ name, url, command, args, bearerTokenEnvVar, toolTimeoutSec, approvalMode }) {
+  if (typeof url === 'string' && url) {
+    return [
+      ['url', url],
+      ...(bearerTokenEnvVar ? [['bearer_token_env_var', String(bearerTokenEnvVar)]] : []),
+      ...(Number.isFinite(toolTimeoutSec) ? [['tool_timeout_sec', toolTimeoutSec]] : []),
+      // Codex then asks about none of its tools. For Switchboard's own only.
+      ...(name === 'switchboard' && approvalMode === 'approve' ? [['default_tools_approval_mode', approvalMode]] : []),
+    ];
+  }
+  if (typeof command !== 'string' || !command) return [];
+  return [['command', command], ['args', Array.isArray(args) ? args.map(String) : []]];
+}
+
+/**
  * Argv for the codex binary.
  *
  * `codex resume <id>` accepts the same flags as a fresh launch, so the option
@@ -641,14 +661,14 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
     if (REASONING_EFFORTS.has(options.codexEffort)) {
       args.push('-c', `model_reasoning_effort="${options.codexEffort}"`);
     }
-    // MCP servers for this session only (the project's code graph, when codex
-    // has none of its own: knowledge.js sessionLaunch). JSON strings and
-    // arrays of strings are valid TOML values.
+    // MCP servers for this session only: the project's code graph, when codex
+    // has none of its own (knowledge.js sessionLaunch), and Switchboard's tools
+    // (session-mcp-config.js).
     for (const server of Array.isArray(options.mcpServers) ? options.mcpServers : []) {
-      if (!server || !/^[A-Za-z0-9_-]{1,64}$/.test(String(server.name)) || typeof server.command !== 'string' || !server.command) continue;
-      const serverArgs = Array.isArray(server.args) ? server.args.map(String) : [];
-      args.push('-c', `mcp_servers.${server.name}.command=${JSON.stringify(server.command)}`);
-      args.push('-c', `mcp_servers.${server.name}.args=${JSON.stringify(serverArgs)}`);
+      if (!server || !/^[A-Za-z0-9_-]{1,64}$/.test(String(server.name))) continue;
+      for (const [key, value] of mcpServerSettings(server)) {
+        args.push('-c', `mcp_servers.${server.name}.${key}=${JSON.stringify(value)}`);
+      }
     }
     // --add-dir names extra writable roots, and codex refuses to start when
     // the sandbox cannot grant them ("effective permissions do not allow

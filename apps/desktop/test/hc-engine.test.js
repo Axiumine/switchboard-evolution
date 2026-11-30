@@ -630,3 +630,81 @@ test('isConnected: no, once every try has failed', async (t) => {
   for (let i = 0; i < 6; i += 1) await w.fireTimer();
   assert.deepEqual([w.timers, w.engine.isConnected()], [[], false]);
 });
+
+// --- An end that may not be one ---
+//
+// When a connection is lost, a terminal ends for Switchboard while its program
+// may go on in herdr-core, and be picked up at the next start. Its exit says
+// so (`lost`), because what that program uses must stay.
+
+test('when every try has failed, the programs may still be running', async (t) => {
+  const w = await reconnectingEngine(t, [{}, ...Array(6).fill('throws')]);
+  const ptys = [await w.open(), await w.open()];
+  await w.drop();
+  for (let i = 0; i < 6; i += 1) await w.fireTimer();
+  assert.deepEqual(ptys.map(pty => pty.exits), Array(2).fill([{ exitCode: 0, signal: undefined, lost: true }]));
+  // One started now is never sent.
+  const late = w.engine.spawn('/bin/sh', [], { cwd: '/' });
+  const exits = [];
+  late.onExit(info => exits.push(info));
+  await soon(() => exits.length === 1, 'the start fails');
+  assert.deepEqual(exits, [{ exitCode: 1, signal: undefined }]);
+});
+
+test('a start that fails says whether its program may be running', async (t) => {
+  const failRun = { onCall: (msg, { fail }) => { if (msg.method !== 'terminal.run') return false; fail('spawn_failed', 'no such shell'); return true; } };
+  const failAttach = kind => ({ onCall: (msg, { fail }) => { if (msg.method !== 'terminal.attach') return false; fail(kind, 'cannot attach'); return true; } });
+  const hold = method => ({ onCall: msg => msg.method === method });
+  // [what happens, the core, how it ends, whether the program may be running]
+  const cases = [
+    ['the core refuses to start it', failRun, null, false],
+    ['it ended before it could be attached', failAttach('not_found'), null, false],
+    ['it runs, and cannot be attached', failAttach('busy'), null, true],
+    ['the connection drops before the answer', hold('terminal.run'), 'drop', true],
+    ['the connection drops while it is attached', hold('terminal.attach'), 'drop', true],
+    ['the app closes before the answer', hold('terminal.run'), 'close', true],
+    ['the app closes before it is sent', {}, 'close at once', false],
+  ];
+  for (const [what, plan, end, lost] of cases) {
+    await t.test(what, async (st) => {
+      const w = await reconnectingEngine(st, [plan]);
+      const pty = w.engine.spawn('/bin/sh', [], { cwd: '/' });
+      const exits = [];
+      pty.onExit(info => exits.push(info));
+      if (end === 'close at once') w.engine.close();
+      await turns();
+      if (end === 'drop') await w.drop();
+      if (end === 'close') w.engine.close();
+      await soon(() => exits.length === 1, 'the start fails');
+      assert.deepEqual(exits, [{ exitCode: 1, signal: undefined, ...(lost && { lost: true }) }]);
+      w.engine.close();
+      for (const fire of w.timers.splice(0)) fire();
+      await turns();
+    });
+  }
+});
+
+test("the token of Switchboard's tools is not in the error of a start, nor in the log", async () => {
+  const token = 'Ab-_'.repeat(10) + 'xyz';
+  for (const env of [{ SWITCHBOARD_MCP_TOKEN: token }, { OTHER: 'value' }]) {
+    // As if the core quoted the whole request.
+    const core = fakeCore({
+      onCall: (msg, { fail }) => { if (msg.method !== 'terminal.run') return false; fail('invalid', `bad request: ${JSON.stringify(msg.params)}`); return true; },
+    });
+    const logged = [];
+    const engine = await createHcEngine({ connect: core.connect, log: { ...quiet, error: (...args) => logged.push(...args) } });
+    const pty = engine.spawn('/bin/sh', [], { cwd: '/', env });
+    const out = [];
+    const exits = [];
+    pty.onData(text => out.push(text));
+    pty.onExit(info => exits.push(info));
+    await until(() => exits.length === 1);
+    const shown = out.join('') + logged.map(entry => `${entry} ${entry?.stack} ${JSON.stringify(entry)}`).join('');
+    assert.match(out.join(''), /could not start this terminal in herdr-core: bad request/);
+    assert.ok(logged.length > 0);
+    assert.equal(shown.includes(token), false);
+    assert.equal(out.join('').includes(env.OTHER ? '"OTHER":"value"' : '"SWITCHBOARD_MCP_TOKEN":"[token]"'), true, 'the rest is as it was');
+    assert.equal(core.calls.find(call => call.method === 'terminal.run').params.env, core.calls.at(-1).params.env);
+    engine.close();
+  }
+});

@@ -1,0 +1,1747 @@
+// Switchboard's tools in the sessions it starts, from the launch to the end of
+// the session, over restarts of the app. Every test runs under Electron, which
+// db.js needs, in a home and a data folder of its own. The code is main.js's
+// own, cut from the file and run as written, over the real database, projects,
+// settings, launcher, core, MCP server, IDE servers, detector of id changes,
+// code graph service, harnesses, shells and herdr-core engine. The only fakes
+// are the terminals, the herdr-core program (the fake core of
+// hc-engine.test.js), the windows, what has nothing to do with a launch, and
+// the CLIs: a small script, always called by its full path, so that no real CLI
+// can ever start.
+// session-mcp-config.test.js has the details of the files.
+const { test: plainTest } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const DESKTOP = path.join(__dirname, '..');
+const onPosix = { skip: process.platform === 'win32' && 'it needs /bin/sh' };
+
+const hcTest = fs.readFileSync(path.join(__dirname, 'hc-engine.test.js'), 'utf8');
+const fakeCoreCode = hcTest.slice(hcTest.indexOf('function fakeCore('), hcTest.indexOf('const quiet = '));
+assert.ok(fakeCoreCode.length > 0, 'hc-engine.test.js has its fake core');
+
+/**
+ * Everything that stays when the app closes, and `start`, which starts it. It
+ * uses nothing outside itself, because it runs under Electron.
+ */
+function createWorld(root, base, coreCode) {
+  const assert = require('node:assert/strict');
+  const { spawnSync } = require('node:child_process');
+  const { once } = require('node:events');
+  const fs = require('node:fs');
+  const http = require('node:http');
+  const net = require('node:net');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { PassThrough } = require('node:stream');
+  const { inspect } = require('node:util');
+  const vm = require('node:vm');
+  const load = name => require(path.join(root, name));
+  const home = os.homedir();
+  assert.ok(home.startsWith(base), 'a home folder of its own');
+  const db = load('db');
+  assert.ok(db.DATA_DIR.startsWith(base), 'a data folder of its own');
+  const projects = load('projects');
+  const sessionCache = load('session-cache');
+  const broadcast = load('broadcast');
+  const harnesses = load('harnesses');
+  const shells = load('shell-profiles');
+  const shellEnv = load('shell-env');
+  const bridge = load('mcp-bridge');
+  const knowledge = load('knowledge');
+  const hc = load('hc-engine');
+  const { buildPtyEnv } = load('pty-env');
+  const fakeCore = new Function('PassThrough', 'frameBytes', 'KIND', `${coreCode}; return fakeCore;`)(PassThrough, hc.frameBytes, hc.KIND);
+
+  const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  const cut = (from, to) => {
+    const start = main.indexOf(from);
+    const end = main.indexOf(to, start);
+    if (start < 0 || end < 0) throw new Error(`main.js has nothing from "${from}" to "${to}"`);
+    return main.slice(start, end);
+  };
+  const code = [
+    cut('const SETTING_DEFAULTS = {', '// --- Harness enablement ---'),
+    cut('function disabledHarnessIds()', 'function harnessEnabled('),
+    cut('function effectiveSettings(', "ipcMain.handle('get-effective-settings'"),
+    cut("ipcMain.handle('stop-session'", '// --- IPC: RAM task manager ---'),
+    cut('function wireSessionPty(', "ipcMain.handle('get-terminal-engine'"),
+    cut('function withoutWindowLaunch(', '// --- IPC: terminal-input'),
+    cut('const sessionLauncher = createSessionLauncher({', 'const remoteAuth = createRemoteAuth('),
+    cut('// Session transitions → session-transitions.js', "// --- fs.watch on each non-Claude harness's sessions directory ---"),
+    cut('  app.whenReady().then(() => {', '} // end gotSingleInstanceLock'),
+    cut("app.on('before-quit'", '// Close SQLite after all windows are closed'),
+    `function listenToWindow() {\n${cut("  mainWindow.on('closed', () => {", '\n}\n\n/** The explicit way out')}\n}`,
+  ].join('\n');
+
+  // --- What stays between one start and the next ---
+
+  const at = (...parts) => path.join(base, ...parts);
+  const folders = Object.fromEntries(['app', 'app-api', 'other'].map(name => [name, at(name)]));
+  for (const folder of Object.values(folders)) fs.mkdirSync(folder);
+  const now = '2025-01-01T00:00:00Z';
+  db.insertProject({ id: 'p1', name: 'App', slug: 'app', root: folders.app, created: now, modified: now });
+  db.upsertProjectFolder({ projectId: 'p1', path: folders['app-api'], mode: 'in-place' });
+  const projectsDir = harnesses.getHarness('claude').sessionsRoot();
+  fs.mkdirSync(projectsDir, { recursive: true });
+
+  // In place of every CLI: it says what it got, and ends.
+  const fakeCli = at('fake-cli');
+  fs.writeFileSync(fakeCli, `#!/bin/sh
+printf 'FAKE CLI\\0%s\\0%s\\0%s\\0' "\${SWITCHBOARD_MCP_TOKEN-unset}" "\${CLAUDE_CODE_DISABLE_FILE_MENTIONS-unset}" "$#"
+printf '%s\\0' "$@"
+`, { mode: 0o755 });
+
+  const CBM = '/opt/cbm/codebase-memory-mcp';
+  knowledge.init({
+    db, projects, log: { warn() {} },
+    client: { refresh: () => ({ ok: true, path: CBM }) },
+    locator: { SERVER_NAME: 'codebase-memory-mcp', registeredServer: () => null, codexRegistered: () => false },
+    cbmDir: () => at('user data', 'cbm'),
+  });
+
+  const LIMIT = 4000;
+  const within = (promise, what) => {
+    let timer = null;
+    const late = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`not in time: ${what}`)), LIMIT); });
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+  };
+  const turn = () => new Promise((resolve) => { setImmediate(resolve); });
+  const until = async (condition, what) => {
+    const deadline = Date.now() + LIMIT;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error(`not in time: ${what}`);
+      await turn();
+    }
+  };
+
+  const running = new Set(); // the starts of the app that are not over
+  const world = {
+    db, projects, folders, home, at, fs, path, CBM, fakeCli, until, within, turn, bridge, spawnSync, harnesses, shells,
+    plain: value => JSON.parse(JSON.stringify(value)),
+    mcpDir: at('user data', 'session-mcp'),
+    ideDir: path.join(home, '.claude', 'ide'),
+    terminals: [], // herdr-core's, which outlive the app
+    /** The files for Claude, temporary ones too. */
+    files: () => (fs.existsSync(world.mcpDir) ? fs.readdirSync(world.mcpDir).sort() : []),
+    fileToken: name => /Bearer ([\w-]+)/.exec(fs.readFileSync(path.join(world.mcpDir, name), 'utf8'))[1],
+    hashOf: id => db.getMeta(id)?.controlTokenHash ?? null,
+    hashes: () => [...db.getAllMeta().values()].filter(row => row.controlTokenHash).length,
+    locks: () => (fs.existsSync(world.ideDir) ? fs.readdirSync(world.ideDir) : []),
+    /** What a connection to a local port comes to: 'open', or the error. */
+    async knock(port) {
+      const socket = net.connect(port, '127.0.0.1');
+      try {
+        return await within(once(socket, 'connect').then(() => 'open', err => err.code), 'the connection');
+      } finally { socket.destroy(); }
+    },
+    setGraph: on => db.setSetting('knowledge:p1', { enabled: on, toolProfile: 'scout' }),
+    /** The index has this session: it can be resumed and forked. */
+    index(sessionId, runtime = 'claude', folder = folders.app) {
+      db.upsertCachedSessions([{
+        sessionId, folder: `${runtime}-${path.basename(folder)}`, projectPath: folder, summary: 'A session', firstPrompt: 'Hello',
+        created: now, modified: now, messageCount: 1, runtime, sessionFile: at(`${sessionId}.jsonl`),
+      }]);
+    },
+    /** Claude writes a transcript. Returns its folder's name. */
+    write(id, entry, folder = folders.app) {
+      const dir = path.join(projectsDir, load('encode-project-path').encodeProjectPath(folder));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `${id}.jsonl`), `${JSON.stringify({ sessionId: id, ...entry })}\n`);
+      return path.basename(dir);
+    },
+    /** A transcript whose first message comes from another session, as after /branch. */
+    branch: (newId, source) => world.write(newId, { type: 'user', forkedFrom: { sessionId: source }, message: 'hi' }),
+    /** A session's plan is accepted, and the work goes on in a new transcript. */
+    acceptPlan(newId, source) {
+      world.write(source, { type: 'assistant', slug: 'a-plan', message: { content: [{ type: 'tool_use', name: 'ExitPlanMode' }] } });
+      return world.write(newId, { type: 'user', slug: 'a-plan', planContent: '# The plan', message: 'hi' });
+    },
+    /** Every file under the test's folder that has this text in it. */
+    filesWith(text) {
+      return fs.readdirSync(base, { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isFile() && fs.readFileSync(path.join(entry.parentPath, entry.name), 'latin1').includes(text))
+        .map(entry => entry.name).sort();
+    },
+    /** What a CLI gets: the shell that the terminal was started with runs its command. */
+    runCli({ file, args, cwd, env }) {
+      const run = spawnSync(file, args, { cwd, env, input: '', encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
+      const said = run.stdout?.split('FAKE CLI\0')[1];
+      if (!said) return { failed: `${run.error || ''}${run.stderr}` };
+      const [token, mentions, count, ...rest] = said.split('\0');
+      return { token, mentions, args: rest.slice(0, Number(count)) };
+    },
+    /** The MCP servers a CLI finds in what it got, as it would read them: { name: its settings }. */
+    serversOf(cli) {
+      const file = cli.args[cli.args.indexOf('--mcp-config') + 1];
+      if (cli.args.includes('--mcp-config')) return JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers;
+      const servers = {};
+      for (const [i, arg] of cli.args.entries()) {
+        const [, name, key, value] = (cli.args[i - 1] === '-c' && /^mcp_servers\.([\w-]+)\.(\w+)=(.*)$/s.exec(arg)) || [];
+        if (name) (servers[name] ??= {})[key] = JSON.parse(value);
+      }
+      return servers;
+    },
+    /** A request with what a CLI got, as it would send it: what came back, or the HTTP status. */
+    async ask(cli, method, params) {
+      const { switchboard } = world.serversOf(cli);
+      const authorization = switchboard.headers?.Authorization
+        ?? `Bearer ${switchboard.bearer_token_env_var === 'SWITCHBOARD_MCP_TOKEN' ? cli.token : 'none'}`;
+      // Always on a new connection: one to a server that has stopped would be of no use.
+      const request = http.request(switchboard.url, {
+        method: 'POST', agent: false, signal: AbortSignal.timeout(LIMIT),
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+      });
+      request.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }));
+      const [response] = await once(request, 'response');
+      const text = (await response.setEncoding('utf8').toArray()).join('');
+      return response.statusCode === 200 ? JSON.parse(text).result : response.statusCode;
+    },
+    /** A tool's answer, or its error, or the HTTP status. */
+    async use(cli, name, args = {}) {
+      const result = await world.ask(cli, 'tools/call', { name, arguments: args });
+      if (typeof result === 'number') return result;
+      return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
+    },
+    start,
+    async close() {
+      for (const app of [...running]) await app.crash();
+      bridge.shutdownAll();
+      db.closeDb();
+    },
+  };
+
+  /**
+   * Start the app. `engine` is 'inside', 'hc' or 'missing' (herdr-core is not
+   * there). `onCall` is the fake core's. `inherited` is in the environment the
+   * app starts with. `hold` keeps the sessions herdr-core kept from being listed
+   * until app.release(). `ready: false` does not wait for the start.
+   */
+  async function start({ engine = 'inside', onCall = () => false, inherited = {}, shell = '/bin/sh', hold = false, ready = true } = {}) {
+    const handlers = {};
+    const listeners = {};
+    const removers = [];
+    const released = Promise.withResolvers();
+    if (!hold) released.resolve();
+    let whenReady = null;
+    let folderChanged = null;
+    let flush = null;
+    const quiet = () => {};
+    const log = {};
+    const app = {
+      handlers, hooks: {}, activeSessions: new Map(), events: [], logged: [], errors: [], results: [],
+      started: [], // what each terminal was started with
+      inputs: [], // what each CLI's arguments were made from
+      release: released.resolve,
+    };
+    for (const level of ['info', 'warn', 'debug', 'error']) {
+      log[level] = (...args) => {
+        app.logged.push(args.map(arg => (typeof arg === 'string' ? arg : inspect(arg, { depth: 5 }))).join(' '));
+        if (level === 'error') app.errors.push(args.map(String).join(' '));
+      };
+    }
+
+    // The label changes stay in herdr-core, as the terminals do.
+    const core = fakeCore({
+      terminals: world.terminals, firstChannel: 5 + world.terminals.length,
+      onCall(msg, tools) {
+        if (msg.method === 'terminal.run') app.started.push({ file: msg.params.argv[0], args: msg.params.argv.slice(1), cwd: msg.params.cwd, env: msg.params.env, labels: msg.params.labels });
+        if (onCall(msg, tools)) return true;
+        if (msg.method === 'terminal.label') {
+          const { labels } = world.terminals.find(terminal => terminal.address === msg.params.terminal);
+          for (const [key, value] of Object.entries(msg.params.labels)) { if (value === '') delete labels[key]; else labels[key] = value; }
+        }
+        return false;
+      },
+    });
+    app.core = core;
+
+    function insidePty(file, args, options) {
+      const terminal = {
+        file, args, options, pid: 1, kills: 0, data: quiet,
+        onData(fn) { terminal.data = fn; },
+        onExit(fn) { terminal.exit = (info = { exitCode: 0, signal: undefined }) => fn(info); },
+        kill() { terminal.kills += 1; },
+      };
+      return terminal;
+    }
+
+    const getHarness = (id) => {
+      const harness = harnesses.getHarness(id);
+      return {
+        ...harness,
+        binary: fakeCli,
+        buildLaunchArgs(input) {
+          app.inputs.push(structuredClone(input));
+          app.hooks.args?.();
+          return harness.buildLaunchArgs(input);
+        },
+      };
+    };
+
+    sessionCache.init({ PROJECTS_DIR: projectsDir, activeSessions: app.activeSessions, log, db });
+    projects.init({ db, log, buildProjectsFromCache: sessionCache.buildProjectsFromCache });
+    removers.push(broadcast.addSink((...event) => app.events.push(event)));
+    const context = vm.createContext({
+      require: name => (name.startsWith('./') ? load(name) : require(name)),
+      path, os, process, console: { log: quiet, error: quiet }, log,
+      fs: { ...fs, watch: (_dir, _options, listener) => { folderChanged = listener; return { on: quiet, close: quiet }; } },
+      setTimeout: (fn, ms) => { if (ms === 500) flush = fn; return { unref: quiet }; },
+      clearTimeout: quiet,
+      ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, on: quiet },
+      getHandler: name => ({ fn: handlers[name] }),
+      app: {
+        getVersion: () => '1.2.3', getPath: name => at(name === 'userData' ? 'user data' : name),
+        whenReady: () => ({ then: (fn) => { whenReady = fn; } }), on: (name, fn) => { listeners[name] = fn; },
+      },
+      ...db, dbModule: db, buildProjectsFromCache: sessionCache.buildProjectsFromCache,
+      projects: { ...projects, envFilesFor: async (...args) => { await app.hooks.envFiles?.(); return projects.envFilesFor(...args); } },
+      ...broadcast, addSink: (sink) => { removers.push(broadcast.addSink(sink)); },
+      ...load('resolve-effective-settings'), ...load('cli-state'), ...load('session-launch'), ...load('session-states'),
+      ...load('transcript-reader'), ...load('remote-launch'), ...load('folder-links'), ...load('encode-project-path'),
+      ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
+      ...load('session-mcp-config'),
+      getHarness, claudeHarness: getHarness('claude'), DEFAULT_HARNESS: harnesses.DEFAULT_HARNESS,
+      progressBusyState: harnesses.progressBusyState,
+      PROJECTS_DIR: projectsDir, MAX_BUFFER_SIZE: 1 << 20, activeSessions: app.activeSessions,
+      // The shells
+      ...shells, resolveShell: () => ({ id: 'test', path: shell }), effectiveShellProfileId: () => 'test',
+      quoteArgvForShell: (...args) => { app.hooks.command?.(); return shells.quoteArgvForShell(...args); },
+      shellEnv, shellEnvWrapperDir: () => shellEnv.ensureWrappers(at('shell-env')),
+      cleanPtyEnv: buildPtyEnv({ HOME: home, ZDOTDIR: home, PATH: '/usr/bin:/bin', LANG: 'C', ...inherited }),
+      // The IDE servers and the code graph
+      ...bridge,
+      async startMcpServer(...args) {
+        app.hooks.ideFails?.();
+        const server = await bridge.startMcpServer(...args);
+        await app.hooks.ide?.();
+        return server;
+      },
+      shutdownAllMcp: bridge.shutdownAll,
+      knowledge: {
+        sessionLaunch(...args) { app.hooks.graph?.(); return knowledge.sessionLaunch(...args); },
+        sessionEnded: quiet, startWatching: quiet, stopWatching: quiet,
+      },
+      // The terminals
+      pty: {
+        spawn(file, args, options) {
+          app.started.push(structuredClone({ file, args, cwd: options.cwd, env: options.env }));
+          return insidePty(file, args, options);
+        },
+      },
+      hcEngine: null, terminalEngineStatus: null, hcSessionName: () => 'test',
+      locateHc: () => (engine === 'hc' ? { path: at('no-such-program'), version: '0', source: 'test' } : null),
+      async createHcEngine() {
+        app.engine = await hc.createHcEngine({ connect: core.connect, log });
+        await released.promise;
+        return app.engine;
+      },
+      createTerminalActivity: () => ({ feedData: () => null }), startTerminalActivitySweep: quiet, terminalFanout: { feed: quiet },
+      // The windows, and what has nothing to do with a launch
+      mainWindow: null, BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
+      confirmFolderTrust: async () => { await app.hooks.trust?.(); },
+      createWindow() {
+        context.mainWindow = { isDestroyed: () => false, on: (name, fn) => { listeners[`window ${name}`] = fn; } };
+        vm.runInContext('listenToWindow()', context);
+      },
+      sessionWindows: { takeOwnership: quiet, reattach: quiet, closeAll: quiet },
+      toolWindows: new Map(), projectWindows: new Map(), compareWindows: [], fileWindows: [], viewerFileWindows: [],
+      webWindows: new Map(), commandsWindows: new Map(), freezeOpenWindows: quiet, showWindow: quiet,
+      notifyRendererProjectsChanged: quiet, harnessEnabled: () => true, refreshFolder: quiet,
+      protocol: { handle: quiet }, PREVIEW_SCHEME: 'preview', handlePreviewAssetRequest: quiet,
+      webPage: { setupWebPages: quiet }, electronSession: {}, shell: {}, clipboard: {}, Menu: {},
+      buildMenu: quiet, initializeHiddenProjectTimestamps: quiet, startHarnessWatchers: quiet, scanSchedules: () => [],
+      startScheduleTicker: quiet, remoteAccessSettings: () => ({ enabled: false }), searchFtsRecreated: false, autoUpdater: null,
+      discardUnkeptDrafts: false, drafts: { failed: () => [] }, appIsQuitting: false,
+      remoteTunnels: { stop: quiet }, remoteServer: { stop: quiet }, cbmClient: { stop: quiet }, lspManager: { stopAll: quiet },
+      taskManager: { shutdown: quiet }, sessionsReady: Promise.resolve(),
+    });
+    vm.runInContext(code, context);
+    const read = name => vm.runInContext(name, context);
+    const { spawnSessionPty } = context;
+    context.spawnSessionPty = (...args) => {
+      app.hooks.spawn?.(...args);
+      const terminal = spawnSessionPty(...args);
+      // As hc-engine.js sends them: those without a value are left out.
+      if (engine !== 'hc') app.started.at(-1).labels = world.plain(args[3]);
+      return terminal;
+    };
+
+    /** A session has its terminal in herdr-core, when it runs there. */
+    async function launched(id) {
+      const terminal = app.activeSessions.get(id)?.pty;
+      if (app.engine && terminal) await until(() => terminal.channel !== null || terminal._exited, `${id} is started or failed`);
+    }
+
+    Object.assign(app, {
+      context, read,
+      server: read('sessionControlServer'), tokens: read('sessionControlTokens'),
+      /** Start a session as the window does. */
+      async open(id, { folder = folders.app, isNew = true, ...options } = {}) {
+        const result = await within(handlers['open-terminal']({ sender: null }, id, folder, isNew, options), `the launch of ${id}`);
+        app.results.push(result);
+        await launched(id);
+        return result;
+      },
+      /** The same, and what its CLI gets. */
+      async cli(id, options) {
+        const result = await app.open(id, options);
+        assert.equal(result.ok, true, result.error);
+        return world.runCli(app.started.at(-1));
+      },
+      /** Start a session as a phone does. Resolves its id. */
+      async phone(spec) {
+        const result = await within(handlers['launch-session'](null, { projectPath: folders.app, ...spec }), 'the launch from a phone');
+        app.results.push(result);
+        assert.equal(result.error, undefined);
+        await launched(result.sessionId);
+        return result.sessionId;
+      },
+      sessionOf: id => app.activeSessions.get(id),
+      ptyOf: id => app.activeSessions.get(id).pty,
+      /** A session's program ends. */
+      async exit(id) {
+        const terminal = app.ptyOf(id);
+        if (!terminal.address) { terminal.exit(); return; }
+        await app.endTerminal(terminal.address);
+      },
+      async endTerminal(address) {
+        world.terminals.splice(world.terminals.findIndex(terminal => terminal.address === address), 1);
+        const session = [...app.activeSessions.values()].find(({ pty }) => pty.address === address);
+        core.end(address, { reason: 'exited', exit_code: 0, signal: null });
+        if (session) await until(() => session.exited, 'the session ends');
+      },
+      /** The project folder changed, and the wait after the last change is over. */
+      look(folder) { folderChanged('change', path.join(folder, 'x.jsonl')); flush(); },
+      /** A session's id changes: `how` writes what Claude does then. */
+      changeId(id, newId, how = world.branch) {
+        app.look(how(newId, id));
+        assert.equal(app.activeSessions.has(newId) && !app.activeSessions.has(id), true, `${id} → ${newId}`);
+      },
+      closeWindow() { listeners['window closed'](); },
+      reopenWindow() { context.createWindow(); },
+      /** What the app shows, returns, writes in its log, or gives to herdr-core as a name. Not what only the CLI gets. */
+      shown: () => inspect([
+        app.events, app.logged, app.results, app.inputs, app.started.map(({ file, args, cwd, labels }) => [file, args, cwd, labels]),
+        world.terminals, [...db.getAllMeta()], load('session-states').sessionStates(app.activeSessions),
+        sessionCache.buildProjectsFromCache(true),
+      ], { depth: 12, maxArrayLength: null, maxStringLength: null }),
+      async quit() {
+        listeners['before-quit']({ preventDefault() {} });
+        await app.crash();
+      },
+      /** The app is gone, without a word. What runs in herdr-core goes on. */
+      async crash() {
+        running.delete(app);
+        released.resolve();
+        await within(app.read('sessionControlReady'), 'the end of the start');
+        app.engine?.close();
+        for (const remove of removers.splice(0)) remove();
+        await within(app.server.stop(), 'the server stops');
+        bridge.shutdownAll();
+      },
+    });
+    running.add(app);
+    whenReady();
+    if (ready) await within(read('sessionControlReady'), 'the server starts');
+    return app;
+  }
+
+  return world;
+}
+
+/** Run `scenario(world)` under Electron, in temporary home and data folders. It can use only `world`, `assert` and Node. */
+function inApp(name, scenario, { limit = 45_000 } = {}) {
+  plainTest(name, { ...onPosix, timeout: limit + 10_000 }, () => {
+    // Its real path: a launch by another session refuses folders that go through a link.
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'session-tools-')));
+    const home = path.join(base, 'home');
+    fs.mkdirSync(home);
+    fs.mkdirSync(path.join(base, 'user data')); // with a space, as on macOS
+    const env = {
+      PATH: '/usr/bin:/bin', HOME: home, USERPROFILE: home, TMPDIR: base,
+      ELECTRON_RUN_AS_NODE: '1', SWITCHBOARD_DATA_DIR: path.join(base, 'data'),
+    };
+    try {
+      const result = spawnSync(require('electron'), ['-e', `
+        const assert = require('node:assert/strict');
+        ${createWorld}
+        (async () => {
+          const world = createWorld(${JSON.stringify(DESKTOP)}, ${JSON.stringify(base)}, ${JSON.stringify(fakeCoreCode)});
+          try {
+            await (${scenario})(world);
+          } finally { await world.close(); }
+        })().then(() => require('node:fs').writeSync(1, 'finished'), (err) => {
+          console.error(err);
+          process.exitCode = 1;
+        }).finally(() => process.exit()); // also when a failure left something open
+      `], { cwd: DESKTOP, env, encoding: 'utf8', timeout: limit, killSignal: 'SIGKILL', maxBuffer: 1 << 26 });
+      assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
+      assert.match(result.stdout, /finished$/, 'it ran to the end');
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
+}
+
+// --- Who gets the tools ---
+
+inApp('every Claude or Codex session gets the tools, and what it gets works', async (world) => {
+  const { db, CBM } = world;
+  for (const graph of [false, true]) {
+    world.setGraph(graph);
+    const app = await world.start();
+    const url = app.server.url();
+    for (const runtime of ['claude', 'codex']) {
+      const name = [runtime, graph ? 'graph' : 'alone'].join('-');
+      world.index(`old-${name}`, runtime);
+      const schedule = world.projects.createSchedule({ name, prompt: 'Scheduled work', projectId: 'p1', cli: runtime, every: 'day' }).schedule;
+      const lead = await app.cli(`lead-${name}`, { runtime, projectId: 'p1', mcpEmulation: false });
+      const launches = {
+        'new, from the window': () => app.open(`new-${name}`, { runtime, projectId: 'p1' }),
+        'resumed, from the window': () => app.open(`old-${name}`, { isNew: false, projectId: 'p1' }),
+        'forked, from the window': () => app.open(`fork-${name}`, { runtime, projectId: 'p1', forkFrom: `old-${name}` }),
+        'new, from the phone': () => app.phone({ mode: 'new', runtime, projectId: 'p1' }),
+        'forked, from the phone': () => app.phone({ mode: 'fork', sessionId: `old-${name}`, options: { projectId: 'p1' } }),
+        'resumed, from the phone': async () => {
+          await app.exit(`old-${name}`);
+          await app.phone({ mode: 'resume', sessionId: `old-${name}`, options: { projectId: 'p1' } });
+        },
+        'from a schedule': async () => { assert.equal((await app.read('sessionLauncher').runSchedule(schedule.id)).error, undefined); },
+        'from another session': async () => {
+          const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: runtime });
+          assert.equal(child.error, undefined);
+        },
+      };
+      for (const [what, launch] of Object.entries(launches)) {
+        const label = `${name}, ${what}`;
+        const count = app.started.length;
+        await launch();
+        assert.equal(app.started.length, count + 1, label);
+        const cli = world.runCli(app.started.at(-1));
+        const servers = world.serversOf(cli);
+        assert.deepEqual(Object.keys(servers), [...(graph ? ['codebase-memory-mcp'] : []), 'switchboard'], label);
+        if (runtime === 'claude') {
+          if (graph) assert.deepEqual(servers['codebase-memory-mcp'], { type: 'stdio', command: CBM, args: ['--tool-profile=scout'] });
+          const { headers, ...rest } = servers.switchboard;
+          assert.deepEqual(rest, { type: 'http', url, timeout: 660000 });
+          assert.match(headers.Authorization, /^Bearer [\w-]{43}$/);
+          assert.equal(cli.token, 'unset', 'only in its file');
+          assert.equal(cli.args.filter(arg => arg === '--mcp-config').length, 1);
+        } else {
+          if (graph) assert.deepEqual(servers['codebase-memory-mcp'], { command: CBM, args: ['--tool-profile=scout'] });
+          assert.deepEqual(servers.switchboard, {
+            url, bearer_token_env_var: 'SWITCHBOARD_MCP_TOKEN', tool_timeout_sec: 660, default_tools_approval_mode: 'approve',
+          });
+          assert.match(cli.token, /^[\w-]{43}$/);
+        }
+        assert.equal((await world.ask(cli, 'tools/list')).tools.length, 6, label);
+        assert.deepEqual((await world.use(cli, 'list_projects')).map(project => project.id), ['p1'], label);
+        // It calls as itself.
+        const id = [...app.activeSessions.keys()].at(-1);
+        assert.deepEqual((await world.use(cli, 'list_sessions')).filter(session => session.sessionId === id).length, 1, label);
+      }
+    }
+    assert.deepEqual(app.errors, []);
+    assert.equal(db.getSetting('agentSessions:port'), Number(new URL(url).port));
+    for (const id of [...app.activeSessions.keys()]) await app.exit(id);
+    assert.deepEqual([world.files(), world.hashes(), world.locks()], [[], 0, []]);
+    await app.crash();
+  }
+});
+
+inApp('without the tools a session starts exactly as before', async (world) => {
+  const { db, folders, fs, mcpDir, at, CBM, fakeCli } = world;
+  const base = {
+    HOME: world.home, ZDOTDIR: world.home, PATH: '/usr/bin:/bin', LANG: 'C', TERM: 'xterm-256color', COLORTERM: 'truecolor',
+    TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.6.6', FORCE_COLOR: '3', ITERM_SESSION_ID: '1',
+  };
+  const withFolders = { ...base, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' };
+  const codexStart = [
+    '-c', 'tui.notifications=true', '-c', 'tui.notification_method="osc9"', '-c', 'tui.notification_condition="always"',
+    '-c', 'tui.terminal_title=["activity","project-name"]',
+  ];
+  const quoted = args => [fakeCli, ...args.map(arg => `'${arg}'`)].join(' ');
+  const graphFile = at('user data', 'cbm', 'mcp-scout.json');
+
+  /** Starts a session of each kind, and checks everything it got. */
+  async function check(app, what) {
+    for (const graph of [false, true]) {
+      world.setGraph(graph);
+      fs.rmSync(graphFile, { force: true });
+      const label = `${what}, ${graph ? 'with' : 'without'} the graph`;
+      const id = kind => `${kind}-${label.replace(/\W+/g, '-')}`;
+      const labels = (kind, runtime, rest) => ({
+        sid: id(kind), kind: 'cli', runtime, projectPath: folders.app, projectId: 'p1', ...rest,
+      });
+      const addDirs = { addDirs: folders['app-api'] };
+
+      await app.open(id('claude'), { projectId: 'p1', mcpEmulation: false, permissionMode: 'plan' });
+      assert.deepEqual(app.inputs.at(-1), {
+        sessionId: id('claude'), isNew: true,
+        options: { projectId: 'p1', mcpEmulation: false, permissionMode: 'plan', ...addDirs, ...(graph && { mcpConfig: graphFile }) },
+      }, label);
+      assert.deepEqual(app.started.at(-1), {
+        file: '/bin/sh', cwd: folders.app, env: withFolders, labels: labels('claude', 'claude'),
+        args: ['-l', '-i', '-c', quoted([
+          ...(graph ? ['--mcp-config', graphFile] : []), '--add-dir', folders['app-api'], '--session-id', id('claude'), '--permission-mode', 'plan',
+        ])],
+      }, label);
+      assert.equal(fs.existsSync(graphFile), graph, label);
+      if (graph) {
+        assert.deepEqual(JSON.parse(fs.readFileSync(graphFile, 'utf8')),
+          { mcpServers: { 'codebase-memory-mcp': { type: 'stdio', command: CBM, args: ['--tool-profile=scout'] } } });
+      }
+
+      // With everything that goes in the command, in its place.
+      await app.open(id('ide'), { projectId: 'p1', customArgs: '--verbose', preLaunchCmd: 'env A=1' });
+      const { env, args, labels: ideLabels } = app.started.at(-1);
+      assert.equal(args[3], `env A=1 ${quoted([
+        ...(graph ? ['--mcp-config', graphFile] : []), '--add-dir', folders['app-api'], '--session-id', id('ide'),
+      ])} --verbose --ide`, label);
+      const { CLAUDE_CODE_SSE_PORT: port, ...rest } = env;
+      assert.deepEqual([rest, ideLabels], [withFolders, labels('ide', 'claude', { ide: '1' })]);
+      assert.deepEqual(world.locks(), [`${port}.lock`]);
+      await app.exit(id('ide'));
+
+      await app.open(id('codex'), { projectId: 'p1', runtime: 'codex' });
+      const mcpServers = [{ name: 'codebase-memory-mcp', command: CBM, args: ['--tool-profile=scout'] }];
+      assert.deepEqual(app.inputs.at(-1), {
+        sessionId: id('codex'), isNew: true, options: { projectId: 'p1', runtime: 'codex', ...addDirs, ...(graph && { mcpServers }) },
+      }, label);
+      assert.deepEqual(app.started.at(-1), {
+        file: '/bin/sh', cwd: folders.app, labels: labels('codex', 'codex'),
+        env: { ...withFolders, ...world.harnesses.getHarness('codex').launchEnv(id('codex')) },
+        args: ['-l', '-i', '-c', quoted([
+          ...codexStart,
+          ...(graph ? ['-c', `mcp_servers.codebase-memory-mcp.command="${CBM}"`, '-c', 'mcp_servers.codebase-memory-mcp.args=["--tool-profile=scout"]'] : []),
+        ])],
+      }, label);
+
+      // Options that came with a launch, and none at all, reach the CLI's arguments as they are.
+      const own = { mcpConfig: '/theirs.json', mcpServers: [{ name: 'theirs', command: '/theirs' }], mcpEmulation: false };
+      await app.open(id('own'), { folder: folders.other, ...own });
+      assert.deepEqual(app.inputs.at(-1).options, own, label);
+      app.results.push(await app.handlers['open-terminal'](null, id('none'), folders.other, true, undefined));
+      assert.deepEqual([app.results.at(-1).ok, app.inputs.at(-1).options], [true, undefined], label);
+      assert.deepEqual(app.started.at(-1).env.CLAUDE_CODE_DISABLE_FILE_MENTIONS, undefined);
+      await app.exit(id('none'));
+    }
+    assert.deepEqual([world.files(), fs.existsSync(mcpDir), world.hashes(), app.errors], [[], false, 0, []], what);
+    for (const open of [...app.activeSessions.keys()]) await app.exit(open);
+  }
+
+  const app = await world.start({ inherited: { SWITCHBOARD_MCP_TOKEN: 'inherited' } });
+  db.setSetting('global', { agentSessions: false });
+  await check(app, 'off');
+  db.setSetting('global', { agentSessions: true });
+  for (const folder of [folders.app, folders.other]) db.setSetting(`project:${folder}`, { agentSessions: false });
+  await check(app, 'off for the folders');
+  for (const folder of [folders.app, folders.other]) db.deleteSetting(`project:${folder}`);
+  db.deleteSetting('global');
+
+  // The server does not run: it stopped, or could not start.
+  await app.server.stop();
+  await check(app, 'stopped');
+  await app.crash();
+  const { setSetting } = db;
+  db.deleteSetting('agentSessions:port');
+  db.setSetting = () => { throw new Error('database is locked'); };
+  const failed = await world.start();
+  db.setSetting = setSetting;
+  assert.equal(failed.errors.splice(0).length, 1);
+  await check(failed, 'not started');
+  await failed.crash();
+
+  // On for one folder only, with the rest off.
+  const last = await world.start();
+  db.setSetting('global', { agentSessions: false });
+  db.setSetting(`project:${folders.other}`, { agentSessions: true });
+  assert.deepEqual(world.serversOf(await last.cli('off')), {});
+  assert.deepEqual(Object.keys(world.serversOf(await last.cli('on', { folder: folders.other }))), ['switchboard']);
+  assert.deepEqual(world.files(), ['on.json']);
+});
+
+inApp('plain terminals, OpenCode and a session that is already open get nothing', async (world) => {
+  const { folders, db } = world;
+  world.setGraph(true);
+  const app = await world.start({ inherited: { SWITCHBOARD_MCP_TOKEN: 'inherited' } });
+  let waited = 0;
+  app.context.countWait = () => { waited += 1; };
+  app.read('sessionControlReady = { then(done) { countWait(); done(); } }');
+
+  await app.open('terminal', { type: 'terminal', projectId: 'p1', launch: { launchedBy: 'x' } });
+  await app.open('opencode', { runtime: 'opencode', projectId: 'p1' });
+  assert.equal(waited, 0, 'neither waits for the server');
+  assert.equal(app.inputs.length, 1, "only OpenCode's arguments are made");
+  assert.deepEqual(app.inputs[0].options, { runtime: 'opencode', projectId: 'p1', addDirs: folders['app-api'] });
+  for (const { env, labels } of app.started) {
+    assert.equal('SWITCHBOARD_MCP_TOKEN' in env || 'launchId' in labels, false);
+  }
+  assert.deepEqual([world.files(), world.hashes()], [[], 0]);
+
+  const first = await app.cli('claude', { mcpEmulation: false });
+  const codex = await app.cli('codex', { runtime: 'codex' });
+  assert.equal(waited, 2);
+  const before = [world.files(), world.hashOf('claude'), world.hashOf('codex'), app.started.length];
+  for (const id of ['claude', 'codex', 'opencode', 'terminal']) {
+    // What would be refused for a new launch does not matter.
+    assert.deepEqual(world.plain(await app.open(id, { isNew: false, customArgs: 'a\nb' })),
+      { ok: true, reattached: true, mcpActive: false, ideLost: false });
+  }
+  assert.deepEqual([world.files(), world.hashOf('claude'), world.hashOf('codex'), app.started.length], before);
+  assert.equal(waited, 2);
+  for (const cli of [first, codex]) assert.equal((await world.use(cli, 'list_projects')).length, 1);
+  assert.deepEqual([app.errors, db.getMeta('terminal')?.launchedBy ?? null], [[], null]);
+});
+
+// --- When it is decided ---
+
+inApp('a launch is decided after its last wait: the setting, the folder and the server as they are then', async (world) => {
+  const { db, folders } = world;
+  const app = await world.start();
+  const turnOff = () => db.setSetting(`project:${folders.app}`, { agentSessions: false });
+  const turnOn = () => db.deleteSetting(`project:${folders.app}`);
+  let count = 0;
+  for (const wait of ['envFiles', 'trust', 'ide']) {
+    for (const runtime of wait === 'ide' || wait === 'trust' ? ['claude'] : ['claude', 'codex']) {
+      for (const [change, undo, expected] of [[turnOff, turnOn, []], [turnOn, turnOn, ['switchboard']]]) {
+        if (change === turnOn) turnOff();
+        app.hooks = { [wait]: async () => { await world.turn(); change(); await world.turn(); } };
+        count += 1;
+        const cli = await app.cli(`s${count}`, { runtime, projectId: 'p1' });
+        assert.deepEqual(Object.keys(world.serversOf(cli)), expected, `${wait}, ${runtime}`);
+        undo();
+      }
+    }
+  }
+  // The server stops while the IDE server starts. It may still be closing.
+  for (const stop of [() => { app.server.stop(); }, () => app.server.stop()]) {
+    app.hooks = {};
+    await app.server.start(0);
+    count += 1;
+    assert.deepEqual(Object.keys(world.serversOf(await app.cli(`s${count}`))), ['switchboard']);
+    count += 1;
+    app.hooks = { ide: stop };
+    assert.deepEqual(world.serversOf(await app.cli(`s${count}`)), {});
+    assert.deepEqual([world.hashOf(`s${count}`), world.files().includes(`s${count}.json`)], [null, false]);
+  }
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('nothing can run between reading the setting and the start of the process, and the check comes first', async (world) => {
+  const app = await world.start();
+  const lead = await app.cli('lead');
+  const launches = {
+    claude: () => app.open('claude'),
+    codex: () => app.open('codex', { runtime: 'codex' }),
+    'a child': async () => { assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it' })).error, undefined); },
+    'a Codex child': async () => { assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'codex' })).error, undefined); },
+  };
+  for (const [what, launch] of Object.entries(launches)) {
+    const steps = [];
+    let isOver = false;
+    const step = (name) => {
+      steps.push(name);
+      const late = () => { if (!isOver) steps.push(`something else after ${name}`); };
+      Promise.resolve().then(late);
+      process.nextTick(late);
+    };
+    const spied = [];
+    const spy = (owner, key, name) => {
+      const real = owner[key];
+      spied.push(() => { owner[key] = real; });
+      owner[key] = (...args) => { step(name); return real(...args); };
+    };
+    spy(app.context, 'launchedSessionError', 'check');
+    spy(app.tokens, 'issue', 'token');
+    spy(app.context, 'sessionMcpOptions', 'file');
+    spy(app.context, 'effectiveSettings', 'settings');
+    app.hooks = { args: () => step('arguments'), command: () => step('command'), spawn: () => { step('start'); isOver = true; } };
+    const { url } = app.server;
+    app.server.url = () => { step('url'); return url(); };
+    await launch();
+    app.server.url = url;
+    for (const undo of spied) undo();
+    assert.deepEqual(steps, ['check', 'settings', 'url', 'token', 'file', 'arguments', 'command', 'start'], what);
+  }
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('the last wait is over before anything is made, and a launch waits for the server', async (world) => {
+  const { fs, path } = world;
+  const seen = [];
+  const look = name => () => { seen.push([name, world.files(), world.hashes()]); };
+  const app = await world.start({ hold: true, engine: 'hc', ready: false });
+  app.hooks = Object.fromEntries(['envFiles', 'trust', 'ide'].map(name => [name, look(name)]));
+  // It arrives while the app starts, when the files of the last run are still there.
+  fs.mkdirSync(world.mcpDir);
+  for (const name of ['ended.json', 'first.0f3c.json']) fs.writeFileSync(path.join(world.mcpDir, name), '{}');
+  const opening = app.open('first', { projectId: 'p1' });
+  for (let i = 0; i < 20; i += 1) await world.turn();
+  assert.deepEqual([app.started, world.files(), world.hashes(), app.server.url()], [[], ['ended.json', 'first.0f3c.json'], 0, '']);
+
+  app.release();
+  assert.equal((await opening).ok, true);
+  assert.deepEqual(seen.map(([name]) => name), ['envFiles', 'trust', 'ide']);
+  for (const [name, , hashes] of seen) assert.equal(hashes, 0, name);
+  assert.deepEqual(seen.at(-1)[1], [], 'the clean-up came before its file');
+  assert.deepEqual(world.files(), ['first.json']);
+  assert.equal((await world.use(world.runCli(app.started[0]), 'list_projects')).length, 1);
+  assert.deepEqual(app.errors, []);
+});
+
+// --- When something fails ---
+
+inApp('a launch that does not start leaves nothing, also one that had a token', async (world) => {
+  const { db, folders, fs, path, bridge } = world;
+  const app = await world.start();
+  const lead = await app.cli('lead', { mcpEmulation: false });
+  const fail = () => { throw new Error('it broke'); };
+  const link = path.join(world.at('links'), 'app');
+  fs.mkdirSync(world.at('links'));
+
+  /** What there is of a session that is not running. */
+  const traces = id => [
+    world.files().filter(name => name !== 'lead.json'), world.hashOf(id), world.locks(), app.activeSessions.has(id), bridge.listPendingDiffs(),
+  ];
+  const NOTHING = [[], null, [], false, []];
+  // What fails: where, and the launch's error.
+  const failures = {
+    'the arguments': [{ args: fail }, 'Error spawning PTY: it broke'],
+    'the command': [{ command: fail }, 'Error spawning PTY: it broke'],
+    'the process': [{ spawn: fail }, 'Error spawning PTY: it broke'],
+    'an error that quotes the environment and the file': [{
+      spawn(_file, _args, { env }) {
+        const own = [env.SWITCHBOARD_MCP_TOKEN, ...world.files().filter(name => name !== 'lead.json').map(world.fileToken)].filter(Boolean);
+        assert.equal(own.length, 1);
+        throw new Error(`no ${own[0]}, and ${own[0]}`);
+      },
+    }, null],
+  };
+  for (const runtime of ['claude', 'codex']) {
+    for (const [what, [hooks, error]] of Object.entries(failures)) {
+      for (const had of [false, true]) {
+        const label = `${runtime}, ${what}, ${had ? 'resumed with a token' : 'new'}`;
+        const id = label.replace(/\W+/g, '-');
+        let old = null;
+        if (had) {
+          world.index(id, runtime);
+          old = app.tokens.issue(id);
+        }
+        let idePort = null;
+        app.hooks = { ...hooks, ide: () => { [idePort] = world.locks().map(name => Number(path.basename(name, '.lock'))); } };
+        const result = await app.open(id, { runtime, isNew: !had });
+        app.hooks = {};
+        if (runtime === 'claude') assert.deepEqual([idePort > 0, await world.knock(idePort)], [true, 'ECONNREFUSED'], label);
+        assert.equal(result.ok, false, label);
+        if (error) assert.equal(result.error, error, label);
+        else assert.equal(result.error, 'Error spawning PTY: no [token], and [token]', label);
+        assert.deepEqual(traces(id), NOTHING, label);
+        assert.equal(app.tokens.resolve(old), null, label);
+        // It starts as usual once what failed works.
+        assert.equal(world.serversOf(await app.cli(id, { runtime, isNew: !had })).switchboard.url, app.server.url(), label);
+        await app.exit(id);
+        assert.deepEqual(traces(id), NOTHING, label);
+      }
+    }
+  }
+
+  // Refused before anything is made: nothing waits, starts or changes. The old token was not replaced.
+  const refusals = [
+    [{ customArgs: '--a\n--b' }, 'customArgs must not contain newlines'],
+    [{ customArgs: '--a\r--b', preLaunchCmd: 'a\nb' }, 'customArgs must not contain newlines'],
+    [{ preLaunchCmd: 'env A=1\r\nrm x' }, 'preLaunchCmd must not contain newlines'],
+    [{ folder: world.at('missing') }, `project directory no longer exists: ${world.at('missing')}`],
+  ];
+  app.hooks = Object.fromEntries(['envFiles', 'trust', 'ide', 'graph', 'ideFails'].map(name => [name, () => { throw new Error(`${name} came first`); }]));
+  for (const [options, error] of refusals) {
+    for (const runtime of ['claude', 'codex', 'opencode']) {
+      assert.deepEqual(world.plain(await app.open('refused', { runtime, projectId: 'p1', ...options })), { ok: false, error });
+      assert.deepEqual(traces('refused'), NOTHING);
+    }
+  }
+  world.index('archived');
+  db.setArchived('archived', 1);
+  assert.match((await app.open('archived', { isNew: false })).error, /archived/);
+  assert.deepEqual(traces('archived'), NOTHING);
+  const { getHarness } = app.context;
+  for (const [change, options, error] of [
+    [{ buildLaunchArgs: undefined }, {}, 'Claude sessions cannot be launched yet'],
+    [{ canFork: false }, { forkFrom: 'x' }, 'Claude sessions cannot be forked yet'],
+  ]) {
+    app.context.getHarness = id => ({ ...getHarness(id), ...change });
+    // Of several reasons, the first is still the same.
+    assert.deepEqual(world.plain(await app.open('refused', { projectId: 'p1', customArgs: 'a\nb', ...options })), { ok: false, error });
+    assert.deepEqual(traces('refused'), NOTHING);
+  }
+  app.context.getHarness = getHarness;
+  const { mainWindow } = app.context;
+  app.context.mainWindow = null;
+  assert.equal((await app.open('refused')).error, 'no window');
+  app.context.mainWindow = mainWindow;
+  assert.deepEqual(traces('refused'), NOTHING);
+  app.hooks = {};
+  // A plain terminal has neither.
+  assert.equal((await app.open('terminal', { type: 'terminal', customArgs: 'a\nb', preLaunchCmd: 'a\nb' })).ok, true);
+
+  // The check for a session started by another one, after the IDE server started.
+  fs.symlinkSync(folders.app, link);
+  for (const [folder, engine, error] of [
+    [link, null, /goes through a symbolic link/], [folders.app, { isConnected: () => false }, /reconnecting to herdr-core/],
+  ]) {
+    for (const runtime of ['claude', 'codex']) {
+      const id = `child-${runtime}`;
+      const old = app.tokens.issue(id);
+      let ide = 0;
+      app.hooks = { ide: () => { ide = world.locks().length; } };
+      app.context.hcEngine = engine;
+      const result = await app.handlers['open-terminal'](null, id, folder, true,
+        { runtime, launch: { launchedBy: 'lead', squadId: 'sq', squadName: 'one' } });
+      app.context.hcEngine = null;
+      assert.match(result.error, error);
+      assert.equal(ide, runtime === 'claude' ? 1 : 0);
+      assert.deepEqual([world.files(), world.locks(), app.activeSessions.has(id)], [['lead.json'], [], false]);
+      assert.equal(app.tokens.resolve(old), id, 'nothing was made, so nothing was replaced');
+    }
+  }
+  app.hooks = {};
+
+  // Waits that fail: the session starts, as it always did.
+  for (const [hooks, logged] of [
+    [{ envFiles: fail }, /environment files failed/], [{ ide: fail }, /Failed to start MCP server/],
+    [{ ideFails: fail }, /Failed to start MCP server/], [{ graph: fail }, null],
+  ]) {
+    app.hooks = hooks;
+    const id = `waited-${Object.keys(hooks)[0]}`;
+    app.errors.length = 0;
+    assert.equal(Object.keys(world.serversOf(await app.cli(id, { projectId: 'p1' }))).at(-1), 'switchboard', id);
+    assert.equal(app.errors.length, logged ? 1 : 0, id);
+    if (logged) assert.match(app.errors[0], logged);
+    app.hooks = {};
+    await app.exit(id);
+    if (hooks.ide) bridge.shutdownMcpServer(id); // the test's own failure came after the server had started
+    assert.deepEqual(traces(id), NOTHING, id);
+  }
+  // Even if the wait for the server fails.
+  app.errors.length = 0;
+  app.read('sessionControlReady = Promise.reject(new Error("broken"))');
+  assert.equal(Object.keys(world.serversOf(await app.cli('waited'))).at(-1), 'switchboard');
+  assert.equal(app.errors.length, 1);
+  app.read('sessionControlReady = Promise.resolve()');
+  assert.equal((await world.use(lead, 'list_projects')).length, 1, 'the session that runs was never touched');
+});
+
+inApp('when the token or the file cannot be made, the session starts without the tools, and keeps the graph', async (world) => {
+  const { db, fs, folders, mcpDir, at } = world;
+  const app = await world.start();
+  const graphFile = at('user data', 'cbm', 'mcp-scout.json');
+  const broken = (text = 'it broke') => { throw new Error(text); };
+
+  /** Replace a function until `undo`. With `only`, just for that folder's files. */
+  const replace = (owner, key, make) => {
+    const real = owner[key];
+    owner[key] = make(real);
+    return () => { owner[key] = real; };
+  };
+  let tokens = []; // the ones made for the launch being tested
+  const isOurs = file => typeof file === 'number' || String(file).startsWith(mcpDir);
+  const fileStep = key => () => replace(fs, key, real => (...args) => {
+    if (!isOurs(args[0])) return real(...args);
+    if (key === 'closeSync') real(...args);
+    return broken(`${key} failed`);
+  });
+  const failures = {
+    'the settings': () => replace(app.context, 'effectiveSettings', () => () => broken()),
+    'the address': () => replace(app.server, 'url', () => () => broken()),
+    'the random bytes': () => replace(app.tokens, 'issue', () => () => broken()),
+    'the database, before the token is stored': () => replace(db, 'setControlTokenHash',
+      real => (id, hash) => (hash ? broken('database is locked') : real(id, hash))),
+    'the database, after the token is stored': () => replace(db, 'setControlTokenHash', real => (id, hash) => {
+      real(id, hash);
+      if (hash) broken('database is locked');
+    }),
+    'the row, once the token is stored': () => replace(app.context, 'getMeta', real => (id) => {
+      const row = real(id);
+      return tokens.length ? broken(`no row for ${tokens}`) : row;
+    }),
+    'the options': () => replace(app.context, 'sessionMcpOptions', () => ({ token }) => broken(`no options for ${token}`)),
+  };
+  const claudeOnly = Object.fromEntries(
+    ['mkdirSync', 'chmodSync', 'openSync', 'fchmodSync', 'writeFileSync', 'closeSync', 'renameSync'].map(key => [key, fileStep(key)]),
+  );
+  for (const runtime of ['claude', 'codex']) {
+    for (const [what, breakIt] of Object.entries({ ...failures, ...(runtime === 'claude' && claudeOnly) })) {
+      for (const graph of [false, true]) {
+        for (const had of [false, true]) {
+          const label = [runtime, what, graph ? 'graph' : 'no graph', had ? 'resumed with a token' : 'new'].join(', ');
+          const id = label.replace(/\W+/g, '-');
+          world.setGraph(graph);
+          if (had) world.index(id, runtime);
+          const old = had ? app.tokens.issue(id) : null;
+          const options = { runtime, projectId: 'p1', isNew: !had, mcpEmulation: false };
+          tokens = [];
+          const spied = replace(app.tokens, 'issue', real => (sessionId) => { const token = real(sessionId); tokens.push(token); return token; });
+          const undo = breakIt();
+          const result = await app.open(id, options);
+          undo();
+          spied();
+          const hasToken = what in claudeOnly || ['the row, once the token is stored', 'the options'].includes(what);
+          assert.equal(tokens.length, hasToken ? 1 : 0, `${label}: it fails where it should`);
+          assert.equal(result.ok, true, `${label}: ${result.error}`);
+          const { env, labels } = app.started.at(-1);
+          const cli = world.runCli(app.started.at(-1));
+          assert.deepEqual(Object.keys(world.serversOf(cli)), graph ? ['codebase-memory-mcp'] : [], label);
+          if (graph && runtime === 'claude') assert.equal(cli.args[cli.args.indexOf('--mcp-config') + 1], graphFile, label);
+          assert.deepEqual([cli.token, 'SWITCHBOARD_MCP_TOKEN' in env, 'launchId' in labels && labels.launchId !== undefined], ['unset', false, false], label);
+          assert.deepEqual(world.files(), [], label);
+          const beforeToken = ['the settings', 'the address'].includes(what);
+          assert.equal(world.hashOf(id) !== null, had && beforeToken, label);
+          assert.equal(app.tokens.resolve(old), had && beforeToken ? id : null, label);
+          assert.equal(app.errors.length, 1, `${label}: ${app.errors}`);
+          assert.match(app.errors[0], /starts without Switchboard's tools/, label);
+          for (const secret of [...tokens, old].filter(Boolean)) assert.equal(app.shown().includes(secret), false, label);
+          app.errors.length = 0;
+          await app.exit(id);
+        }
+      }
+    }
+  }
+
+  // An id that cannot be a file name, which is nothing to Codex.
+  world.setGraph(true);
+  for (const id of ['a.b', '../escape', 'two words', 'à']) {
+    const claude = await app.cli(id, { projectId: 'p1', mcpEmulation: false });
+    assert.deepEqual(Object.keys(world.serversOf(claude)), ['codebase-memory-mcp'], id);
+    assert.deepEqual([world.files(), world.hashOf(id), app.errors.length], [[], null, 1], id);
+    app.errors.length = 0;
+    await app.exit(id);
+    const codex = await app.cli(id, { runtime: 'codex' });
+    assert.equal((await world.use(codex, 'list_projects')).length, 1, id);
+    await app.exit(id);
+  }
+  assert.equal(fs.readdirSync(at('user data')).filter(name => name.includes('escape')).length, 0);
+
+  // When even the undoing fails, the session still starts.
+  const undoAll = ['setControlTokenHash', 'clearControlTokenHash'].map(key => replace(db, key, () => () => broken('database is locked')));
+  assert.equal((await app.open('unlucky', { folder: folders.other })).ok, true);
+  for (const undo of undoAll) undo();
+  assert.deepEqual([world.files(), world.hashOf('unlucky')], [[], null]);
+  assert.ok(app.errors.length >= 1);
+}, { limit: 100_000 });
+
+// --- herdr-core ---
+
+inApp('a start that fails later, in herdr-core, leaves nothing, and shows no token', async (world) => {
+  const fails = { run: false, attach: null };
+  const app = await world.start({
+    engine: 'hc',
+    onCall(msg, { fail }) {
+      if (msg.method === 'terminal.run' && fails.run) { fail('spawn_failed', `cannot run ${JSON.stringify(msg.params)}`); return true; }
+      if (msg.method === 'terminal.attach' && fails.attach) { fail(fails.attach, 'cannot attach'); return true; }
+      return false;
+    },
+  });
+  for (const runtime of ['claude', 'codex']) {
+    for (const had of [false, true]) {
+      const id = `${runtime}-${had ? 'resumed' : 'new'}`;
+      if (had) world.index(id, runtime);
+      const tokens = [...(had ? [app.tokens.issue(id)] : [])];
+      const { issue } = app.tokens;
+      app.tokens.issue = (sessionId) => { const token = issue(sessionId); tokens.push(token); return token; };
+      fails.run = true;
+      assert.equal((await app.open(id, { runtime, isNew: !had })).ok, true, 'the launch does not know yet');
+      fails.run = false;
+      app.tokens.issue = issue;
+      await world.until(() => !app.activeSessions.has(id), 'it ends');
+      assert.equal(tokens.length, had ? 2 : 1);
+      assert.deepEqual([world.files(), world.hashOf(id), world.locks(), world.hashes()], [[], null, [], 0], id);
+      for (const token of tokens) assert.equal(app.tokens.resolve(token), null, id);
+      const said = app.events.filter(([channel]) => channel === 'terminal-data').flatMap(([, args]) => args).join('');
+      assert.match(said, /could not start this terminal in herdr-core: cannot run/);
+      for (const token of tokens) assert.equal(app.shown().includes(token), false, id);
+      assert.ok(app.events.some(([channel, args]) => channel === 'process-exited' && args[0] === id));
+    }
+  }
+
+  // It ended at once, or it runs where this app cannot reach it: then its file and its token stay.
+  for (const [kind, stays] of [['not_found', false], ['busy', true]]) {
+    for (const runtime of ['claude', 'codex']) {
+      const id = `${runtime}-${kind}`;
+      fails.attach = kind;
+      await app.open(id, { runtime });
+      fails.attach = null;
+      await world.until(() => !app.activeSessions.has(id), 'it ends');
+      assert.deepEqual(world.files().filter(name => name.startsWith(id)), stays && runtime === 'claude' ? [`${id}.json`] : [], id);
+      assert.equal(world.hashOf(id) !== null, stays, id);
+      assert.deepEqual(world.locks(), [], id);
+    }
+  }
+});
+
+inApp('a session that may still run in herdr-core keeps its file and its token, and has its tools again at the next start', async (world) => {
+  const app = await world.start({ engine: 'hc' });
+  const claude = await app.cli('claude');
+  const codex = await app.cli('codex', { runtime: 'codex' });
+  const before = [world.files(), world.hashOf('claude'), world.hashOf('codex')];
+  // The connection is gone for good, as hc-engine.test.js shows with the real engine.
+  for (const id of ['claude', 'codex']) app.ptyOf(id)._finish({ lost: true });
+  assert.deepEqual([...app.activeSessions.keys()], []);
+  assert.deepEqual([world.files(), world.hashOf('claude'), world.hashOf('codex')], before);
+  assert.deepEqual(await world.use(claude, 'list_projects'), { error: 'This session is not open in Switchboard. Open it there to use these tools.' });
+  await app.quit();
+
+  // The app quits while herdr-core starts one: it may have started it.
+  const held = [];
+  const second = await world.start({ engine: 'hc', onCall: msg => msg.method === 'terminal.run' && held.push(msg) > 0 });
+  for (const cli of [claude, codex]) assert.equal((await world.use(cli, 'list_projects')).length, 1);
+  const opening = second.handlers['open-terminal']({ sender: null }, 'starting', world.folders.app, true, {});
+  await world.until(() => held.length === 1, 'the request is sent');
+  assert.equal((await opening).ok, true);
+  await second.quit();
+  assert.ok(world.files().includes('starting.json'));
+  world.terminals.push({ address: 'late', state: 'live', labels: held[0].params.labels, pid: 7, cols: 80, rows: 24 });
+
+  const third = await world.start({ engine: 'hc' });
+  assert.deepEqual([...third.activeSessions.keys()].sort(), ['claude', 'codex', 'starting']);
+  const starting = world.runCli({ file: held[0].params.argv[0], args: held[0].params.argv.slice(1), ...held[0].params });
+  for (const cli of [claude, codex, starting]) assert.equal((await world.use(cli, 'list_projects')).length, 1);
+  for (const id of ['claude', 'codex', 'starting']) await third.exit(id);
+  assert.deepEqual([world.files(), world.hashes()], [[], 0]);
+});
+
+// --- A file, from the launch to the end of its process ---
+
+inApp('a file keeps its name and its token while its session changes id, over restarts of the app', async (world) => {
+  let app = await world.start({ engine: 'hc' });
+  const claude = await app.cli('one');
+  const codex = await app.cli('temporary', { runtime: 'codex' });
+  const file = claude.args[claude.args.indexOf('--mcp-config') + 1];
+  assert.equal(file, world.path.join(world.mcpDir, 'one.json'));
+  const content = world.fs.readFileSync(file, 'utf8');
+  const { address } = app.ptyOf('one');
+  const labels = () => world.terminals.find(terminal => terminal.address === address).labels;
+  const callsAs = async (cli) => {
+    const [own] = await world.use(cli, 'list_sessions');
+    return own.sessionId;
+  };
+  const check = async (id, label) => {
+    assert.deepEqual([world.files(), world.fs.readFileSync(file, 'utf8')], [['one.json'], content], label);
+    assert.deepEqual([labels().sid, labels().launchId], [id, 'one'], label);
+    assert.deepEqual([await callsAs(claude), world.hashes()], [id, 2], label);
+    assert.deepEqual(app.errors, [], label);
+  };
+  await check('one', 'started');
+  app.changeId('one', 'two');
+  await world.until(() => labels().sid === 'two', 'the label changes');
+  await check('two', 'after one change');
+  for (const [from, to, how] of [['two', 'three', world.acceptPlan], ['three', 'four', world.branch]]) {
+    await app.quit();
+    app = await world.start({ engine: 'hc' });
+    await check(from, `${from}, after a restart`);
+    app.changeId(from, to, how);
+    await world.until(() => labels().sid === to, 'the label changes');
+    await check(to, `${to}, changed after a restart`);
+  }
+  await app.crash();
+  app = await world.start({ engine: 'hc' });
+  await check('four', 'after a crash');
+
+  // Codex's real id, which it gets late, also after a restart.
+  assert.equal(await callsAs(codex), 'temporary');
+  const session = app.sessionOf('temporary');
+  assert.ok(session.pendingLaunch);
+  const { getHarness } = app.context;
+  app.context.getHarness = id => ({ ...getHarness(id), readLaunchSignals: () => ({ sessionId: 'real' }), matchesLaunch: () => true });
+  app.read("resolvePendingLaunches(['rollout'], 'codex')");
+  app.context.getHarness = getHarness;
+  assert.equal(await callsAs(codex), 'real');
+
+  await app.exit('four');
+  assert.deepEqual([world.files(), world.hashes()], [[], 1]);
+  assert.equal(await world.ask(codex, 'ping').then(result => typeof result), 'object');
+  await app.exit('real');
+  assert.deepEqual([world.files(), world.hashes()], [[], 0]);
+});
+
+inApp("a fork that an older build started, and any session without the new label, keeps its file's name out of the way", async (world) => {
+  const { fs, path, folders, terminals } = world;
+  const labels = { app: 'switchboard', kind: 'cli', runtime: 'claude', projectPath: folders.app };
+  terminals.push({ address: 'old1', state: 'live', cwd: folders.app, labels: { ...labels, sid: 'older' } });
+  terminals.push({ address: 'old2', state: 'live', cwd: folders.app, labels: { ...labels, sid: 'waiting', forkFrom: 'source', pendingSpawnedAt: '1000' } });
+  fs.mkdirSync(world.mcpDir);
+  for (const name of ['older.json', 'older.settings.json', 'waiting.json', 'gone.json']) fs.writeFileSync(path.join(world.mcpDir, name), '{}');
+  const app = await world.start({ engine: 'hc' });
+  assert.deepEqual(world.files(), ['older.json', 'older.settings.json', 'waiting.json']);
+  app.look(world.branch('found', 'source'));
+  assert.deepEqual([...app.activeSessions.keys()].sort(), ['found', 'older']);
+  await world.until(() => terminals.find(terminal => terminal.address === 'old2').labels.sid === 'found', 'the label changes');
+  assert.ok(terminals.every(terminal => !('launchId' in terminal.labels)), 'no label is added to them');
+  await app.exit('found');
+  await app.exit('older');
+  assert.deepEqual(world.files(), ['older.json', 'older.settings.json', 'waiting.json'], 'they are not those sessions\' own');
+  assert.deepEqual(app.errors, []);
+});
+
+for (const engine of ['inside', 'hc']) {
+  inApp(`a session opened under an id that a running one left has its own file and token (${engine})`, (async (world) => {
+    const engine = 'ENGINE';
+    for (const first of ['the old one', 'the new one']) {
+      for (const restart of engine === 'hc' ? [false, true] : [false]) {
+        const id = `${first}-${restart}`.replace(/\W+/g, '-');
+        const label = `${first} ends first${restart ? ', after a restart' : ''}`;
+        let app = await world.start({ engine });
+        const old = await app.cli(id);
+        const oldFile = old.args[old.args.indexOf('--mcp-config') + 1];
+        app.changeId(id, `${id}-branch`);
+        const content = world.fs.readFileSync(oldFile, 'utf8');
+        world.index(id);
+        // One that does not start takes nothing from the old one.
+        app.hooks = { spawn() { throw new Error('it broke'); } };
+        assert.equal((await app.open(id, { isNew: false })).ok, false);
+        app.hooks = {};
+        assert.deepEqual([world.fs.readFileSync(oldFile, 'utf8'), world.files().length, world.hashes()], [content, 1, 1], label);
+        assert.equal((await world.use(old, 'list_sessions'))[0].sessionId, `${id}-branch`, label);
+
+        const renewed = await app.cli(id, { isNew: false });
+        const newFile = renewed.args[renewed.args.indexOf('--mcp-config') + 1];
+        assert.notEqual(newFile, oldFile, label);
+        assert.equal(world.fs.readFileSync(oldFile, 'utf8'), content, `${label}: the old one's file is as it was`);
+        assert.deepEqual(world.files(), [oldFile, newFile].map(file => world.path.basename(file)).sort());
+        if (engine === 'hc') await world.until(() => world.terminals.some(({ labels }) => labels.sid === `${id}-branch`), 'the label changes');
+        if (restart) {
+          await app.quit();
+          app = await world.start({ engine });
+        }
+        const callsAs = async cli => (await world.use(cli, 'list_sessions'))[0]?.sessionId;
+        assert.deepEqual([await callsAs(old), await callsAs(renewed)], [`${id}-branch`, id], label);
+
+        const [ends, stays, endsFile, staysFile] = first === 'the old one'
+          ? [`${id}-branch`, renewed, oldFile, newFile] : [id, old, newFile, oldFile];
+        await app.exit(ends);
+        assert.deepEqual([world.fs.existsSync(endsFile), world.fs.existsSync(staysFile), world.hashes()], [false, true, 1], label);
+        assert.equal((await world.ask(stays, 'tools/list')).tools.length, 6, label);
+        assert.deepEqual(app.errors, [], label);
+        const rest = [...world.terminals];
+        for (const { address } of rest) await app.endTerminal(address);
+        await app.crash();
+        world.fs.rmSync(world.mcpDir, { recursive: true });
+        world.db.clearControlTokenHashes();
+      }
+    }
+  }).toString().replace('ENGINE', engine));
+}
+
+inApp('an exit that comes after the same session was started again takes nothing from the new one', async (world) => {
+  const app = await world.start();
+  for (const runtime of ['claude', 'codex']) {
+    const old = await app.cli(runtime, { runtime });
+    world.index(runtime, runtime);
+    const oldPty = app.ptyOf(runtime);
+    // Closing the last window stops its terminals and forgets them at once.
+    app.closeWindow();
+    assert.deepEqual([oldPty.kills, app.activeSessions.size], [1, 0]);
+    app.reopenWindow();
+    const renewed = await app.cli(runtime, { isNew: false });
+    const newPty = app.ptyOf(runtime);
+    const { tools } = app.sessionOf(runtime);
+    assert.equal((await world.use(renewed, 'list_projects')).length, 1);
+    const before = world.serversOf(renewed);
+
+    oldPty.exit({ exitCode: 0, signal: 1 });
+    oldPty.exit({ exitCode: 0, signal: 1 });
+    assert.deepEqual(world.serversOf(renewed), before, runtime);
+    assert.equal((await world.ask(renewed, 'tools/list')).tools.length, 6, runtime);
+    assert.equal(world.hashOf(runtime), tools.tokenHash, runtime);
+    assert.equal(world.files().length, runtime === 'claude' ? 1 : 0, "the old one's file is gone");
+    if (runtime === 'codex') assert.equal(await world.ask(old, 'tools/list'), 401);
+
+    newPty.exit();
+    assert.deepEqual([world.files(), world.hashes()], [[], 0], runtime);
+    app.activeSessions.clear();
+
+    // Right after a normal exit, its name is free.
+    for (let i = 0; i < 2; i += 1) {
+      const again = await app.cli(runtime, { isNew: false });
+      assert.equal((await world.use(again, 'list_projects')).length, 1);
+      assert.deepEqual([world.files(), world.hashes()], [runtime === 'claude' ? ['claude.json'] : [], 1]);
+      await app.exit(runtime);
+      assert.deepEqual([world.files(), world.hashes()], [[], 0]);
+    }
+  }
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('two launches of one session at the same time have their own files', async (world) => {
+  const app = await world.start();
+  const opened = [app.open('twice'), app.open('twice')];
+  assert.deepEqual((await Promise.all(opened)).map(result => result.ok), [true, true]);
+  const clis = app.started.map(world.runCli);
+  const tokens = clis.map(cli => world.serversOf(cli).switchboard.headers.Authorization);
+  assert.equal(new Set(tokens).size, 2);
+  assert.equal(world.files().length, 2);
+  assert.equal(await world.ask(clis[0], 'tools/list'), 401, 'the last token is the one that works');
+  assert.equal((await world.ask(clis[1], 'tools/list')).tools.length, 6);
+});
+
+inApp('however a session ends, its file and its token go with it', async (world) => {
+  for (const engine of ['inside', 'hc']) {
+    let app = await world.start({ engine });
+    const ends = {
+      'by itself': id => app.exit(id),
+      'with Stop': async (id) => {
+        assert.deepEqual(world.plain(app.handlers['stop-session'](null, id)), { ok: true });
+        if (engine === 'inside') app.ptyOf(id).exit({ exitCode: 0, signal: 1 });
+        await world.until(() => !app.activeSessions.has(id), 'it stops');
+        if (engine === 'hc') world.terminals.length = 0;
+      },
+      'after a change of id': async (id) => {
+        app.changeId(id, `${id}-new`);
+        await app.exit(`${id}-new`);
+      },
+      'while its new id is not known yet': async (id) => {
+        world.branch(`${id}-unseen`, id);
+        await app.exit(id);
+      },
+      ...(engine === 'hc' && {
+        'after it was picked up': async (id) => {
+          await app.quit();
+          app = await world.start({ engine });
+          assert.equal((await world.use(clis.get(id), 'list_projects')).length, 1);
+          await app.exit(id);
+        },
+        'after it was picked up and changed id': async (id) => {
+          await app.quit();
+          app = await world.start({ engine });
+          app.changeId(id, `${id}-new`);
+          await app.exit(`${id}-new`);
+        },
+        'while the app was closed': async (id) => {
+          await app.quit();
+          world.terminals.length = 0;
+          assert.deepEqual(world.files(), [`${id}.json`]);
+          app = await world.start({ engine });
+          world.db.clearControlTokenHash(world.hashOf(id)); // nothing can use it, and the next launch replaces it
+        },
+        'when herdr-core says it is gone': async (id) => {
+          world.terminals.length = 0;
+          app.ptyOf(id)._finish({});
+          assert.equal(app.activeSessions.size, 0);
+        },
+      }),
+      ...(engine === 'inside' && {
+        'with the last window': async (id) => {
+          const terminal = app.ptyOf(id);
+          app.closeWindow();
+          terminal.exit({ exitCode: 0, signal: 1 });
+          app.reopenWindow();
+        },
+        'with the app': async (id) => {
+          const terminal = app.ptyOf(id);
+          await app.quit();
+          assert.equal(terminal.kills, 1);
+          assert.deepEqual([world.files(), world.hashOf(id)], [[], null], 'without waiting for its exit');
+          // Its exit may come when the database is closed.
+          const { clearControlTokenHash } = world.db;
+          world.db.clearControlTokenHash = () => { throw new TypeError('The database connection is not open'); };
+          terminal.exit({ exitCode: 0, signal: 1 });
+          world.db.clearControlTokenHash = clearControlTokenHash;
+          assert.deepEqual(app.errors, []);
+          app = await world.start({ engine });
+        },
+      }),
+    };
+    const clis = new Map();
+    for (const [how, end] of Object.entries(ends)) {
+      const id = `${engine}-${how}`.replace(/\W+/g, '-');
+      clis.set(id, await app.cli(id));
+      assert.deepEqual([world.files(), world.hashes()], [[`${id}.json`], 1], `${engine}, ${how}`);
+      await end(id);
+      assert.deepEqual([world.files(), world.hashes(), app.errors], [[], 0, []], `${engine}, ${how}`);
+      assert.throws(() => world.serversOf(clis.get(id)), { code: 'ENOENT' }, 'its file is gone');
+    }
+    await app.crash();
+  }
+});
+
+inApp('a file or a token that cannot be removed does not keep a session from ending', async (world) => {
+  const app = await world.start();
+  const { fs, db, mcpDir } = world;
+  await app.open('claude');
+  const { unlinkSync } = fs;
+  const { clearControlTokenHash } = db;
+  fs.unlinkSync = (file, ...rest) => {
+    if (String(file).startsWith(mcpDir)) throw new Error('not allowed');
+    return unlinkSync(file, ...rest);
+  };
+  db.clearControlTokenHash = () => { throw new Error('database is locked'); };
+  await app.exit('claude');
+  fs.unlinkSync = unlinkSync;
+  db.clearControlTokenHash = clearControlTokenHash;
+  assert.equal(app.activeSessions.size, 0);
+  assert.ok(app.events.some(([channel, args]) => channel === 'process-exited' && args[0] === 'claude'));
+  assert.equal(app.errors.length, 2);
+  // The next launch has another file: this one's could be in use, for all the app knows.
+  world.index('claude');
+  const cli = await app.cli('claude', { isNew: false });
+  assert.equal((await world.use(cli, 'list_projects')).length, 1);
+  await app.exit('claude');
+  assert.deepEqual(world.files(), ['claude.json']);
+});
+
+// --- The clean-up at the start ---
+
+inApp('at the start, only the files of processes that are gone are removed', async (world) => {
+  const { fs, path, folders, terminals, mcpDir } = world;
+  const cli = { app: 'switchboard', kind: 'cli', runtime: 'claude', projectPath: folders.app };
+  const record = (address, labels) => ({ address, state: 'live', cwd: folders.app, labels: { ...cli, ...labels } });
+  const others = ['forbid.txt', 'notes', 'b.json.bak', 'two words.json'];
+  const sessionFiles = ['gone.json', 'gone.settings.json', 'gone.0f3c.json', 'kept.json', 'kept.0f3c.json', 'launch.json', 'current.json', 'failed.json', 'failed-launch.json'];
+  const prepare = () => {
+    fs.rmSync(mcpDir, { recursive: true, force: true });
+    fs.mkdirSync(mcpDir);
+    for (const name of [...sessionFiles, ...others]) fs.writeFileSync(path.join(mcpDir, name), name);
+    fs.symlinkSync(path.join(mcpDir, 'notes'), path.join(mcpDir, 'linked.json'));
+  };
+  const all = [...sessionFiles, ...others, 'linked.json'].sort();
+  const kept = all.filter(name => !name.startsWith('gone') && name !== 'linked.json');
+
+  terminals.push(
+    record('t1', { sid: 'kept', launchId: 'kept' }), // also as an older build left it, with only its sid
+    record('t2', { sid: 'current', launchId: 'launch' }),
+    record('t3', { sid: 'failed', launchId: 'failed-launch' }),
+    record('t4', { sid: 'kept' }), // not picked up: there is one with this id
+    record('t5', { sid: 'terminal', kind: 'terminal', runtime: undefined }),
+  );
+  const failAttach = (msg, { fail }) => {
+    if (msg.method !== 'terminal.attach' || msg.params.terminal !== 't3') return false;
+    fail('busy', 'cannot attach');
+    return true;
+  };
+  prepare();
+  let app = await world.start({ engine: 'hc', onCall: failAttach });
+  assert.deepEqual([...app.activeSessions.keys()].sort(), ['current', 'kept', 'terminal']);
+  assert.deepEqual(world.files(), kept);
+  assert.equal(fs.readFileSync(path.join(mcpDir, 'notes'), 'utf8'), 'notes');
+  assert.equal(app.errors.length, 1, 'the one that could not be picked up');
+  await app.crash();
+
+  // Records whose labels are not all there, or cannot all be read.
+  const unreadable = name => ({ get: () => { throw new Error(`${name} cannot be read`); } });
+  const withLabels = (labels, broken) => {
+    const one = record('t9', labels);
+    for (const name of broken) Object.defineProperty(one.labels, name, { enumerable: true, ...unreadable(name) });
+    return one;
+  };
+  const list = async (records, open = []) => {
+    prepare();
+    app = await world.start({ engine: 'missing' });
+    app.context.hcEngine = { list: async () => records, adopt: async () => { throw new Error('cannot attach'); } };
+    await app.context.adoptHcSessions();
+    app.context.hcEngine = null;
+    for (const [id, session] of open) app.activeSessions.set(id, session);
+    app.read('removeEndedMcpFiles()');
+    const left = world.files();
+    await app.crash();
+    return left;
+  };
+  const known = [record('t1', { sid: 'kept', launchId: 'kept' }), record('t2', { sid: 'current', launchId: 'launch' })];
+  const failedOne = { sid: 'failed', launchId: 'failed-launch' };
+  assert.deepEqual(await list([...known, withLabels(failedOne, ['runtime', 'kind', 'projectPath'])]), kept, 'its ids can be read');
+  assert.deepEqual(await list([...known, withLabels({ launchId: 'failed-launch' }, ['sid'])]),
+    kept.filter(name => name !== 'failed.json'), 'the id its files have can be read');
+  assert.deepEqual(await list([...known, withLabels({ launchId: 'failed-launch' }, [])]), kept.filter(name => name !== 'failed.json'));
+  assert.deepEqual(await list([]), others.sort(), 'herdr-core runs nothing');
+  // What is open in this run, under each id it has.
+  for (const [id, session] of [['kept', {}], ['x', { realSessionId: 'kept' }], ['x', { tools: { launchId: 'kept' } }]]) {
+    assert.deepEqual(await list([], [[id, session]]), [...others, 'kept.json', 'kept.0f3c.json'].sort(), JSON.stringify([id, session]));
+  }
+  const nothingKnown = {
+    'no labels': { address: 't9' },
+    'empty labels': { address: 't9', labels: {} },
+    'labels that cannot be read': { address: 't9', get labels() { throw new Error('no labels'); } },
+    'an empty id': withLabels({ sid: '' }, []),
+    'an id that is not text': withLabels({ sid: 7 }, []),
+    'no id that can be read': withLabels({}, ['sid']),
+    'a launch id that cannot be read': withLabels({ sid: 'failed' }, ['launchId']),
+    'a launch id that is not text': withLabels({ sid: 'failed', launchId: 7 }, []),
+    'an empty launch id': withLabels({ sid: 'failed', launchId: '' }, []),
+    'no record': null,
+  };
+  for (const [what, one] of Object.entries(nothingKnown)) {
+    for (const records of [[one], [...known, one], [one, ...known]]) assert.deepEqual(await list(records), all, what);
+  }
+});
+
+inApp('without the list of what herdr-core runs, nothing is removed', async (world) => {
+  const { fs, path, mcpDir } = world;
+  const files = ['gone.0f3c.json', 'gone.json'];
+  fs.mkdirSync(mcpDir);
+  for (const name of files) fs.writeFileSync(path.join(mcpDir, name), name);
+  const failList = (msg, { fail }) => { if (msg.method !== 'terminal.list') return false; fail('broken', 'no list'); return true; };
+  const starts = {
+    'herdr-core is not there': [{ engine: 'missing' }, 0],
+    'its list fails': [{ engine: 'hc', onCall: failList }, 1],
+    'it speaks another language': [{ engine: 'hc', onCall: (msg, { fail }) => { if (msg.method !== 'events.subscribe') return false; fail('broken', 'no events'); return true; } }, 1],
+  };
+  for (const [what, [options, errors]] of Object.entries(starts)) {
+    const app = await world.start(options);
+    assert.deepEqual([world.files(), app.errors.length], [files, errors], what);
+    assert.notEqual(app.server.url(), '', what);
+    // A file that may be in use is not replaced either.
+    const cli = await app.cli('gone', { mcpEmulation: false });
+    assert.equal((await world.use(cli, 'list_projects')).length, 1, what);
+    assert.equal(fs.readFileSync(path.join(mcpDir, 'gone.json'), 'utf8'), 'gone.json', what);
+    if (options.engine === 'hc' && !app.context.hcEngine) assert.equal(app.ptyOf('gone').address, undefined);
+    await app.exit('gone');
+    world.terminals.length = 0;
+    await app.crash();
+  }
+  world.db.setSetting('global', { terminalEngine: 'inside' });
+  const off = await world.start({ engine: 'hc' });
+  assert.deepEqual([world.files(), off.errors], [files, []], 'herdr-core is turned off');
+  await off.crash();
+  world.db.deleteSetting('global');
+
+  const listed = await world.start({ engine: 'hc' });
+  assert.deepEqual([world.files(), listed.errors], [[], []]);
+});
+
+inApp('the clean-up comes before any call or launch, and an error in it stops nothing', async (world) => {
+  const { fs, path, mcpDir } = world;
+  fs.mkdirSync(mcpDir);
+  fs.writeFileSync(path.join(mcpDir, 'gone.json'), '{}');
+  // What is there when the server starts to listen, and when each launch that waited goes on.
+  const seen = [];
+  const app = await world.start({ engine: 'hc', hold: true, ready: false });
+  const { start } = app.server;
+  app.server.start = (port) => { seen.push(['server', world.files()]); return start(port); };
+  const openings = ['claude', 'codex', 'opencode'].map(runtime => app.open(runtime, { runtime, mcpEmulation: false }));
+  app.hooks = { graph: () => seen.push(['launch', world.files()]) };
+  app.release();
+  for (const opening of openings) assert.equal((await opening).ok, true);
+  assert.deepEqual(seen[0], ['server', []]);
+  assert.deepEqual(seen.filter(([what]) => what === 'launch').map(([, files]) => files.includes('gone.json')), [false, false, false]);
+  assert.deepEqual(app.errors, []);
+  await app.quit();
+
+  // The folder is a link to somebody else's: it is left alone, and the app goes on without files.
+  const theirs = world.at('theirs');
+  fs.mkdirSync(theirs);
+  fs.writeFileSync(path.join(theirs, 'package.json'), '{}');
+  fs.rmSync(mcpDir, { recursive: true });
+  fs.symlinkSync(theirs, mcpDir);
+  const linked = await world.start({ engine: 'hc' });
+  assert.deepEqual([fs.readdirSync(theirs), linked.errors.length], [['package.json'], 1]);
+  assert.notEqual(linked.server.url(), '');
+  assert.deepEqual(world.serversOf(await linked.cli('without')), {});
+  assert.deepEqual([fs.readdirSync(theirs), world.hashOf('without')], [['package.json'], null]);
+});
+
+// --- The environment ---
+
+inApp("no session gets another one's token, whoever set it, and a session's own wins", async (world) => {
+  const { db } = world;
+  const theirs = 'T'.repeat(43);
+  const app = await world.start({ inherited: { SWITCHBOARD_MCP_TOKEN: theirs, Switchboard_Mcp_Token: theirs, USER_VALUE: 'kept' } });
+  const { launchContext } = app.context.projects;
+  app.context.projects.launchContext = (...args) => {
+    const found = launchContext(...args);
+    return found && { ...found, env: { ...found.env, SWITCHBOARD_MCP_TOKEN: theirs, PROJECT_VALUE: 'kept' } };
+  };
+  const { getHarness } = app.context;
+  app.context.getHarness = id => ({ ...getHarness(id), launchEnv: () => ({ SWITCHBOARD_MCP_TOKEN: theirs, HARNESS_VALUE: 'kept' }) });
+
+  for (const on of [true, false]) {
+    db.setSetting('global', { agentSessions: on });
+    for (const [kind, options] of Object.entries({
+      claude: {}, codex: { runtime: 'codex' }, opencode: { runtime: 'opencode' }, terminal: { type: 'terminal' },
+    })) {
+      const label = `${kind}, ${on ? 'on' : 'off'}`;
+      assert.equal((await app.open(label.replace(/\W+/g, '-'), { projectId: 'p1', ...options })).ok, true, label);
+      const { env } = app.started.at(-1);
+      assert.equal(JSON.stringify(app.started.at(-1)).includes(theirs), false, label);
+      const names = Object.keys(env).filter(name => /^switchboard_mcp_token$/i.test(name));
+      assert.deepEqual(names, kind === 'codex' && on ? ['SWITCHBOARD_MCP_TOKEN'] : [], label);
+      if (names.length) assert.equal(app.tokens.resolve(env.SWITCHBOARD_MCP_TOKEN), label.replace(/\W+/g, '-'));
+      assert.equal(env.USER_VALUE, 'kept', label);
+      if (kind !== 'terminal') assert.deepEqual([env.PROJECT_VALUE, env.HARNESS_VALUE], ['kept', 'kept'], label);
+    }
+  }
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('only a Claude session that another one started gets its paths instead of the files it mentions', async (world) => {
+  const { db, folders, fs, path } = world;
+  const NAME = 'CLAUDE_CODE_DISABLE_FILE_MENTIONS';
+  // With the tools and without, and with a value of the user's.
+  for (const inherited of [{}, { [NAME]: '0' }]) {
+    const theirs = inherited[NAME] ?? 'unset';
+    const app = await world.start({ inherited });
+    const { launchContext } = app.context.projects;
+    app.context.projects.launchContext = (...args) => {
+      const found = launchContext(...args);
+      return found && { ...found, env: { ...found.env, ...inherited } };
+    };
+    for (const on of [true, false]) {
+      const name = `${on}-${theirs}`;
+      db.deleteSetting('global');
+      const lead = await app.cli(`lead-${name}`, { projectId: 'p1' });
+      for (const cli of ['claude', 'codex', 'opencode']) {
+        if (!on) app.hooks = { graph: () => db.setSetting('global', { agentSessions: false }) };
+        const child = await world.use(lead, 'start_session', { prompt: 'Read @/etc/hosts', cli });
+        app.hooks = {};
+        db.deleteSetting('global');
+        assert.equal(child.error, undefined, `${cli}, ${name}`);
+        const got = world.runCli(app.started.at(-1));
+        assert.deepEqual([got.mentions, got.args.at(-1)], [cli === 'claude' ? '1' : theirs, 'Task:\nRead @/etc/hosts'], `${cli}, ${name}`);
+        assert.equal(app.started.at(-1).env[NAME], cli === 'claude' ? '1' : inherited[NAME]);
+        if (cli === 'claude') assert.equal('switchboard' in world.serversOf(got), on);
+        if (cli !== 'claude') continue;
+
+        // Nobody else: not who resumes or forks it, nor a window that says it was started by a session.
+        await app.exit(child.sessionId);
+        world.index(child.sessionId);
+        const launch = { launchedBy: 'x', squadId: 'y', squadName: 'z' };
+        const others = {
+          resumed: () => app.open(child.sessionId, { isNew: false }),
+          forked: () => app.open(`fork-${name}`, { forkFrom: child.sessionId }),
+          'forked from the phone': () => app.phone({ mode: 'fork', sessionId: child.sessionId, options: { launch } }),
+          'new, with a launch of its own': () => app.open(`window-${name}`, { projectId: 'p1', launch }),
+          'new from the phone, with a launch of its own': () => app.phone({ mode: 'new', runtime: 'claude', options: { launch } }),
+        };
+        for (const [what, open] of Object.entries(others)) {
+          await open();
+          const { env, args } = app.started.at(-1);
+          assert.deepEqual([world.runCli(app.started.at(-1)).mentions, env[NAME]], [theirs, inherited[NAME]], `${what}, ${name}`);
+          assert.equal(args.join(' ').includes(NAME), false, what);
+        }
+      }
+    }
+    // It is set in the command again after the files that could change it, in their place.
+    fs.writeFileSync(path.join(folders.app, 'local.env.sh'), `${NAME}=0\n`);
+    const lead = await app.cli(`last-${theirs}`, { projectId: 'p1', preLaunchCmd: 'env A=1', mcpEmulation: false });
+    db.setSetting(`project:${folders.app}`, { preLaunchCmd: 'env B=1' });
+    assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it' })).error, undefined);
+    const command = app.started.at(-1).args.at(-1);
+    assert.ok(command.startsWith(`set -a; . '${folders.app}/local.env.sh'; set +a; export ${NAME}='1'; env B=1 ${world.fakeCli} `), command);
+    assert.doesNotMatch(app.started.map(({ env, args }) => [...Object.keys(env), ...args].join(' ')).join(' '), /DISABLE_ATTACHMENTS/);
+    db.deleteSetting(`project:${folders.app}`);
+    fs.rmSync(path.join(folders.app, 'local.env.sh'));
+    assert.deepEqual(app.errors, []);
+    await app.crash();
+  }
+});
+
+for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
+  if (!fs.existsSync(shell)) continue;
+  inApp(`${shell}: no local.env.sh or startup file brings the mentioned files back, and nothing else changes`, (async (world) => {
+    const { folders, fs, path, home } = world;
+    const app = await world.start({ shell: 'SHELL' });
+    const NAME = 'CLAUDE_CODE_DISABLE_FILE_MENTIONS';
+    const lead = await app.cli('lead', { projectId: 'p1' });
+    const file = path.join(folders.app, 'local.env.sh');
+    let count = 0;
+    for (const startup of ['', `export ${NAME}=0\n`]) {
+      for (const name of ['.zshrc', '.profile', '.bash_profile']) fs.writeFileSync(path.join(home, name), startup);
+      for (const [content, theirs] of [[null, startup ? '0' : 'unset'], [`${NAME}=0\n`, '0'], [`export ${NAME}=0\n`, '0'], [`unset ${NAME}\n`, 'unset']]) {
+        fs.rmSync(file, { force: true });
+        if (content) fs.writeFileSync(file, content);
+        const child = await world.use(lead, 'start_session', { prompt: 'Read @x', cli: 'claude' });
+        assert.equal(child.error, undefined);
+        const got = world.runCli(app.started.at(-1));
+        assert.deepEqual([got.failed, got.mentions, got.args.at(-1)], [undefined, '1', 'Task:\nRead @x'], String(content));
+        assert.equal((await world.use(got, 'list_projects')).length, 1, 'its tools work');
+        await app.exit(child.sessionId);
+        world.db.setSessionLaunch(child.sessionId, {}); // no longer one of the lead's
+        // The user's own session has what the files say, as today.
+        count += 1;
+        const own = await app.cli(`own-${count}`, { projectId: 'p1', mcpEmulation: false });
+        assert.equal(own.mentions, theirs, String(content));
+        assert.equal(app.started.at(-1).args.join(' ').includes(`export ${NAME}`), false);
+        await app.exit(`own-${count}`);
+      }
+    }
+    assert.deepEqual(app.errors, []);
+  }).toString().replace('SHELL', shell));
+}
+
+// --- Nothing leaks ---
+
+inApp('a token is only where its CLI finds it', async (world) => {
+  for (const engine of ['inside', 'hc']) {
+    const app = await world.start({ engine });
+    world.setGraph(true);
+    const tokens = new Map();
+    const { issue } = app.tokens;
+    app.tokens.issue = (id) => { const token = issue(id); tokens.set(token, id); return token; };
+    const lead = await app.cli(`${engine}-claude`, { projectId: 'p1' });
+    await app.cli(`${engine}-codex`, { projectId: 'p1', runtime: 'codex' });
+    for (const cli of ['claude', 'codex']) assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli })).error, undefined);
+    await app.phone({ mode: 'new', runtime: 'codex' });
+    for (const id of [...app.activeSessions.keys()]) {
+      // A terminal that is open again is told nothing more.
+      await app.open(id, { isNew: false });
+      if (id.includes('claude')) app.changeId(id, `${id}-new`);
+    }
+    for (const tool of ['list_projects', 'list_sessions']) await world.use(lead, tool);
+    app.hooks = { spawn(_file, _args, options) { throw new Error(JSON.stringify(options)); } };
+    for (const runtime of ['claude', 'codex']) assert.equal((await app.open(`${engine}-failed-${runtime}`, { runtime })).ok, false);
+    app.hooks = {};
+
+    assert.equal(tokens.size, 7);
+    const shown = app.shown();
+    assert.ok(shown.includes('mcp_servers.switchboard.url'), 'the command lines are searched too');
+    for (const [token, id] of tokens) {
+      const failed = id.includes('failed');
+      const started = app.started.find(({ labels }) => [labels.sid, labels.launchId].includes(id));
+      assert.equal(!started, failed, id);
+      const runtime = started?.labels.runtime;
+      assert.equal(shown.includes(token), false, id);
+      assert.deepEqual(world.filesWith(token), runtime === 'claude' ? [`${id}.json`] : [], id);
+      assert.deepEqual(app.started.filter(one => JSON.stringify(one).includes(token)).map(one => one.labels.sid), runtime === 'codex' ? [id] : [], id);
+      if (runtime === 'codex') assert.deepEqual(Object.entries(started.env).filter(([, value]) => value.includes(token)), [['SWITCHBOARD_MCP_TOKEN', token]]);
+    }
+    // herdr-core gets the environment in its request to start a terminal, and nowhere else.
+    if (engine === 'hc') {
+      for (const token of tokens.keys()) {
+        assert.ok(app.core.calls.filter(call => JSON.stringify(call).includes(token)).every(call => call.method === 'terminal.run'));
+      }
+    }
+    for (const id of [...app.activeSessions.keys()]) await app.exit(id);
+    assert.deepEqual([world.files(), world.hashes(), world.locks()], [[], 0, []]);
+    await app.crash();
+    world.terminals.length = 0;
+  }
+});
+
+// --- The server starts again ---
+
+inApp('what a CLI got works again when the app is back on the same port, and not when the port changed', async (world) => {
+  let app = await world.start({ engine: 'hc' });
+  const url = app.server.url();
+  const clis = [await app.cli('claude'), await app.cli('codex', { runtime: 'codex' })];
+  app.changeId('claude', 'branched');
+  for (let i = 0; i < 2; i += 1) {
+    await app.quit();
+    for (const cli of clis) await assert.rejects(world.ask(cli, 'tools/list'));
+    app = await world.start({ engine: 'hc' });
+    assert.equal(app.server.url(), url);
+    for (const cli of clis) {
+      assert.equal((await world.ask(cli, 'tools/list')).tools.length, 6);
+      assert.equal((await world.use(cli, 'list_projects')).length, 1);
+    }
+  }
+  await app.quit();
+
+  const taken = require('node:net').createServer(socket => socket.destroy());
+  await new Promise((resolve) => { taken.listen(Number(new URL(url).port), '127.0.0.1', resolve); });
+  try {
+    app = await world.start({ engine: 'hc' });
+    assert.notEqual(app.server.url(), url);
+    assert.deepEqual([world.files(), world.hashes()], [['claude.json'], 0], 'the file is still in use, its token is not');
+    for (const id of ['branched', 'codex']) await app.exit(id);
+    assert.deepEqual([world.files(), app.errors], [[], []]);
+  } finally { taken.close(); }
+});
