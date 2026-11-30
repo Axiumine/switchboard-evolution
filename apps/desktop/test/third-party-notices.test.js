@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const {
-  decideLicense, licenseTexts, bundledPackages, collectComponents, buildNotices, renderNotices, renderSbom,
+  decideLicense, licenseTexts, bundledPackages, collectComponents, describePackages, buildNotices, renderNotices, renderSbom,
 } = require('../scripts/third-party-notices');
 const extra = require('../scripts/third-party-extra');
 const pkg = require('../package.json');
@@ -92,6 +92,13 @@ test('the app ships its production packages and the ones inside its bundles, not
   assert.deepEqual(components.map(c => [c.name, c.used, c.path]), [
     ['bundled', 'ISC', 'node_modules/bundled'], ['prod', 'MIT', 'node_modules/prod'],
   ]);
+});
+
+test('the packages of any list of places can be described, as the phone app does with its own', (t) => {
+  const appDir = fakeApp(t, { 'node_modules/a': { license: 'MIT' }, 'node_modules/b': { license: 'Beerware' }, 'node_modules/c': { license: 'GPL-3.0-only' } });
+  const components = describePackages({ appDir, places: ['node_modules/a', 'node_modules/b'], extra: noExtra });
+  assert.deepEqual(components.map(c => [c.name, c.used, c.texts.length]), [['a', 'MIT', 1], ['b', 'Beerware', 1]]);
+  assert.throws(() => describePackages({ appDir, places: ['node_modules/c'], extra: noExtra }), /c: GPL-3\.0-only/);
 });
 
 test('a package the lockfile names but this computer does not install is not shipped', (t) => {

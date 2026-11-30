@@ -81,6 +81,7 @@ function computerRows({ desktop, routes, hello, offline, mobileVersion, keepAliv
     { id: 'desktop-version', title: COMPUTER.desktopVersion, description: desktopVersionText(hello?.appVersion) },
     { id: 'mobile-version', title: COMPUTER.mobileVersion, description: mobileVersionText(mobileVersion) },
     { id: 'source', title: COMPUTER.source, description: COMPUTER.sourceAddress },
+    { id: 'licenses', title: COMPUTER.licenses, description: COMPUTER.licensesHelp },
     !!hello && { id: 'device', title: COMPUTER.device, description: hello.deviceName },
     { id: 'addresses', title: COMPUTER.addresses, description: addressesText(desktop) },
     { id: 'paired', title: COMPUTER.paired, description: pairedText(desktop) },
