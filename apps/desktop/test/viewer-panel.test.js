@@ -53,6 +53,7 @@ function setup(options = {}) {
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/json-reader.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/markdown-links.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/terminal-zoom.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/viewer-panel.js'), 'utf8'), context);
   const writes = [];
   const panel = new context.window.ViewerPanel(element(), {
@@ -329,6 +330,63 @@ test('A− and A+ size the text one pixel a step, within bounds, remembered for 
   // Another editor opened later starts at the size chosen.
   const other = new context.window.ViewerPanel(toolbar.el, { language: 'auto' });
   assert.equal(other.container.style['--viewer-font-step'], '-4');
+});
+
+test('Ctrl + wheel over the editor or the Markdown preview sizes the text, a plain wheel scrolls', () => {
+  const { panel, stored, context } = setup();
+  context.window.marked = { parse: text => text };
+  panel.open('Notes', '/notes.md', '# Notes');
+  let time = 1000;
+  const wheel = (target, fields) => {
+    const event = {
+      deltaY: -120, deltaMode: 0, timeStamp: time += 1000, ctrlKey: false, metaKey: false,
+      prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}, ...fields,
+    };
+    target.wheel(event);
+    return event.prevented;
+  };
+  // The test runs as a Mac: Cmd zooms too.
+  assert.equal(wheel(panel.editorEl, { ctrlKey: true }), true);
+  assert.equal(wheel(panel.editorEl, { metaKey: true }), true);
+  assert.equal(panel.container.style['--viewer-font-step'], '2');
+  assert.equal(wheel(panel.editorEl, {}), false);
+  panel._togglePreview();
+  assert.equal(wheel(panel.previewEl, { ctrlKey: true, deltaY: 120 }), true);
+  assert.equal(wheel(panel.previewEl, {}), false);
+  assert.equal(panel.container.style['--viewer-font-step'], '1');
+  assert.equal(stored.get('viewerFontStep'), '1');
+  // A preview that does not follow the text size keeps its wheel.
+  panel.open('Image', '/image.png', undefined, { previewType: 'image', mimeType: 'image/png', base64: 'AAEC' });
+  assert.equal(wheel(panel.previewEl, { ctrlKey: true }), false);
+  assert.equal(panel.container.style['--viewer-font-step'], '1');
+});
+
+test('the Markdown preview stays where it is read when the text changes size', async () => {
+  const { panel, toolbar, context } = setup();
+  context.window.marked = { parse: text => text };
+  panel.open('Notes', '/notes.md', '# Notes');
+  panel._togglePreview();
+  const view = panel.previewEl;
+  const step = () => Number(panel.container.style['--viewer-font-step']);
+  // Two blocks, 100 pixels high each and 50 more at each step of the text.
+  const block = index => ({
+    getBoundingClientRect() {
+      const height = 100 + 50 * step();
+      const top = index * height - view.scrollTop;
+      return { top, height, bottom: top + height };
+    },
+  });
+  view.getBoundingClientRect = () => ({ top: 0 });
+  view.children = [block(0), block(1)];
+  // A quarter of the second block is above the view.
+  view.scrollTop = 125;
+  await toolbar.fontLargerBtn.click();
+  await toolbar.fontLargerBtn.click();
+  assert.equal(view.scrollTop, 250);
+  // At the top it stays at the top.
+  view.scrollTop = 0;
+  await toolbar.fontSmallerBtn.click();
+  assert.equal(view.scrollTop, 0);
 });
 
 test('with autosave an edit is saved once the typing stops, quietly, and never a loaded text', async () => {
