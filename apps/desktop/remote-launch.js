@@ -26,8 +26,13 @@ function createSessionLauncher({ openTerminal, effectiveSettings, sessionConfig,
    * projectId, trackId, runtime ('claude'|'codex'|'terminal'), initialPrompt,
    * options, planItem { file, itemText }, scheduleId }. Resolves { sessionId }
    * or { error }.
+   *
+   * `trusted` comes from code in the main process, never from a client:
+   * { launch: { launchedBy, squadId, squadName } } says which session started
+   * this one. The spec's own `options.launch` is dropped, so a phone cannot
+   * make a session look like another's child.
    */
-  async function launch(spec) {
+  async function launch(spec, trusted = {}) {
     const mode = spec.mode;
     let sessionId;
     let projectPath;
@@ -70,6 +75,9 @@ function createSessionLauncher({ openTerminal, effectiveSettings, sessionConfig,
     } else {
       return { error: `Unknown launch mode: ${mode}` };
     }
+
+    delete options.launch;
+    if (trusted?.launch && options.type !== 'terminal') options.launch = { ...trusted.launch };
 
     // Nobody may be at the desktop to review a diff: Claude asks for
     // permission in the terminal instead, where the phone can answer.

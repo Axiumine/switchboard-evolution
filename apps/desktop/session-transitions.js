@@ -7,7 +7,7 @@ const fs = require('fs');
  */
 const { emit } = require('./broadcast');
 
-let PROJECTS_DIR, activeSessions, log, rekeyMcpServer, copySessionAssignment;
+let PROJECTS_DIR, activeSessions, log, rekeyMcpServer, copySessionAssignment, rekeySessionLaunch;
 
 function init(ctx) {
   PROJECTS_DIR = ctx.PROJECTS_DIR;
@@ -17,6 +17,9 @@ function init(ctx) {
   // A fork inherits its parent's project and track (db.js). Optional so the
   // tests that exercise detection alone need not provide it.
   copySessionAssignment = ctx.copySessionAssignment || null;
+  // Who launched the session, its squad and its token belong to the launch,
+  // not to the session a fork starts from (db.js). Optional for the same reason.
+  rekeySessionLaunch = ctx.rekeySessionLaunch || null;
 }
 
 // --- Fork / plan-accept detection ---
@@ -195,6 +198,9 @@ function detectSessionTransitions(folder) {
             const copied = copySessionAssignment(sessionId, newId);
             if (!copied && session.forkFrom) copySessionAssignment(session.forkFrom, newId);
           } catch (err) { log.error?.('[session-transition] assignment copy failed', err); }
+        }
+        if (rekeySessionLaunch) {
+          try { rekeySessionLaunch(sessionId, newId); } catch (err) { log.error?.('[session-transition] launch move failed', err); }
         }
         emit('session-forked', sessionId, newId);
         break; // Only one transition per session per flush

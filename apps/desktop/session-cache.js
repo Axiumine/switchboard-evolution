@@ -591,6 +591,11 @@ function buildProjectsFromCache(showArchived) {
       // clock chip with the schedule's name and the time it fired.
       scheduleId: meta?.scheduleId || null,
       scheduledAt: meta?.scheduledAt || null,
+      // Launched by another session (session-control.js): the row shows whose
+      // and the name it has in its squad. The squad id and the token hash stay
+      // in the database.
+      launchedBy: meta?.launchedBy || null,
+      squadName: meta?.squadName || null,
     };
     if (!showArchived && s.archived) continue;
     if (!projectMap.has(row.projectPath)) {
@@ -691,6 +696,8 @@ function buildProjectsFromCache(showArchived) {
       trackId: session.trackId || meta?.trackId || null,
       scheduleId: meta?.scheduleId || null,
       scheduledAt: meta?.scheduledAt || null,
+      launchedBy: meta?.launchedBy || null,
+      squadName: meta?.squadName || null,
     });
     listed.add(sessionId);
   }

@@ -154,7 +154,7 @@ const {
   upsertSearchEntries, updateSearchTitle, deleteSearchSession, deleteSearchFolder, deleteSearchType,
   searchByType, isSearchIndexPopulated, searchFtsRecreated,
   getSetting, setSetting, deleteSetting,
-  copySessionAssignment, moveSessionAssignment, rekeyPlanLinks,
+  copySessionAssignment, moveSessionAssignment, rekeyPlanLinks, rekeySessionLaunch,
   closeDb,
 } = require('./db');
 const dbModule = require('./db');
@@ -4071,6 +4071,14 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       log.error('[schedule] could not record the run', err);
     }
   }
+  // Started by another session: which one, and its squad. Only code in this
+  // process sets `launch` (remote-launch.js drops a client's). No project is
+  // needed: a session in a plain folder can be launched too.
+  if (startFresh && !isPlainTerminal && sessionOptions?.launch) {
+    try { projects.recordSessionLaunch(sessionId, sessionOptions.launch); } catch (err) {
+      log.error('[session-control] could not record the launch', err);
+    }
+  }
   // A resumed project session is a project session too, for the plan watcher.
   if (!isPlainTerminal && !session.projectId) {
     const meta = getMeta(session.realSessionId || sessionId);
@@ -4219,7 +4227,7 @@ subagentSweepTimer.unref?.();
 
 // Session transitions → session-transitions.js
 const sessionTransitions = require('./session-transitions');
-sessionTransitions.init({ PROJECTS_DIR, activeSessions, log, rekeyMcpServer, copySessionAssignment });
+sessionTransitions.init({ PROJECTS_DIR, activeSessions, log, rekeyMcpServer, copySessionAssignment, rekeySessionLaunch });
 const { detectSessionTransitions } = sessionTransitions;
 
 // --- fs.watch on projects directory ---
@@ -4335,6 +4343,8 @@ function resolvePendingLaunches(candidatePaths, harnessId = null) {
         } catch (err) { log.error('[projects] assignment move failed', err); }
       }
       try { dbModule.rekeyScheduleSession(tempId, realId); } catch (err) { log.error('[schedule] rekey failed', err); }
+      // Who launched it, its squad and its token follow it, and so do its children.
+      try { dbModule.rekeySessionLaunch(tempId, realId); } catch (err) { log.error('[session-control] launch rekey failed', err); }
       emit('session-detected', tempId, realId);
       break;
     }

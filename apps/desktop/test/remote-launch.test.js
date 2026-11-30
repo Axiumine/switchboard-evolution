@@ -110,3 +110,51 @@ test('running a schedule now starts it as the window does, with its own options'
   assert.deepEqual([options.initialPrompt, options.scheduleId, options.projectId, options.trackId], ['Check the build', 'nightly', 'proj', 't1']);
   assert.deepEqual(await launcher.runSchedule('missing'), { error: 'Schedule not found' });
 });
+
+test('a trusted caller sets the launch, a phone cannot', async () => {
+  const { launcher, opened } = setup();
+  await launcher.launch({ mode: 'new', projectPath: '/p/app', options: { launch: { launchedBy: 'x' } } });
+  assert.equal(opened[0][3].launch, undefined);
+  await launcher.launch({ mode: 'new', projectPath: '/p/app' }, { launch: { launchedBy: 'p1' } });
+  assert.equal(opened[1][3].launch.launchedBy, 'p1');
+});
+
+test('a launch in the options of a spec is dropped in every mode, without changing the caller\'s object', async () => {
+  const { launcher, opened } = setup();
+  for (const spec of [
+    { mode: 'new', projectPath: '/p/app', options: { model: 'opus', launch: { launchedBy: 'x' } } },
+    { mode: 'resume', sessionId: 'claude-1', options: { model: 'opus', launch: { launchedBy: 'x' } } },
+    { mode: 'fork', sessionId: 'claude-1', options: { model: 'opus', launch: { launchedBy: 'x' } } },
+  ]) {
+    const before = JSON.stringify(spec);
+    await launcher.launch(spec);
+    assert.equal(JSON.stringify(spec), before, `${spec.mode}: the caller's spec is left as it was`);
+    assert.deepEqual(spec.options.launch, { launchedBy: 'x' });
+  }
+  assert.equal(opened.length, 3);
+  for (const call of opened) {
+    assert.equal(Object.hasOwn(call[3], 'launch'), false);
+    assert.equal(call[3].model, 'opus', 'the other options stay');
+  }
+});
+
+test('a trusted launch wins over one smuggled in the options, and reaches a fork', async () => {
+  const { launcher, opened } = setup();
+  await launcher.launch({ mode: 'fork', sessionId: 'claude-1', options: { launch: { launchedBy: 'evil' } } }, { launch: { launchedBy: 'p1', squadId: 's', squadName: 'n' } });
+  assert.deepEqual(opened[0][3].launch, { launchedBy: 'p1', squadId: 's', squadName: 'n' });
+  assert.equal(opened[0][2], true);
+});
+
+test('without a trusted launch the options carry none', async () => {
+  const { launcher, opened } = setup();
+  await launcher.launch({ mode: 'new', projectPath: '/p/app' });
+  await launcher.launch({ mode: 'new', projectPath: '/p/app' }, {});
+  await launcher.launch({ mode: 'new', projectPath: '/p/app' }, null);
+  for (const call of opened) assert.equal(Object.hasOwn(call[3], 'launch'), false);
+});
+
+test('a plain terminal gets no launch', async () => {
+  const { launcher, opened } = setup();
+  await launcher.launch({ mode: 'new', projectPath: '/p/app', runtime: 'terminal' }, { launch: { launchedBy: 'p1' } });
+  assert.deepEqual(opened[0][3], { type: 'terminal' });
+});

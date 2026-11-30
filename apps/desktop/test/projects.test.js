@@ -84,6 +84,7 @@ function makeFakeDb({ global = {} } = {}) {
       for (const r of rows.schedules) if (r.trackId === id) r.trackId = null;
     },
     setSessionAssignment: (sessionId, projectId, trackId) => { rows.meta.set(sessionId, { projectId, trackId }); },
+    setSessionLaunch: (sessionId, launch) => { rows.launches = rows.launches || []; rows.launches.push([sessionId, { ...launch }]); },
     insertPlanLink: (row) => { rows.links = rows.links || []; rows.links.push({ ...row }); },
     listPlanLinks: (projectId) => (rows.links || []).filter(l => l.projectId === projectId),
   };
@@ -508,6 +509,35 @@ test('recordLaunchAssignment ignores unknown projects and mismatched tracks', as
     assert.equal(projects.recordLaunchAssignment('s1', {}), null);
     assert.deepEqual(projects.recordLaunchAssignment('s1', { projectId: project.id, trackId: 'trk' }), { projectId: project.id, trackId: null });
     assert.deepEqual(t.db.rows.meta.get('s1'), { projectId: project.id, trackId: null });
+  } finally { t.cleanup(); }
+});
+
+test('a launch records its parent and squad', () => {
+  const t = setup();
+  try {
+    assert.equal(projects.recordSessionLaunch('child', { launchedBy: 'parent', squadId: 'sq1', squadName: 'codex-1' }), true);
+    assert.deepEqual(t.db.rows.launches, [['child', { launchedBy: 'parent', squadId: 'sq1', squadName: 'codex-1' }]]);
+  } finally { t.cleanup(); }
+});
+
+test('the first session of a squad has no parent and is recorded all the same', () => {
+  const t = setup();
+  try {
+    assert.equal(projects.recordSessionLaunch('first', { squadId: 'sq1', squadName: 'claude-1' }), true);
+    assert.deepEqual(t.db.rows.launches, [['first', { launchedBy: null, squadId: 'sq1', squadName: 'claude-1' }]]);
+  } finally { t.cleanup(); }
+});
+
+test('a launch without a session id or without any value is not recorded', () => {
+  const t = setup();
+  try {
+    assert.equal(projects.recordSessionLaunch('', { launchedBy: 'parent' }), false);
+    assert.equal(projects.recordSessionLaunch(null, { launchedBy: 'parent' }), false);
+    assert.equal(projects.recordSessionLaunch('s', {}), false);
+    assert.equal(projects.recordSessionLaunch('s', { launchedBy: '', squadId: null }), false);
+    assert.equal(projects.recordSessionLaunch('s'), false);
+    assert.equal(projects.recordSessionLaunch('s', 'parent'), false);
+    assert.equal(t.db.rows.launches, undefined);
   } finally { t.cleanup(); }
 });
 

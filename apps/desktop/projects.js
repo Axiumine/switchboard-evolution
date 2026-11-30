@@ -1876,6 +1876,22 @@ function recordLaunchAssignment(sessionId, options) {
   return { projectId, trackId };
 }
 
+/**
+ * Called from open-terminal for a brand-new session that a session launched
+ * (the options' `launch`, set only by code in the main process). A squad's
+ * first session has a squad but no parent, so any one value is enough.
+ * Returns whether something was recorded.
+ */
+function recordSessionLaunch(sessionId, launch) {
+  if (!sessionId) return false;
+  const launchedBy = launch?.launchedBy || null;
+  const squadId = launch?.squadId || null;
+  const squadName = launch?.squadName || null;
+  if (!launchedBy && !squadId && !squadName) return false;
+  db.setSessionLaunch(sessionId, { launchedBy, squadId, squadName });
+  return true;
+}
+
 // --- The tree ---
 
 /** The project whose root contains cwd, or null. Explicit filing beats this. */
@@ -2538,6 +2554,6 @@ module.exports = {
   createTrack, updateTrack, deleteTrack,
   listSchedules, createSchedule, updateSchedule, deleteSchedule, resolveScheduleLaunch, resolveScheduleContext,
   dueSchedules, missedSchedules, recordScheduleRun, importLegacySchedules, schedulePausedReason,
-  assignSession, recordLaunchAssignment,
+  assignSession, recordLaunchAssignment, recordSessionLaunch,
   projectForCwd, buildProjectTree,
 };

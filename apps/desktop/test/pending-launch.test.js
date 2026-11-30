@@ -19,7 +19,7 @@ function harness() {
     }),
     log: { info() {}, error() {} },
     moveSessionAssignment() {}, rekeyPlanLinks() {},
-    dbModule: { rekeyScheduleSession() {} },
+    dbModule: { rekeyScheduleSession() {}, rekeySessionLaunch: (...args) => calls.push(['rekeySessionLaunch', ...args]) },
     rekeyMcpServer: (...args) => calls.push(['rekeyMcpServer', ...args]),
     emit: (...args) => calls.push(args),
   });
@@ -33,7 +33,16 @@ test('a fork that finds its transcript moves everything to its real id, its IDE 
   assert.equal(session.realSessionId, 'real-id');
   assert.equal(context.activeSessions.get('real-id'), session);
   // Diffs the CLI opens afterwards carry the id the window and phones know.
-  assert.deepEqual(calls, [['rekeyMcpServer', 'temp-id', 'real-id'], ['session-detected', 'temp-id', 'real-id']]);
+  assert.deepEqual(calls, [['rekeyMcpServer', 'temp-id', 'real-id'], ['rekeySessionLaunch', 'temp-id', 'real-id'], ['session-detected', 'temp-id', 'real-id']]);
+});
+
+test('a launch that fails to move its parent link does not stop the session from being detected', () => {
+  const { context, session, calls } = harness();
+  context.dbModule.rekeySessionLaunch = () => { throw new Error('locked'); };
+  context.dbModule.rekeyScheduleSession = (...args) => calls.push(['rekeyScheduleSession', ...args]);
+  context.resolvePendingLaunches(['/transcripts/real-id.jsonl']);
+  assert.equal(session.realSessionId, 'real-id');
+  assert.deepEqual(calls.map(c => c[0]), ['rekeyMcpServer', 'rekeyScheduleSession', 'session-detected']);
 });
 
 // --- OpenCode: the id it was started on is what to look for ---
@@ -57,7 +66,7 @@ test('an OpenCode launch is re-keyed onto the id it was started on once OpenCode
     DEFAULT_HARNESS: 'claude',
     log: { info() {}, error() {} },
     moveSessionAssignment() {}, rekeyPlanLinks() {},
-    dbModule: { rekeyScheduleSession() {} },
+    dbModule: { rekeyScheduleSession() {}, rekeySessionLaunch() {} },
     rekeyMcpServer() {},
     emit: (...args) => calls.push(args),
   });
