@@ -627,7 +627,7 @@ async function startWholeApp(root, home) {
     isWslShell: shells.isWslShell, shellArgs: shells.shellArgs, quoteArgvForShell: shells.quoteArgvForShell, envSourcePrefix: shells.envSourcePrefix,
     envExportPrefix: shells.envExportPrefix,
     resolveShell: () => ({ id: 'test', path: '/bin/zsh' }), effectiveShellProfileId: () => 'test',
-    claimSessionId: quiet, notifyRendererProjectsChanged: quiet, shutdownMcpServer: quiet,
+    claimSessionId: quiet, notifyRendererProjectsChanged: quiet, closeMcpServer: quiet,
     createTerminalActivity: () => ({ feedData: () => null }), startTerminalActivitySweep: quiet,
     terminalFanout: { feed: quiet }, sessionWindows: { takeOwnership: quiet, reattach: quiet },
     knowledge: { sessionLaunch: () => ({}), sessionEnded: quiet },

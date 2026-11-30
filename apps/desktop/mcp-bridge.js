@@ -18,6 +18,9 @@ const IDE_DIR = path.join(os.homedir(), '.claude', 'ide');
 
 // sessionId → ServerEntry
 const servers = new Map();
+// Every entry that is still open. One can be only here: when a session starts
+// again before its old process has exited, its id leads to the new server.
+const openEntries = new Set();
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -383,17 +386,15 @@ async function startMcpServer(sessionId, workspaceFolders, log) {
   });
 
   servers.set(sessionId, entry);
+  openEntries.add(entry);
   log.info(`[mcp] session=${sessionId} server started on port ${port}`);
 
   return { port, authToken };
 }
 
-/**
- * Shut down the MCP server for a session.
- */
-function shutdownMcpServer(sessionId) {
-  const entry = servers.get(sessionId);
-  if (!entry) return;
+function closeEntry(entry) {
+  openEntries.delete(entry);
+  if (servers.get(entry.sessionId) === entry) servers.delete(entry.sessionId);
 
   // Resolve all pending diffs
   for (const [, pending] of entry.pendingDiffs) {
@@ -411,17 +412,31 @@ function shutdownMcpServer(sessionId) {
 
   // Delete lock file
   try { fs.unlinkSync(entry.lockFilePath); } catch {}
+}
 
-  servers.delete(sessionId);
+/**
+ * Shut down the MCP server for a session.
+ */
+function shutdownMcpServer(sessionId) {
+  const entry = servers.get(sessionId);
+  if (entry) closeEntry(entry);
+}
+
+/**
+ * Close one server, as startMcpServer returned it, and no other: its session's
+ * id may be another session's by now. Nothing happens if it is already closed.
+ */
+function closeMcpServer(server) {
+  for (const entry of openEntries) {
+    if (entry.authToken === server?.authToken) closeEntry(entry);
+  }
 }
 
 /**
  * Shut down all MCP servers (app quit).
  */
 function shutdownAll() {
-  for (const sessionId of servers.keys()) {
-    shutdownMcpServer(sessionId);
-  }
+  for (const entry of openEntries) closeEntry(entry);
 }
 
 /**
@@ -496,6 +511,7 @@ function cleanStaleLockFiles(log) {
 module.exports = {
   startMcpServer,
   shutdownMcpServer,
+  closeMcpServer,
   shutdownAll,
   resolvePendingDiff,
   listPendingDiffs,

@@ -19,15 +19,29 @@ const log = { info() {}, debug() {}, warn() {}, error() {} };
 const events = [];
 addSink((channel, args) => { if (channel.startsWith('mcp-')) events.push([channel, ...args]); });
 
+// A server or a client that a failed test leaves open would keep this file from ending.
+const opened = new Set();
+const clients = new Set();
+const { createServer } = http;
+http.createServer = (...args) => {
+  const server = createServer(...args);
+  opened.add(server);
+  return server;
+};
+
 after(() => {
   bridge.shutdownAll();
+  for (const ws of clients) ws.terminate();
+  for (const server of opened) server.close();
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-/** A Claude CLI connected to a session's MCP server. */
+/** A Claude CLI connected to a session's MCP server (`server`). */
 async function cli(sessionId) {
-  const { port, authToken } = await bridge.startMcpServer(sessionId, [home], log);
+  const server = await bridge.startMcpServer(sessionId, [home], log);
+  const { port, authToken } = server;
   const ws = new WebSocket(`ws://127.0.0.1:${port}`, 'mcp', { headers: { 'x-claude-code-ide-authorization': authToken } });
+  clients.add(ws);
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
   const replies = new Map();
   ws.on('message', (data) => {
@@ -41,7 +55,7 @@ async function cli(sessionId) {
     ws.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }));
     return reply;
   };
-  return { call, close: () => ws.close() };
+  return { server, call, close: () => ws.close() };
 }
 
 const until = async (check) => {
@@ -107,13 +121,6 @@ test('a server whose lock file cannot be written does not stay open', async (t) 
   const ideDir = path.join(home, '.claude', 'ide');
   const before = fs.readdirSync(ideDir);
   let port = null;
-  // One that stays open would keep this file from ending.
-  const { createServer } = http;
-  t.mock.method(http, 'createServer', (...args) => {
-    const server = createServer(...args);
-    t.after(() => server.close());
-    return server;
-  });
   t.mock.method(fs, 'writeFileSync', (file, text, ...rest) => {
     port = Number(path.basename(String(file), '.lock'));
     writeFileSync(file, text.slice(0, 10), ...rest);
@@ -130,4 +137,74 @@ test('a server whose lock file cannot be written does not stay open', async (t) 
     new Promise((resolve) => { setTimeout(resolve, 4000, 'not in time').unref(); }),
   ]);
   assert.equal(outcome, 'ECONNREFUSED');
+});
+
+test('two servers of one session id: each closes by itself, and only once', async () => {
+  const ideDir = path.join(home, '.claude', 'ide');
+  const locks = () => fs.readdirSync(ideDir).sort();
+  const start = id => bridge.startMcpServer(id, [home], log);
+  const locksOf = (...servers) => servers.map(({ port }) => `${port}.lock`).sort();
+
+  // The second one started before the first one's session had ended.
+  const [first, second] = [await start('s-same'), await start('s-same')];
+  assert.deepEqual(locks(), locksOf(first, second));
+  bridge.closeMcpServer(first);
+  bridge.closeMcpServer(first);
+  assert.deepEqual(locks(), locksOf(second), "the second one is still the id's");
+  bridge.rekeyMcpServer('s-same', 's-moved');
+  bridge.shutdownMcpServer('s-same');
+  assert.deepEqual(locks(), locksOf(second));
+  bridge.closeMcpServer(second);
+  assert.deepEqual(locks(), []);
+
+  // In the other order, and by id.
+  const [third, fourth] = [await start('s-same'), await start('s-same')];
+  bridge.shutdownMcpServer('s-same');
+  bridge.shutdownMcpServer('s-same');
+  assert.deepEqual(locks(), locksOf(third), 'by its id, only the one that has it now');
+  for (const none of [null, undefined, fourth]) bridge.closeMcpServer(none);
+  assert.deepEqual(locks(), locksOf(third));
+
+  // When the app quits, every one closes.
+  await start('s-same');
+  await start('s-other');
+  assert.equal(locks().length, 3);
+  bridge.shutdownAll();
+  assert.deepEqual(locks(), []);
+  bridge.closeMcpServer(third);
+});
+
+test('an older server that closes takes nothing from the server that has its id now, nor from one on its port', async () => {
+  events.length = 0;
+  const file = path.join(home, 'twice.js');
+  const pending = () => bridge.listPendingDiffs().map(diff => [diff.sessionId, diff.diffId]);
+  const older = await cli('s-twice');
+  const newer = await cli('s-twice');
+  const reply = newer.call('openDiff', diffArgs(file));
+  await until(() => events.length === 1);
+  const [, , diffId] = events[0];
+
+  bridge.closeMcpServer(older.server);
+  assert.deepEqual(pending(), [['s-twice', diffId]]);
+  bridge.rekeyMcpServer('s-twice', 's-twice-next');
+  assert.equal(bridge.resolvePendingDiff('s-twice-next', diffId, 'reject', null), true, 'it can still be answered, also under a new id');
+  assert.deepEqual((await reply).result, { content: [{ type: 'text', text: 'DIFF_REJECTED' }] });
+
+  // Once closed, a server's id leads nowhere: a change of id brings nothing back.
+  bridge.closeMcpServer(newer.server);
+  events.length = 0;
+  const live = await cli('s-live');
+  live.call('openDiff', diffArgs(file));
+  await until(() => events.length === 1);
+  bridge.rekeyMcpServer('s-twice-next', 's-live');
+  assert.deepEqual(pending(), [['s-live', events[0][2]]]);
+
+  // Another server may have got its port, and its lock file has the same name.
+  const lock = path.join(home, '.claude', 'ide', `${older.server.port}.lock`);
+  fs.writeFileSync(lock, 'of another server');
+  bridge.closeMcpServer(older.server);
+  bridge.shutdownAll();
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'of another server');
+  fs.rmSync(lock);
+  for (const client of [older, newer, live]) client.close();
 });

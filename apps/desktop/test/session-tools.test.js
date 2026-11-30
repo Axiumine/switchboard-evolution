@@ -284,7 +284,10 @@ printf '%s\\0' "$@"
 
     sessionCache.init({ PROJECTS_DIR: projectsDir, activeSessions: app.activeSessions, log, db });
     projects.init({ db, log, buildProjectsFromCache: sessionCache.buildProjectsFromCache });
-    removers.push(broadcast.addSink((...event) => app.events.push(event)));
+    removers.push(broadcast.addSink((...event) => {
+      app.events.push(event);
+      app.onEvent?.(...event);
+    }));
     const context = vm.createContext({
       require: name => (name.startsWith('./') ? load(name) : require(name)),
       path, os, process, console: { log: quiet, error: quiet }, log,
@@ -323,7 +326,7 @@ printf '%s\\0' "$@"
       shutdownAllMcp: bridge.shutdownAll,
       knowledge: {
         sessionLaunch(...args) { app.hooks.graph?.(); return knowledge.sessionLaunch(...args); },
-        sessionEnded: quiet, startWatching: quiet, stopWatching: quiet,
+        sessionEnded: projectId => app.hooks.ended?.(projectId), startWatching: quiet, stopWatching: quiet,
       },
       // The terminals
       pty: {
@@ -1221,7 +1224,7 @@ for (const engine of ['inside', 'hc']) {
           ? [`${id}-branch`, renewed, oldFile, newFile] : [id, old, newFile, oldFile];
         await app.exit(ends);
         assert.deepEqual([world.fs.existsSync(endsFile), world.fs.existsSync(staysFile), world.hashes()], [false, true, 1], label);
-        assert.equal((await world.ask(stays, 'tools/list')).tools.length, 6, label);
+        assert.equal(await callsAs(stays), first === 'the old one' ? id : `${id}-branch`, label);
         assert.deepEqual(app.errors, [], label);
         const rest = [...world.terminals];
         for (const { address } of rest) await app.endTerminal(address);
@@ -1252,14 +1255,13 @@ inApp('an exit that comes after the same session was started again takes nothing
     oldPty.exit({ exitCode: 0, signal: 1 });
     oldPty.exit({ exitCode: 0, signal: 1 });
     assert.deepEqual(world.serversOf(renewed), before, runtime);
-    assert.equal((await world.ask(renewed, 'tools/list')).tools.length, 6, runtime);
+    assert.equal((await world.use(renewed, 'list_projects')).length, 1, runtime);
     assert.equal(world.hashOf(runtime), tools.tokenHash, runtime);
     assert.equal(world.files().length, runtime === 'claude' ? 1 : 0, "the old one's file is gone");
     if (runtime === 'codex') assert.equal(await world.ask(old, 'tools/list'), 401);
 
     newPty.exit();
-    assert.deepEqual([world.files(), world.hashes()], [[], 0], runtime);
-    app.activeSessions.clear();
+    assert.deepEqual([world.files(), world.hashes(), app.activeSessions.size], [[], 0, 0], runtime);
 
     // Right after a normal exit, its name is free.
     for (let i = 0; i < 2; i += 1) {

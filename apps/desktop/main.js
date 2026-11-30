@@ -48,7 +48,7 @@ const os = require('os');
 const pty = require('node-pty');
 const log = require('electron-log');
 // getFolderIndexMtimeMs moved to session-cache.js
-const { startMcpServer, shutdownMcpServer, shutdownAll: shutdownAllMcp, resolvePendingDiff, listPendingDiffs, rekeyMcpServer, cleanStaleLockFiles } = require('./mcp-bridge');
+const { startMcpServer, closeMcpServer, shutdownAll: shutdownAllMcp, resolvePendingDiff, listPendingDiffs, rekeyMcpServer, cleanStaleLockFiles } = require('./mcp-bridge');
 const { fetchAndTransformUsage } = require('./claude-auth');
 const { runStatsCommand, refreshStatsCache } = require('./stats-refresh');
 const { readHead } = require('./jsonl-scan');
@@ -3592,6 +3592,9 @@ function wireSessionPty(sessionId, session, harness) {
   const ptyProcess = session.pty;
   ptyProcess.onData(data => {
     const currentId = session.realSessionId || sessionId;
+    // What an old process writes until its end, and the end itself (below), are
+    // not those of the session that has its id now.
+    if (isAnothersId(currentId, session)) return;
 
     // Prompt marks for a plain terminal. Cheap on every chunk: the parse
     // returns immediately unless the chunk actually contains an OSC 133.
@@ -3742,8 +3745,7 @@ function wireSessionPty(sessionId, session, harness) {
     // A `lost` one may still be running in herdr-core, and need them (hc-engine.js).
     if (!lost) endTools(session.tools);
     // Clean up MCP server
-    const mcpId = session.realSessionId || sessionId;
-    shutdownMcpServer(mcpId);
+    closeMcpServer(session.mcpServer);
     session.mcpServer = null;
 
     const realId = session.realSessionId || sessionId;
@@ -3752,21 +3754,35 @@ function wireSessionPty(sessionId, session, harness) {
     // A signal kill reports exitCode 0, so pass the signal and the
     // stop-session flag along rather than making it guess from the code.
     const stopRequested = !!session.stopRequested;
+    const sendExit = (id) => {
+      if (!isAnothersId(id, session)) emit('process-exited', id, exitCode, signal, stopRequested);
+    };
     if (!appIsQuitting) {
-      emit('process-exited', realId, exitCode, signal, stopRequested);
+      sendExit(realId);
       // If a fork/plan-accept transition re-keyed this session under realId
       // but the PTY exited before transition detection ran, also notify the
       // renderer for the original sessionId so it doesn't stay stuck as "Running".
-      if (realId !== sessionId && activeSessions.has(sessionId)) {
-        emit('process-exited', sessionId, exitCode, signal, stopRequested);
-      }
+      if (realId !== sessionId && activeSessions.has(sessionId)) sendExit(sessionId);
     }
-    activeSessions.delete(realId);
     // Clean up the original key too in case transition detection hasn't run yet
-    activeSessions.delete(sessionId);
+    for (const id of [realId, sessionId]) {
+      if (activeSessions.get(id) === session) activeSessions.delete(id);
+    }
     // What the session wrote in the project folder (plans, notes) gets into its graph.
     if (!appIsQuitting && session.projectId) knowledge.sessionEnded(session.projectId);
   });
+}
+
+/**
+ * Does another live session have this id, as its key or as its real one? A
+ * session can be opened again under the id that a /branch of it left, or after
+ * the last window closed, while its first process is still there.
+ */
+function isAnothersId(id, session) {
+  for (const [key, other] of activeSessions) {
+    if (other !== session && !other.exited && (key === id || other.realSessionId === id)) return true;
+  }
+  return false;
 }
 
 /** A session's PTY: in herdr-core when it runs, else node-pty. `labels` let a later start find it. */
@@ -4241,7 +4257,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
   // Nothing this launch made may stay when its session does not start.
   const undoLaunch = () => {
     endTools(given?.tools);
-    if (mcpServer) shutdownMcpServer(sessionId);
+    if (mcpServer) closeMcpServer(mcpServer);
   };
   try {
     if (isPlainTerminal) {

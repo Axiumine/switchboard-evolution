@@ -783,7 +783,7 @@ function startApp(root, db = null) {
     // Without Switchboard's tools: session-tools.test.js has them.
     ...require(path.join(root, 'session-mcp-config')), CLIS_WITH_TOOLS: new Set(), giveTools: () => null, endTools() {},
     goesThroughLink: () => false, // folder-links.js has its own tests
-    startMcpServer: async () => ({ port: 1 }), shutdownMcpServer() {}, rekeyMcpServer() {},
+    startMcpServer: async () => ({ port: 1 }), closeMcpServer() {}, rekeyMcpServer() {},
     createTerminalActivity: () => ({}), startTerminalActivitySweep() {},
     sessionWindows: { takeOwnership() {}, reattach() {} },
     knowledge: { sessionLaunch: () => ({}), sessionEnded() {} },
