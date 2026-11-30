@@ -91,7 +91,7 @@ test('folder patch: only folder fields, null is "use global"', () => {
   assert.equal(M.validateFolderPatch({ preLaunchCmd: 'a\nb' }).ok, false);
   assert.equal(M.validateFolderPatch({}).ok, false);
   const folderKeys = M.FIELDS.filter(f => f.folder).map(f => f.key);
-  assert.deepEqual(folderKeys, ['permissionMode', 'worktree', 'worktreeName', 'chrome', 'addDirs', 'codexSandbox', 'codexApproval', 'codexModel', 'preLaunchCmd']);
+  assert.deepEqual(folderKeys, ['permissionMode', 'worktree', 'worktreeName', 'chrome', 'addDirs', 'codexSandbox', 'codexApproval', 'codexModel', 'preLaunchCmd', 'agentSessions']);
 });
 
 test('effective values: stored, then app defaults, then the catalog', () => {

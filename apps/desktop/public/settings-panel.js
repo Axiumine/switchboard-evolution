@@ -46,6 +46,10 @@
     projectsRoot: 'sv-projects-root',
     mcpEmulation: 'sv-mcp-emulation',
     desktopNotifications: 'sv-desktop-notifications',
+    agentSessions: 'sv-agent-sessions',
+    agentSessionsMaxChildren: 'sv-agent-sessions-max-children',
+    agentSessionsMaxDepth: 'sv-agent-sessions-max-depth',
+    agentSessionsMaxRunning: 'sv-agent-sessions-max-running',
   };
 
   // What a field shows when neither the settings nor the app's defaults have a value.
@@ -54,6 +58,7 @@
     codexSandbox: '', codexApproval: '', codexModel: '', preLaunchCmd: '',
     visibleSessionCount: 10, sessionMaxAgeDays: 3, navBackDepth: 20, appTheme: 'switchboard', uiFont: 'default', codeFont: 'default', mcpEmulation: true, shellProfile: 'auto',
     desktopNotifications: true,
+    agentSessions: true, agentSessionsMaxChildren: 6, agentSessionsMaxDepth: 2, agentSessionsMaxRunning: 10,
   };
 
   // The page on screen follows settings changed elsewhere (a phone, another
@@ -371,6 +376,11 @@
       `<option value="${escapeAttr(c.value)}" ${((!isProject && current[key]) || FALLBACKS[key]) === c.value ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
     const mcpEmulationValue = fieldValue('mcpEmulation');
     const desktopNotificationsValue = fieldValue('desktopNotifications');
+    const agentSessionsValue = fieldValue('agentSessions');
+    // Global only: a folder overrides the switch, never the limits.
+    const agentSessionsMaxChildrenValue = fieldValue('agentSessionsMaxChildren');
+    const agentSessionsMaxDepthValue = fieldValue('agentSessionsMaxDepth');
+    const agentSessionsMaxRunningValue = fieldValue('agentSessionsMaxRunning');
     // Global-only: where new projects get their folder (projects.js). Empty
     // means the default, ~/Switchboard.
     const projectsRootValue = (!isProject && typeof current.projectsRoot === 'string') ? current.projectsRoot : '';
@@ -524,6 +534,53 @@
             <input type="text" class="settings-input" id="sv-pre-launch" placeholder="e.g. aws-vault exec profile --" value="${escapeHtml(preLaunchValue)}" ${fieldDisabled('preLaunchCmd')}>
           </div>
         </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-title">Sessions started by sessions</div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <div class="settings-field-header">
+              <span class="settings-label">Let sessions start other sessions</span>
+              ${useGlobalCheckbox('agentSessions')}
+            </div>
+            <div class="settings-description">Sessions get Switchboard's tools to start sessions in your projects, read them and message them.</div>
+          </div>
+          <div class="settings-field-control">
+            <label class="settings-toggle"><input type="checkbox" id="sv-agent-sessions" ${agentSessionsValue ? 'checked' : ''} ${fieldDisabled('agentSessions')}><span class="settings-toggle-slider"></span></label>
+          </div>
+        </div>
+        ${isProject ? '' : `
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <span class="settings-label">Most sessions one session can start</span>
+            <div class="settings-description">Counts every session it has started, including those that have ended.</div>
+          </div>
+          <div class="settings-field-control">
+            <input type="number" class="settings-input settings-input-compact" id="sv-agent-sessions-max-children" min="1" max="20" value="${agentSessionsMaxChildrenValue}">
+          </div>
+        </div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <span class="settings-label">Most levels of sessions started by sessions</span>
+            <div class="settings-description">With 1, a session started by another session cannot start more.</div>
+          </div>
+          <div class="settings-field-control">
+            <input type="number" class="settings-input settings-input-compact" id="sv-agent-sessions-max-depth" min="1" max="5" value="${agentSessionsMaxDepthValue}">
+          </div>
+        </div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <span class="settings-label">Most sessions started by sessions running at once</span>
+            <div class="settings-description">Across all projects. Sessions you start yourself do not count.</div>
+          </div>
+          <div class="settings-field-control">
+            <input type="number" class="settings-input settings-input-compact" id="sv-agent-sessions-max-running" min="1" max="50" value="${agentSessionsMaxRunningValue}">
+          </div>
+        </div>`}
       </div>`;
 
     // The Application tab: the app's own settings, then Updates, About & licenses and Support.

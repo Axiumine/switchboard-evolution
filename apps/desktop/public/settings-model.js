@@ -118,6 +118,15 @@
       help: 'Passed as --model; blank uses codex\'s default', default: '', folder: true, maxLength: 120 },
     { key: 'preLaunchCmd', tab: 'agents', section: 'Session Launch', kind: 'text', label: 'Pre-launch Command',
       help: 'Prepended to the claude command (e.g. "aws-vault exec profile --")', default: '', folder: true, maxLength: 2000 },
+    // Sessions that start sessions: on or off for a folder, the limits for the whole app.
+    { key: 'agentSessions', tab: 'agents', section: 'Sessions started by sessions', kind: 'bool', label: 'Let sessions start other sessions',
+      help: 'Sessions get Switchboard\'s tools to start sessions in your projects, read them and message them.', default: true, folder: true },
+    { key: 'agentSessionsMaxChildren', tab: 'agents', section: 'Sessions started by sessions', kind: 'int', label: 'Most sessions one session can start',
+      help: 'Counts every session it has started, including those that have ended.', default: 6, folder: false, min: 1, max: 20 },
+    { key: 'agentSessionsMaxDepth', tab: 'agents', section: 'Sessions started by sessions', kind: 'int', label: 'Most levels of sessions started by sessions',
+      help: 'With 1, a session started by another session cannot start more.', default: 2, folder: false, min: 1, max: 5 },
+    { key: 'agentSessionsMaxRunning', tab: 'agents', section: 'Sessions started by sessions', kind: 'int', label: 'Most sessions started by sessions running at once',
+      help: 'Across all projects. Sessions you start yourself do not count.', default: 10, folder: false, min: 1, max: 50 },
     { key: 'appTheme', tab: 'application', section: 'Application', kind: 'choice', label: 'Theme',
       help: 'Color theme of the whole app, terminals included, on this computer and on the phone: the app\'s own look, or a theme', default: AppThemes.DEFAULT_THEME_ID, folder: false, choices: APP_THEME_CHOICES },
     // `onlyTheme`: shown only with that theme (isFieldShown).

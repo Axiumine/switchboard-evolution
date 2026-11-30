@@ -27,6 +27,10 @@ const info: GlobalSettingsInfo = {
     terminalEngine: 'hc',
     projectsRoot: '',
     mcpEmulation: false,
+    agentSessions: true,
+    agentSessionsMaxChildren: 6,
+    agentSessionsMaxDepth: 2,
+    agentSessionsMaxRunning: 10,
     editorPrefs: { minimap: true, stickyScroll: true, whitespace: false, vim: false },
     languageServers: true,
   },
@@ -54,7 +58,7 @@ const field = (key: string): SettingsField => {
 
 describe('fieldsFor', () => {
   it('Agents: the desktop\'s sections, in order', () => {
-    expect(fieldsFor('agents').map((s) => s.section)).toEqual(['CLI Agents', 'Claude CLI Options', 'Codex CLI Options', 'Session Launch']);
+    expect(fieldsFor('agents').map((s) => s.section)).toEqual(['CLI Agents', 'Claude CLI Options', 'Codex CLI Options', 'Session Launch', 'Sessions started by sessions']);
   });
 
   it('Application: the desktop\'s fields, in order', () => {
@@ -79,6 +83,45 @@ describe('fieldsFor', () => {
       ['editorPrefs.vim', 'bool', 'Vim Mode'],
       ['languageServers', 'bool', 'Language Servers'],
     ]);
+  });
+});
+
+describe('sessions started by sessions', () => {
+  it('Agents ends with the section: a switch, then three whole numbers with the desktop\'s limits', () => {
+    const section = fieldsFor('agents').at(-1);
+    expect(section?.section).toBe('Sessions started by sessions');
+    expect(section?.fields.map((f) => [f.key, f.kind, f.label, f.min, f.max])).toEqual([
+      ['agentSessions', 'bool', 'Let sessions start other sessions', undefined, undefined],
+      ['agentSessionsMaxChildren', 'int', 'Most sessions one session can start', 1, 20],
+      ['agentSessionsMaxDepth', 'int', 'Most levels of sessions started by sessions', 1, 5],
+      ['agentSessionsMaxRunning', 'int', 'Most sessions started by sessions running at once', 1, 50],
+    ]);
+  });
+
+  it('the switch and the limits are read from the computer\'s values', () => {
+    expect(savedValue(field('agentSessions'), info)).toBe(true);
+    expect([field('agentSessionsMaxChildren'), field('agentSessionsMaxDepth'), field('agentSessionsMaxRunning')].map((f) => fieldText(f, info))).toEqual(['6', '2', '10']);
+  });
+
+  it('a limit is saved as a number, and the values the desktop refuses are refused with its range', () => {
+    expect(parseFieldInput(field('agentSessionsMaxChildren'), '20', info)).toEqual({ ok: true, patch: { agentSessionsMaxChildren: 20 } });
+    expect(parseFieldInput(field('agentSessionsMaxDepth'), '1', info)).toEqual({ ok: true, patch: { agentSessionsMaxDepth: 1 } });
+    expect(parseFieldInput(field('agentSessionsMaxRunning'), '6', info)).toEqual({ ok: true, patch: { agentSessionsMaxRunning: 6 } });
+    expect(parseFieldInput(field('agentSessionsMaxRunning'), '10', info)).toEqual({ ok: true, patch: null });
+    for (const [key, label, max] of [
+      ['agentSessionsMaxChildren', 'Most sessions one session can start', 20],
+      ['agentSessionsMaxDepth', 'Most levels of sessions started by sessions', 5],
+      ['agentSessionsMaxRunning', 'Most sessions started by sessions running at once', 50],
+    ] as const) {
+      for (const raw of ['0', String(max + 1), '2.5', '-1', 'abc', '', '  ']) {
+        expect(parseFieldInput(field(key), raw, info)).toEqual({ ok: false, error: `${label} must be a whole number from 1 to ${max}` });
+      }
+    }
+  });
+
+  it('the switch is saved as on or off', () => {
+    expect(parseFieldInput(field('agentSessions'), false, info)).toEqual({ ok: true, patch: { agentSessions: false } });
+    expect(parseFieldInput(field('agentSessions'), true, info)).toEqual({ ok: true, patch: null });
   });
 });
 

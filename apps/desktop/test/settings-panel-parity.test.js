@@ -35,6 +35,10 @@ const PANEL_IDS = {
   projectsRoot: 'sv-projects-root',
   mcpEmulation: 'sv-mcp-emulation',
   desktopNotifications: 'sv-desktop-notifications',
+  agentSessions: 'sv-agent-sessions',
+  agentSessionsMaxChildren: 'sv-agent-sessions-max-children',
+  agentSessionsMaxDepth: 'sv-agent-sessions-max-depth',
+  agentSessionsMaxRunning: 'sv-agent-sessions-max-running',
   disabledHarnesses: 'sv-harness-toggle',
 };
 // editor-settings.js draws these, in the Editor tab.

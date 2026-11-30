@@ -2011,6 +2011,11 @@ const SETTING_DEFAULTS = {
   mcpEmulation: false,
   desktopNotifications: true,
   shellProfile: 'auto',
+  // Sessions that start sessions: on, and how far they may go (settings-model.js has the limits).
+  agentSessions: true,
+  agentSessionsMaxChildren: 6,
+  agentSessionsMaxDepth: 2,
+  agentSessionsMaxRunning: 10,
   // Codex equivalents of the permission settings above. Kept separate because
   // the vocabularies do not map: codex has no permission modes, and Claude has
   // no sandbox policy. An empty value means "leave it to codex's own config".
