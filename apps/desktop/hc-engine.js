@@ -106,6 +106,68 @@ function frameBytes(channel, kind, payload = Buffer.alloc(0)) {
   return Buffer.concat([head, payload]);
 }
 
+/** A part of an error without the hash of any token, in its texts and names, at any depth. */
+function cleanPart(part) {
+  if (typeof part === 'string') return withoutHashes(part);
+  if (Array.isArray(part)) return part.map(cleanPart);
+  if (!part || typeof part !== 'object') return part;
+  return Object.fromEntries(Object.entries(part).map(([name, value]) => [withoutHashes(name), cleanPart(value)]));
+}
+
+/**
+ * The error of an answer. It may quote a terminal's labels, and is logged and
+ * shown: no hash of a token may be in it. That is done part by part, because
+ * in the JSON text it could break an escape.
+ */
+function answerError(said) {
+  try {
+    const error = cleanPart(said);
+    return Object.assign(new Error(error.message || 'hc error'), { kind: error.data?.kind, data: error.data });
+  } catch { // too deep, or a message that cannot become text
+    return new Error("herdr-core's error could not be read");
+  }
+}
+
+/** For an answer that cannot be read. It may have been a success: the core may have done what was asked. */
+function unreadableAnswer() {
+  return Object.assign(new Error("herdr-core's answer could not be read"), { sent: true });
+}
+
+/** The object that a message is, or null when it cannot be parsed or is something else. */
+function parseMessage(text) {
+  try {
+    const msg = JSON.parse(text);
+    return typeof msg === 'object' && !Array.isArray(msg) ? msg : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What comes after `"name":` in a message that cannot be parsed, or ''. Only a
+ * name of the message itself counts, not one in a text, an object or a list in it.
+ */
+function afterName(text, name) {
+  let depth = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    if (text[at] === '{' || text[at] === '[') depth += 1;
+    else if (text[at] === '}' || text[at] === ']') depth -= 1;
+    else if (text[at] === '"') {
+      const start = at + 1;
+      for (at = start; at < text.length && text[at] !== '"'; at += 1) if (text[at] === '\\') at += 1;
+      const value = depth === 1 && text.slice(start, at) === name && /^"\s*:\s*(\S.*)/.exec(text.slice(at, at + 100));
+      if (value) return value[1];
+    }
+  }
+  return '';
+}
+
+/** The id in a message that cannot be parsed, or undefined. It must be complete: a part of it is another call's. */
+function readId(text) {
+  const id = /^\d+(?=\s*[,}])/.exec(afterName(text, 'id'));
+  return id ? Number(id[0]) : undefined;
+}
+
 /**
  * One connection. `input`/`output` are the core's stdin/stdout (a child
  * process by default; tests pass streams). Emits 'notification' and 'close'.
@@ -115,21 +177,48 @@ function createWire({ input, output, onClose = () => {} }) {
   const pending = new Map();
   const listeners = new Map();
   const backlog = new Map();
+  // How many answers did not say whose they were, and the calls that waited when they came.
+  let ownerless = 0;
+  const maybeOwners = new Set();
   let nextId = 1;
   let framed = false;
   let closed = false;
   let buf = Buffer.alloc(0);
 
-  function deliver(msg) {
-    if (msg.id !== undefined && msg.id !== null && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) {
-        // It may quote a terminal's labels, and is logged and shown: no hash of a token may be in it.
-        const error = JSON.parse(withoutHashes(JSON.stringify(msg.error)));
-        reject(Object.assign(new Error(error.message || 'hc error'), { kind: error.data?.kind, data: error.data }));
-      } else resolve(msg.result);
-    } else if (msg.method) ev.emit('notification', msg);
+  /** Take a call that is over off the list. */
+  function take(id) {
+    const call = pending.get(id);
+    pending.delete(id);
+    maybeOwners.delete(id);
+    return call;
+  }
+
+  /** Once only as many calls are left as there are answers without an owner, they are theirs. */
+  function settleOwners() {
+    if (maybeOwners.size > ownerless) return;
+    ownerless = 0;
+    for (const id of [...maybeOwners]) take(id).reject(unreadableAnswer());
+  }
+
+  /** Whatever a message holds, its own call ends, and nothing else does. */
+  function receive(text) {
+    const msg = parseMessage(text);
+    // The reply to hello {framed: true} is the last plain line.
+    if (msg?.result?.framed) framed = true;
+    const id = msg ? msg.id : readId(text);
+    if (pending.has(id)) {
+      const { resolve, reject } = take(id);
+      if (!msg) reject(unreadableAnswer());
+      else if (msg.error) reject(answerError(msg.error));
+      else resolve(msg.result);
+      settleOwners();
+    } else if (msg) {
+      if (msg.method) ev.emit('notification', msg);
+    } else if (id === undefined && !afterName(text, 'method')) {
+      ownerless += 1;
+      for (const waiting of pending.keys()) maybeOwners.add(waiting);
+      settleOwners();
+    }
   }
 
   output.on('data', (chunk) => {
@@ -140,12 +229,7 @@ function createWire({ input, output, onClose = () => {} }) {
         if (nl < 0) return;
         const line = buf.subarray(0, nl).toString('utf8').trim();
         buf = buf.subarray(nl + 1);
-        if (!line) continue;
-        let msg;
-        try { msg = JSON.parse(line); } catch { continue; }
-        // The reply to hello {framed: true} is the last plain line.
-        if (msg.result && msg.result.framed) framed = true;
-        deliver(msg);
+        if (line.startsWith('{')) receive(line); // any other line is not a message
         continue;
       }
       if (buf.length < 9) return;
@@ -156,7 +240,7 @@ function createWire({ input, output, onClose = () => {} }) {
       const payload = Buffer.from(buf.subarray(9, 9 + len));
       buf = buf.subarray(9 + len);
       if (channel === 0 && kind === KIND.DATA) {
-        try { deliver(JSON.parse(payload.toString('utf8'))); } catch {}
+        try { receive(payload.toString('utf8')); } catch {}
         continue;
       }
       // A stream's first frames come in the same read as the attach reply,
@@ -176,6 +260,7 @@ function createWire({ input, output, onClose = () => {} }) {
     // These were sent: the core may have done what they ask.
     for (const { reject } of pending.values()) reject(Object.assign(new Error('hc connection closed'), { kind: 'disconnected', sent: true }));
     pending.clear();
+    maybeOwners.clear();
     onClose(reason);
     ev.emit('close', reason);
   };
@@ -200,7 +285,7 @@ function createWire({ input, output, onClose = () => {} }) {
           if (framed) input.write(frameBytes(0, KIND.DATA, Buffer.from(text, 'utf8')));
           else input.write(text + '\n');
         } catch (err) {
-          pending.delete(id);
+          take(id);
           reject(err);
         }
       });

@@ -125,8 +125,9 @@ printf '%s\\0' "$@"
     mcpDir: at('user data', 'session-mcp'),
     ideDir: path.join(home, '.claude', 'ide'),
     terminals: [], // herdr-core's, which outlive the app
-    /** For `onCall`: a message as herdr-core sends it, and an answer to a call with any result. */
-    frame: message => hc.frameBytes(0, hc.KIND.DATA, Buffer.from(JSON.stringify(message))),
+    /** For `onCall`: a text and a message as herdr-core sends them, and an answer to a call with any result. */
+    textFrame: text => hc.frameBytes(0, hc.KIND.DATA, Buffer.from(text)),
+    frame: message => world.textFrame(JSON.stringify(message)),
     reply: (core, msg, result) => core.toEngine.write(world.frame({ jsonrpc: '2.0', id: msg.id, result })),
     /** The files for Claude, temporary ones too. */
     files: () => (fs.existsSync(world.mcpDir) ? fs.readdirSync(world.mcpDir).sort() : []),
@@ -1941,6 +1942,41 @@ inApp('without the list of what herdr-core runs, nothing is removed', async (wor
 
   const listed = await world.start({ engine: 'hc' });
   assert.deepEqual([world.files(), listed.errors], [[], []]);
+});
+
+inApp('whatever herdr-core answers for its list, the app starts and sessions open in it', async (world) => {
+  const { fs, path, mcpDir } = world;
+  const hash = 'a1b2'.repeat(16);
+  const answers = {
+    'an error with a hash after a control character': id => JSON.stringify({ id, error: { message: `\u001b${hash}`, data: { said: [`\b${hash}`] } } }),
+    'one that cannot be cleaned': id => `{"id":${id},"error":{"message":{"toString":1},"said":"${hash}"}}`,
+    'one that cannot be parsed': id => `{"id":${id},"result":{"terminals":["${hash}\\u[hash]`,
+    'one that does not even say what it answers': () => hash,
+  };
+  fs.mkdirSync(mcpDir);
+  for (const [what, answer] of Object.entries(answers)) {
+    fs.writeFileSync(path.join(mcpDir, 'gone.json'), '{}');
+    const app = await world.start({
+      engine: 'hc',
+      onCall(msg, { core }) {
+        if (msg.method !== 'terminal.list') return false;
+        core.toEngine.write(world.textFrame(answer(msg.id)));
+        return true;
+      },
+    });
+    assert.equal(app.read('terminalEngineStatus').engine, 'hc', what);
+    assert.equal(app.errors.length, 1, what);
+    assert.match(app.errors[0], /could not list kept sessions/, what);
+    assert.equal(app.shared().includes(hash), false, what);
+    for (const runtime of ['claude', 'codex']) {
+      assert.equal((await app.open(`${runtime}-session`, { runtime })).ok, true, what);
+      assert.notEqual(app.ptyOf(`${runtime}-session`).channel, null, what);
+      await app.exit(`${runtime}-session`);
+    }
+    assert.ok(world.files().includes('gone.json'), what);
+    world.terminals.length = 0;
+    await app.crash();
+  }
 });
 
 inApp('the clean-up comes before any call or launch, and an error in it stops nothing', async (world) => {
