@@ -157,9 +157,11 @@ function startApp(t, { temp = fs.realpathSync(os.tmpdir()), engine = null } = {}
   let squads = 0;
   app.control = createSessionControl({
     launcher: app.launcher, db,
+    // All of the real module, not only what the core needs now: on older code
+    // these tests then fail for what it does, and not for a missing function.
     projects: {
+      ...projects,
       listProjects: db.listProjects, listProjectFolders: db.listProjectFolders, listTracks: db.listTracks,
-      resolveScheduleContext: projects.resolveScheduleContext, isInside: projects.isInside,
       listProjectSessions: id => app.projectSessions[id] || [],
       hasSessions: folderPath => app.knownFolders.has(folderPath),
     },

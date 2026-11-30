@@ -415,6 +415,23 @@ test('what is typed while the terminals are attached again is sent once, in orde
   w.engine.close();
 });
 
+test('what is typed while the new connection is made goes out as it always did, and not again later', async (t) => {
+  const hellos = [];
+  const w = await reconnectingEngine(t, [{}, { firstChannel: 9, onCall: (msg, { go }) => msg.method === 'hello' && hellos.push(go) > 0 }]);
+  const pty = await w.open();
+  assert.equal(pty.channel, 5);
+  await w.drop();
+  await w.fireTimer();
+  assert.equal(hellos.length, 1);
+  pty.write('early'); // its channel is still the old connection's, and the new one is already the one in use
+  hellos[0]();
+  await w.reconnected();
+  pty.write('late');
+  await turns();
+  assert.deepEqual(w.typedOn(1), [[5, 'early'], [9, 'late']]);
+  w.engine.close();
+});
+
 test('output after a reconnection comes once, with the screen that comes with the attach', async (t) => {
   const w = await reconnectingEngine(t, [{}, {
     firstChannel: 8,
