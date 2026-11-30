@@ -3622,6 +3622,18 @@ function claudeFolderSnapshot(projectFolder, sessionId) {
 }
 
 /**
+ * Is an adopted Claude session's id a real one, not the temporary id a fork
+ * runs under until its transcript is found? A fork's temporary id is never a
+ * transcript's name or a cached session's: only an id the CLI wrote is.
+ * Older builds left the labels of a fork that already had its id saying it
+ * was still waiting.
+ */
+function adoptedIdIsReal(known, sessionId) {
+  if (known.has(sessionId + '.jsonl')) return true;
+  try { return !!getCachedSession(sessionId); } catch { return false; }
+}
+
+/**
  * The sessions herdr-core kept running while Switchboard was closed: each is
  * rebuilt from its labels and attached again, its screen and history first,
  * so the list shows it running and opening it shows where it is.
@@ -3639,6 +3651,8 @@ async function adoptHcSessions() {
       const isClaude = runtimeId === DEFAULT_HARNESS;
       const projectFolder = isClaude ? encodeProjectPath(projectPath) : null;
       const { known, slug } = isClaude ? claudeFolderSnapshot(projectFolder, sessionId) : { known: new Set(), slug: null };
+      // Claude only: the others identify their launch by a tag that stays valid.
+      const idIsReal = isClaude && !!labels.pendingSpawnedAt && adoptedIdIsReal(known, sessionId);
       const session = {
         pty: await hcEngine.adopt(record, { history: 1000 }),
         rendererAttached: false, exited: false,
@@ -3652,7 +3666,7 @@ async function adoptHcSessions() {
         }) : null,
         projectId: labels.projectId || null,
         trackId: labels.trackId || null,
-        pendingLaunch: labels.pendingSpawnedAt ? {
+        pendingLaunch: (labels.pendingSpawnedAt && !idIsReal) ? {
           tag: labels.pendingTag || null, forkFrom: labels.forkFrom || null, projectPath, spawnedAt: Number(labels.pendingSpawnedAt),
         } : null,
         // Its IDE server went with the Switchboard that started it, and Claude
@@ -3665,6 +3679,10 @@ async function adoptHcSessions() {
       if (!isPlainTerminal && !session.projectId) {
         const meta = getMeta(sessionId);
         if (meta?.projectId) { session.projectId = meta.projectId; session.trackId = meta.trackId || null; }
+      }
+      // The labels said it was still waiting, but its id is real: say so at the next start too.
+      if (idIsReal) {
+        try { session.pty?.relabel?.({ pendingTag: '', pendingSpawnedAt: '' }); } catch (err) { log.error(`[hc] could not clear the labels of ${sessionId}`, err); }
       }
       activeSessions.set(sessionId, session);
       if (session.activity) startTerminalActivitySweep();
@@ -4244,7 +4262,7 @@ subagentSweepTimer.unref?.();
 // Session transitions → session-transitions.js
 const sessionTransitions = require('./session-transitions');
 sessionTransitions.init({ PROJECTS_DIR, activeSessions, log, rekeyMcpServer, copySessionAssignment, rekeySessionLaunch });
-const { detectSessionTransitions } = sessionTransitions;
+const { detectSessionTransitions, claimSessionId, isSessionIdClaimed } = sessionTransitions;
 
 // --- fs.watch on projects directory ---
 let projectsWatcher = null;
@@ -4339,10 +4357,12 @@ function resolvePendingLaunches(candidatePaths, harnessId = null) {
     for (const filePath of candidatePaths) {
       const signals = harness.readLaunchSignals(filePath);
       if (!harness.matchesLaunch(signals, session.pendingLaunch)) continue;
-      // Another live session already owns this transcript.
-      if (activeSessions.has(signals.sessionId)) continue;
+      // Another live session already owns this transcript, or one was given it
+      // earlier in this run (and may have exited since).
+      if (activeSessions.has(signals.sessionId) || isSessionIdClaimed(signals.sessionId)) continue;
 
       const realId = signals.sessionId;
+      claimSessionId(realId);
       log.info(`[launch-detect] ${tempId} → ${realId} (originator=${signals.originator || 'none'})`);
       session.realSessionId = realId;
       session.pendingLaunch = null;

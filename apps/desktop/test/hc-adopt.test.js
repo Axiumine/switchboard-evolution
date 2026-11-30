@@ -19,6 +19,7 @@ async function adopt(records, { active = new Map(), meta = {} } = {}) {
     encodeProjectPath: p => p.replace(/\//g, '-'),
     getHarness: id => ({ id }),
     getMeta: id => meta[id] || null,
+    getCachedSession: () => null,
     createTerminalActivity: opts => ({ opts }),
     startTerminalActivitySweep: () => {},
     activeSessions: active,
