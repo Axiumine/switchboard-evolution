@@ -394,7 +394,13 @@ async function startMcpServer(sessionId, workspaceFolders, log) {
 
 function closeEntry(entry) {
   openEntries.delete(entry);
-  if (servers.get(entry.sessionId) === entry) servers.delete(entry.sessionId);
+  if (servers.get(entry.sessionId) === entry) {
+    servers.delete(entry.sessionId);
+    // A launch that found its session open closes the server it had started:
+    // the session's own has the id again.
+    const previous = [...openEntries].findLast(other => other.sessionId === entry.sessionId);
+    if (previous) servers.set(previous.sessionId, previous);
+  }
 
   // Resolve all pending diffs
   for (const [, pending] of entry.pendingDiffs) {

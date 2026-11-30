@@ -93,7 +93,7 @@ let hcEngine = null;
 let terminalEngineStatus = { engine: 'inside', reason: 'starting' };
 // Handlers that list or start sessions wait until the ones hc kept are found again.
 let sessionsReady = Promise.resolve();
-const { shouldStartFresh, shouldBlockArchivedSession } = require('./session-launch');
+const { shouldStartFresh, shouldBlockArchivedSession, findOpenSession } = require('./session-launch');
 const { createTerminalActivity } = require('./terminal-activity');
 
 // Shell profiles → shell-profiles.js
@@ -4073,6 +4073,20 @@ function launchedSessionEnv(harnessId, sessionOptions) {
   return { CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' };
 }
 
+/** What open-terminal does, and returns, for a session that is open under `key`. A remote call has no `sender`. */
+function reattachSession(key, session, sender) {
+  session.rendererAttached = true;
+  session.firstResize = !session.isPlainTerminal;
+
+  // The replay answers this window's request, so it goes to the window
+  // only; a broadcast would repeat the backlog in every other client.
+  // The window that asks takes the session, and gets the replay in the same
+  // step (session-windows.js); a remote call leaves the owner as it is.
+  sessionWindows.reattach(key, session, sender);
+
+  return { ok: true, reattached: true, mcpActive: !!session.mcpServer, ideLost: !!session.ideLost };
+}
+
 ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, sessionOptions) => {
   sessionOptions = withoutWindowLaunch(_event, sessionOptions);
   if (!mainWindow) return { ok: false, error: 'no window' };
@@ -4089,18 +4103,9 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
 
   // Reattach to existing session
   if (activeSessions.has(sessionId)) {
-    const session = activeSessions.get(sessionId);
-    session.rendererAttached = true;
-    session.firstResize = !session.isPlainTerminal;
-
-    // The replay answers this window's request, so it goes to the window
-    // only; a broadcast would repeat the backlog in every other client.
-    // The window that asks takes the session, and gets the replay in the same
-    // step (session-windows.js); a remote call leaves the owner as it is.
-    sessionWindows.reattach(sessionId, session, _event?.sender || null);
-
-    return { ok: true, reattached: true, mcpActive: !!session.mcpServer, ideLost: !!session.ideLost };
+    return reattachSession(sessionId, activeSessions.get(sessionId), _event?.sender || null);
   }
+  const openBefore = new Set(activeSessions.values()); // for reattachIfOpened, below
 
   // Spawn new PTY
   if (!fs.existsSync(projectPath)) {
@@ -4259,8 +4264,20 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     endTools(given?.tools);
     if (mcpServer) closeMcpServer(mcpServer);
   };
+  // Asked again after the last wait: meanwhile, another launch may have started
+  // this session, or an open one may have got its id. It must not have two
+  // processes, so this launch ends and its window gets the open one.
+  const reattachIfOpened = () => {
+    const open = findOpenSession(activeSessions, sessionId, openBefore);
+    if (!open) return null;
+    undoLaunch();
+    return reattachSession(...open, _event?.sender || null);
+  };
   try {
     if (isPlainTerminal) {
+      const reattached = reattachIfOpened();
+      if (reattached) return reattached;
+
       // Plain terminal: interactive login shell, no claude command
       // Do not inherit Claude Code's nested-session marker if Switchboard was
       // itself launched from Claude; this is the user's shell and `claude`
@@ -4319,8 +4336,10 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         }
       }
 
-      // The options are final (giveTools only adds MCP servers to them). Nothing
-      // may be awaited from here until the process starts.
+      // Nothing may be awaited from here until the process starts.
+      const reattached = reattachIfOpened();
+      if (reattached) return reattached;
+      // The options are final (giveTools only adds MCP servers to them).
       const launchError = launchedSessionError(projectPath, sessionOptions);
       if (launchError) {
         undoLaunch();
@@ -4427,6 +4446,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     } : null,
     mcpServer, _openedAt: Date.now(),
     tools: given?.tools || null,
+    launchedAs: sessionId, // its first id, for findOpenSession
   };
   activeSessions.set(sessionId, session);
   claimKnownClaudeId(sessionId, session, { resumed: !startFresh });

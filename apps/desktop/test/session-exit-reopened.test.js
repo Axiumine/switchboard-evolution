@@ -236,7 +236,10 @@ inExitApp('the last window closes, the same session starts again, and then the o
   }
 });
 
-withEachEngine('two launches of one session at the same time: the end of the first is not the end of the second', async (world, checks) => {
+// A session that has left the list before its old process ends, as when the last
+// window closes. That never happens with herdr-core, so the test takes it out of
+// the list. Two launches at the same time are one session (session-launch-once.test.js).
+withEachEngine('a session started again beside its first process: the end of the first is not the end of the second', async (world, checks) => {
   const engine = 'ENGINE';
   for (const failedStart of engine === 'hc' ? [false, true] : [false]) {
     const label = failedStart ? 'a start that fails late' : 'an exit';
@@ -248,7 +251,11 @@ withEachEngine('two launches of one session at the same time: the end of the fir
     const sessions = [];
     const { wireSessionPty } = app.context;
     app.context.wireSessionPty = (id, session, harness) => { sessions.push(session); wireSessionPty(id, session, harness); };
-    await Promise.all([app.open('twice'), app.open('twice')]);
+    // With a start that is held, the app does not wait for its terminal.
+    await world.within(app.handlers['open-terminal']({ sender: null }, 'twice', world.folders.app, true, {}), 'the first launch');
+    app.activeSessions.delete('twice');
+    if (failedStart) await world.until(() => held.length === 1, 'the first start is held');
+    await app.open('twice');
     const [first, second] = sessions.map(session => ({ id: 'twice', session, pty: session.pty, ide: session.mcpServer }));
     assert.equal(sessions.length === 2 && app.sessionOf('twice') === second.session && first.ide.port !== second.ide.port, true);
     second.cli = world.runCli(app.started.at(-1));

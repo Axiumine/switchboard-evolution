@@ -170,3 +170,29 @@ test('a fork started from the phone is told its final id, and the CLI is started
   const args = claude.buildLaunchArgs({ sessionId: id, isNew, options });
   assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 5), ['--resume', 'claude-1', '--fork-session', '--session-id', result.sessionId]);
 });
+
+test('a launch that another one was faster than says which session is open, under the id it has now', async () => {
+  // What open-terminal answers when it reattaches. The session opened meanwhile, so it was not running before.
+  const launchWhile = async (opens, before = []) => {
+    const active = new Map(before);
+    const launched = [];
+    const launcher = createSessionLauncher({
+      openTerminal: async () => {
+        for (const [key, session] of opens) active.set(key, session);
+        return { ok: true, reattached: true, mcpActive: false, ideLost: false };
+      },
+      effectiveSettings: () => ({}), sessionConfig, activeSessions: active,
+      getCachedSession: id => ({ sessionId: id, projectPath: '/p/app', runtime: 'claude' }),
+      onLaunched: id => launched.push(id),
+    });
+    return [await launcher.launch({ mode: 'resume', sessionId: 'one' }), launched];
+  };
+  const answer = id => [{ sessionId: id, alreadyRunning: true }, [id]];
+  assert.deepEqual(await launchWhile([['one', { launchedAs: 'one' }]]), answer('one'));
+  assert.deepEqual(await launchWhile([['key', { realSessionId: 'one' }]]), answer('key'));
+  // Its id changed before this launch was over. Another one left that id long ago.
+  assert.deepEqual(await launchWhile([['two', { launchedAs: 'one', realSessionId: 'two' }]],
+    [['older', { launchedAs: 'one', realSessionId: 'older' }]]), answer('two'));
+  // It has ended since: there is only the id that was asked for.
+  assert.deepEqual(await launchWhile([['two', { launchedAs: 'one', exited: true }]]), answer('one'));
+});

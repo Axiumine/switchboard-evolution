@@ -3,7 +3,7 @@
 // db.js needs, in a home and a data folder of its own. The code is main.js's
 // own, cut from the file and run as written, over the real database, projects,
 // settings, launcher, core, MCP server, IDE servers, detector of id changes,
-// code graph service, harnesses, shells and herdr-core engine. The only fakes
+// session windows, code graph service, harnesses, shells and herdr-core engine. The only fakes
 // are the terminals, the herdr-core program (the fake core of
 // hc-engine.test.js), the windows, what has nothing to do with a launch, and
 // the CLIs: a small script, always called by its full path, so that no real CLI
@@ -235,6 +235,7 @@ printf '%s\\0' "$@"
       handlers, hooks: {}, activeSessions: new Map(), events: [], logged: [], errors: [], results: [],
       started: [], // what each terminal was started with
       inputs: [], // what each CLI's arguments were made from
+      sent: [], // what only the main window gets: the replay of a session that is reattached
       release: released.resolve,
     };
     for (const level of ['info', 'warn', 'debug', 'error']) {
@@ -347,10 +348,16 @@ printf '%s\\0' "$@"
       mainWindow: null, BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
       confirmFolderTrust: async () => { await app.hooks.trust?.(); },
       createWindow() {
-        context.mainWindow = { isDestroyed: () => false, on: (name, fn) => { listeners[`window ${name}`] = fn; } };
+        context.mainWindow = {
+          isDestroyed: () => false, on: (name, fn) => { listeners[`window ${name}`] = fn; },
+          webContents: { id: 1, isDestroyed: () => false, send: (...args) => app.sent.push(args) },
+        };
         vm.runInContext('listenToWindow()', context);
       },
-      sessionWindows: { takeOwnership: quiet, reattach: quiet, closeAll: quiet },
+      sessionWindows: load('session-windows').createSessionWindows({
+        getMainWindow: () => context.mainWindow, activeSessions: app.activeSessions, emit: broadcast.emit, log,
+        createPageWindow: quiet, bringForward: quiet, sessionNotices: { clientClosed: quiet },
+      }),
       toolWindows: new Map(), projectWindows: new Map(), compareWindows: [], fileWindows: [], viewerFileWindows: [],
       webWindows: new Map(), commandsWindows: new Map(), freezeOpenWindows: quiet, showWindow: quiet,
       notifyRendererProjectsChanged: quiet, harnessEnabled: () => true, refreshFolder: quiet,
@@ -736,13 +743,25 @@ inApp('a launch is decided after its last wait: the setting, the folder and the 
 inApp('nothing can run between reading the setting and the start of the process, and the check comes first', async (world) => {
   const app = await world.start();
   const lead = await app.cli('lead');
-  const launches = {
-    claude: () => app.open('claude'),
-    codex: () => app.open('codex', { runtime: 'codex' }),
-    'a child': async () => { assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it' })).error, undefined); },
-    'a Codex child': async () => { assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'codex' })).error, undefined); },
+  const all = ['open', 'check', 'settings', 'url', 'token', 'file', 'arguments', 'command', 'start'];
+  const without = (...steps) => all.filter(step => !steps.includes(step));
+  const start = async (cli) => { assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli })).error, undefined); };
+  const turnedOff = launch => async () => {
+    world.db.setSetting('global', { agentSessions: false });
+    await launch();
+    world.db.deleteSetting('global');
   };
-  for (const [what, launch] of Object.entries(launches)) {
+  const launches = {
+    claude: [() => app.open('claude'), all],
+    codex: [() => app.open('codex', { runtime: 'codex' }), all],
+    'a child': [() => start('claude'), all],
+    'a Codex child': [() => start('codex'), all],
+    opencode: [() => app.open('opencode', { runtime: 'opencode' }), without('settings', 'url', 'token', 'file')],
+    'a terminal': [() => app.open('terminal', { type: 'terminal', projectId: 'p1' }), ['open', 'start']],
+    'claude, off': [turnedOff(() => app.open('claude-off', { projectId: 'p1' })), without('url', 'token', 'file')],
+    'codex, off': [turnedOff(() => app.open('codex-off', { runtime: 'codex' })), without('url', 'token', 'file')],
+  };
+  for (const [what, [launch, expected]] of Object.entries(launches)) {
     const steps = [];
     let isOver = false;
     const step = (name) => {
@@ -757,6 +776,7 @@ inApp('nothing can run between reading the setting and the start of the process,
       spied.push(() => { owner[key] = real; });
       owner[key] = (...args) => { step(name); return real(...args); };
     };
+    spy(app.context, 'findOpenSession', 'open');
     spy(app.context, 'launchedSessionError', 'check');
     spy(app.tokens, 'issue', 'token');
     spy(app.context, 'sessionMcpOptions', 'file');
@@ -767,7 +787,7 @@ inApp('nothing can run between reading the setting and the start of the process,
     await launch();
     app.server.url = url;
     for (const undo of spied) undo();
-    assert.deepEqual(steps, ['check', 'settings', 'url', 'token', 'file', 'arguments', 'command', 'start'], what);
+    assert.deepEqual(steps, expected, what);
   }
   assert.deepEqual(app.errors, []);
 });
@@ -1275,15 +1295,19 @@ inApp('an exit that comes after the same session was started again takes nothing
   assert.deepEqual(app.errors, []);
 });
 
-inApp('two launches of one session at the same time have their own files', async (world) => {
+inApp('two processes of one session have their own files, and the last token is the one that works', async (world) => {
+  // Two launches at the same time start only one (session-launch-once.test.js). The last window
+  // closes, and the same session starts again while its old process is still there.
   const app = await world.start();
-  const opened = [app.open('twice'), app.open('twice')];
-  assert.deepEqual((await Promise.all(opened)).map(result => result.ok), [true, true]);
+  await app.open('twice');
+  app.closeWindow();
+  app.reopenWindow();
+  await app.open('twice');
   const clis = app.started.map(world.runCli);
   const tokens = clis.map(cli => world.serversOf(cli).switchboard.headers.Authorization);
   assert.equal(new Set(tokens).size, 2);
   assert.equal(world.files().length, 2);
-  assert.equal(await world.ask(clis[0], 'tools/list'), 401, 'the last token is the one that works');
+  assert.equal(await world.ask(clis[0], 'tools/list'), 401);
   assert.equal((await world.ask(clis[1], 'tools/list')).tools.length, 6);
 });
 

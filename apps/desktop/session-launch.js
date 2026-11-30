@@ -19,4 +19,17 @@ function shouldBlockArchivedSession({ isNew, isPlainTerminal, archived }) {
   return !isNew && !isPlainTerminal && !!archived;
 }
 
-module.exports = { shouldStartFresh, shouldBlockArchivedSession };
+/**
+ * The open session that a launch under `id` is for, as [key, session], or null:
+ * the one that has this id now, as its key or as its real one. Or one that
+ * another launch started under it since this one began (it is not in
+ * `openBefore`), and that has another id by now.
+ */
+function findOpenSession(activeSessions, id, openBefore) {
+  const open = [...activeSessions].filter(([, session]) => !session.exited);
+  return open.find(([key, session]) => key === id || session.realSessionId === id)
+    || open.find(([, session]) => session.launchedAs === id && !openBefore.has(session))
+    || null;
+}
+
+module.exports = { shouldStartFresh, shouldBlockArchivedSession, findOpenSession };

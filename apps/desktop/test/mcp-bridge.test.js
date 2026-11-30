@@ -157,13 +157,16 @@ test('two servers of one session id: each closes by itself, and only once', asyn
   bridge.closeMcpServer(second);
   assert.deepEqual(locks(), []);
 
-  // In the other order, and by id.
+  // In the other order, and by id: only the one that has it now.
   const [third, fourth] = [await start('s-same'), await start('s-same')];
   bridge.shutdownMcpServer('s-same');
-  bridge.shutdownMcpServer('s-same');
-  assert.deepEqual(locks(), locksOf(third), 'by its id, only the one that has it now');
+  assert.deepEqual(locks(), locksOf(third));
   for (const none of [null, undefined, fourth]) bridge.closeMcpServer(none);
   assert.deepEqual(locks(), locksOf(third));
+  bridge.shutdownMcpServer('s-same');
+  assert.deepEqual(locks(), [], 'then the older one, which has it again');
+  bridge.shutdownMcpServer('s-same');
+  const fifth = await start('s-same');
 
   // When the app quits, every one closes.
   await start('s-same');
@@ -171,7 +174,7 @@ test('two servers of one session id: each closes by itself, and only once', asyn
   assert.equal(locks().length, 3);
   bridge.shutdownAll();
   assert.deepEqual(locks(), []);
-  bridge.closeMcpServer(third);
+  for (const closed of [third, fifth]) bridge.closeMcpServer(closed);
 });
 
 test('an older server that closes takes nothing from the server that has its id now, nor from one on its port', async () => {
@@ -207,4 +210,51 @@ test('an older server that closes takes nothing from the server that has its id 
   assert.equal(fs.readFileSync(lock, 'utf8'), 'of another server');
   fs.rmSync(lock);
   for (const client of [older, newer, live]) client.close();
+});
+
+test('when a newer server of one id closes first, the older one has the id again, also after a change of id', async () => {
+  const file = path.join(home, 'again.js');
+  const ask = async (claude) => {
+    events.length = 0;
+    const reply = claude.call('openDiff', diffArgs(file));
+    await until(() => events.length === 1);
+    return { diffId: events[0][2], sessionId: events[0][1], reply };
+  };
+  // A launch that finds the session already open closes its own server. There
+  // may be several, an older process that has not exited yet, and other sessions.
+  const dying = await cli('s-first-one');
+  const first = await cli('s-first-one');
+  const others = [await cli('s-first-one'), await cli('s-first-one')];
+  const stranger = await cli('s-stranger');
+  for (const other of others) bridge.closeMcpServer(other.server);
+  for (const olderIsOpen of [true, false]) {
+    if (!olderIsOpen) bridge.closeMcpServer(dying.server);
+    const diff = await ask(first);
+    assert.deepEqual(bridge.listPendingDiffs().map(pending => pending.diffId), [diff.diffId], 'the newest of the others has it');
+    assert.equal(bridge.resolvePendingDiff('s-first-one', diff.diffId, 'reject', null), true);
+    assert.equal((await diff.reply).result.content[0].text, 'DIFF_REJECTED');
+  }
+  bridge.closeMcpServer(stranger.server);
+
+  // The session's id changes to the one being opened, where another server has started.
+  bridge.rekeyMcpServer('s-first-one', 's-second-id');
+  const late = await cli('s-second-id');
+  bridge.closeMcpServer(late.server);
+  const next = await ask(first);
+  assert.equal(next.sessionId, 's-second-id');
+  assert.equal(bridge.resolvePendingDiff('s-second-id', next.diffId, 'reject', null), true);
+  await next.reply;
+
+  // Only an open server with that very id gets it back.
+  bridge.rekeyMcpServer('s-second-id', 's-third-id');
+  const alone = await cli('s-second-id');
+  bridge.closeMcpServer(alone.server);
+  bridge.rekeyMcpServer('s-second-id', 's-nobody');
+  const last = await ask(first);
+  assert.equal(last.sessionId, 's-third-id');
+  assert.equal(bridge.resolvePendingDiff('s-third-id', last.diffId, 'reject', null), true);
+  bridge.shutdownMcpServer('s-third-id');
+  bridge.shutdownMcpServer('s-third-id');
+  assert.deepEqual(fs.readdirSync(path.join(home, '.claude', 'ide')), []);
+  for (const client of [dying, first, ...others, stranger, late, alone]) client.close();
 });

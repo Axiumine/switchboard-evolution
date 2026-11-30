@@ -4,6 +4,7 @@
 // the caller knows it before the PTY writes anything.
 
 const crypto = require('crypto');
+const { findOpenSession } = require('./session-launch');
 
 function createSessionLauncher({ openTerminal, effectiveSettings, sessionConfig, getCachedSession, activeSessions, onLaunched = () => {}, resolveScheduleLaunch = () => null }) {
   /** The folder's defaults for every option any CLI reads, as the window resolves them. */
@@ -25,7 +26,8 @@ function createSessionLauncher({ openTerminal, effectiveSettings, sessionConfig,
    * spec: { mode: 'new'|'resume'|'fork', sessionId (resume, fork), projectPath,
    * projectId, trackId, runtime ('claude'|'codex'|'terminal'), initialPrompt,
    * options, planItem { file, itemText }, scheduleId }. Resolves { sessionId }
-   * or { error }.
+   * or { error }. Resuming a session that is open already, or that another
+   * launch opened meanwhile, also says `alreadyRunning`.
    *
    * `trusted` comes from code in the main process, never from a client:
    * { launch: { launchedBy, squadId, squadName } } says which session started
@@ -88,10 +90,13 @@ function createSessionLauncher({ openTerminal, effectiveSettings, sessionConfig,
       options.unattended = true;
     }
 
+    const openBefore = new Set(activeSessions.values());
     const result = await openTerminal(sessionId, projectPath, isNew, options);
     if (!result?.ok) return { error: result?.error || 'Could not start the session' };
-    onLaunched(sessionId);
-    return { sessionId };
+    // Another launch was faster. Its session may have another id by now.
+    const [openId] = (result.reattached && findOpenSession(activeSessions, sessionId, openBefore)) || [sessionId];
+    onLaunched(openId);
+    return { sessionId: openId, ...(result.reattached && { alreadyRunning: true }) };
   }
 
   /** Start a schedule's session now, with the schedule's own options, as the window's Run now does. */
