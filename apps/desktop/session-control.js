@@ -1,0 +1,464 @@
+// What a running session may do to others through Switchboard's tools
+// (session-control-tools.js): start sessions, list and read them, wait for
+// them and stop them. The ids, states and waits of live sessions are in
+// session-control-live.js.
+//
+// A squad is a first session and the sessions started from it, at any level.
+// The first one gets its squad, and the name "lead", when its first launch
+// succeeds; each session it or the others start gets a name of its own.
+//
+// Agents choose the CLI, the model and the effort of a session they start,
+// never its permissions: every other option comes from its folder's settings,
+// and its prompt cannot be taken for an option or a subcommand of the CLI.
+
+const path = require('path');
+const sessionConfig = require('./public/session-config');
+const { turnsFromEntries } = require('./prompt-improver');
+const { TOOLS, readArguments } = require('./session-control-tools');
+const { createLiveSessions } = require('./session-control-live');
+
+const LEAD = 'lead';
+const DEFAULT_CLI = 'claude';
+const MAX_PROJECT_SESSIONS = 50;
+
+const NOT_OPEN = 'This session is not open in Switchboard. Open it there to use these tools.';
+const TURNED_OFF = 'Starting sessions is turned off for this folder.';
+const NOT_IN_SQUAD = 'That session is not in your squad.';
+const NOT_YOURS_TO_STOP = 'You can only stop sessions you started, or that they started.';
+const STOP_NOT_CONFIRMED = 'Switchboard could not confirm that this session stopped.';
+const NO_OPENCODE_MODEL = 'Switchboard could not set the model for this OpenCode session, so it was not started.';
+const CANCELLED = 'The call was cancelled.';
+const FAILED = 'Switchboard could not complete this call.';
+
+const BARE_WORD = /^[A-Za-z][\w-]*$/;
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\/@[\]-]{0,199}$/;
+
+// Where each CLI's options keep the model and the effort, and its efforts.
+// The empty effort is the form's "Default": an agent leaves the effort out.
+const effortNames = efforts => efforts.map(effort => effort.value).filter(Boolean);
+const MODEL_OPTIONS = {
+  claude: { model: 'model', effort: 'effort', efforts: effortNames(sessionConfig.CLAUDE_EFFORTS) },
+  codex: { model: 'codexModel', effort: 'codexEffort', efforts: effortNames(sessionConfig.CODEX_EFFORTS) },
+};
+
+/** A call that ends with a sentence for the agent. Any other error is a bug: it is logged. */
+class Refusal extends Error {}
+
+function refuse(message) {
+  throw new Refusal(message);
+}
+
+// --- What an agent may choose ---
+
+/**
+ * The prompt as the launcher gets it. The CLIs take it as a plain argument, so
+ * one that starts with a dash could be read as an option, and a single word as
+ * a subcommand: with a space in front, neither can be.
+ */
+function safePrompt(prompt) {
+  if (!prompt.trim() || prompt.includes('\0')) refuse('"prompt" must not be blank or contain NUL characters.');
+  const looksLikeCommand = prompt.startsWith('-') || BARE_WORD.test(prompt.trim());
+  return looksLikeCommand && !/^\s/.test(prompt) ? ` ${prompt}` : prompt;
+}
+
+/** The new session's options: its folder's settings, then the model and the effort the agent chose. */
+function launchOptions(cli, settings, { model, effort }) {
+  const options = sessionConfig.resolveOptions(cli, settings, {});
+  if (model === undefined && effort === undefined) return options;
+  const keys = MODEL_OPTIONS[cli];
+  if (!keys) refuse(NO_OPENCODE_MODEL);
+  if (model !== undefined) {
+    if (!MODEL_NAME.test(model)) refuse('"model" must be a model name: letters, digits and . _ : / @ [ ] -, starting with a letter or a digit.');
+    options[keys.model] = model;
+  }
+  if (effort !== undefined) {
+    if (!keys.efforts.includes(effort)) refuse(`"effort" must be one of ${keys.efforts.join(', ')} for ${cli}.`);
+    options[keys.effort] = effort;
+  }
+  return options;
+}
+
+// --- Projects and folders ---
+
+// Projects have no other closed state: one that is done is an archived one.
+const isOpenProject = project => project.status !== 'done';
+
+const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The control core. Everything it needs from the app:
+ *   launcher                createSessionLauncher (remote-launch.js)
+ *   db                      from db.js: getMeta, getCachedSession, setSessionLaunch,
+ *                           countLaunchedBy, squadMembers
+ *   projects                from db.js: listProjects, listProjectFolders, listTracks;
+ *                           from projects.js: resolveScheduleContext, isInside; and
+ *     listProjectSessions(projectId)  the rows of a project's sessions (those of
+ *                           its node and of its tracks in projects.buildProjectTree)
+ *     hasSessions(folder)   whether Switchboard lists a session in exactly that
+ *                           folder (session-cache.js, buildProjectsFromCache)
+ *   liveStates()            the live sessions, as sessionStates gives them
+ *                           (session-states.js), under their current ids
+ *   liveState(id)           the one with this current id, or null
+ *   readTail(id, n)         resolves { messages: [{ role, text }] } with the
+ *                           last `n` (lastMessages, below), none when there is no
+ *                           transcript yet, or { error }
+ *   stopSession(id)         resolves { ok: true, automations? } or { ok: false, error? }
+ *   settingsFor(folder)     the settings that apply in a folder (effectiveSettings),
+ *                           with agentSessions and its three limits
+ *   newId()                 a new squad id
+ *   log                     { error }
+ *   setTimer, clearTimer    setTimeout and clearTimeout, unless a test says otherwise
+ *
+ * Returns:
+ *   call(callerId, tool, args, { signal })  resolves { ok: true, value } or
+ *                           { ok: false, error }, and never throws
+ *   tools()                 the tools, as an MCP server lists them
+ *   onLiveEvent(channel, args)  must get every event of broadcast.js (addSink), from
+ *                           the start of the app
+ */
+function createSessionControl({
+  launcher, db, projects, liveState, liveStates, readTail, stopSession, settingsFor, newId, log, setTimer, clearTimer,
+}) {
+  const live = createLiveSessions({ liveState, setTimer, clearTimer });
+
+  // --- Squads ---
+
+  /** A session's current id, if the caller may see it: one of its squad, or itself. */
+  function reachableId(caller, givenId) {
+    const id = live.currentId(givenId);
+    const squadId = db.getMeta(caller.id)?.squadId;
+    if (id !== caller.id && (!squadId || db.getMeta(id)?.squadId !== squadId)) refuse(NOT_IN_SQUAD);
+    return id;
+  }
+
+  /** Who started a session, who started that one, and so on, each once even if the links go round in a circle. */
+  function launchersOf(id) {
+    const found = new Set([id]);
+    let launcherId = db.getMeta(id)?.launchedBy;
+    while (launcherId && !found.has(launcherId)) {
+      found.add(launcherId);
+      launcherId = db.getMeta(launcherId)?.launchedBy;
+    }
+    found.delete(id);
+    return [...found];
+  }
+
+  // --- Where a new session starts ---
+
+  /**
+   * The project and the track a session is in. Its row says it, because moving
+   * a running session changes only the row; the live state keeps the old place.
+   */
+  function placeOf(id) {
+    const { projectId, trackId } = db.getMeta(id) ?? liveState(id) ?? {};
+    const project = projects.listProjects().find(row => row.id === projectId) || null;
+    const track = project && projects.listTracks(project.id).find(row => row.id === trackId);
+    return { project, trackId: track?.id ?? null };
+  }
+
+  function attachedFolders(project) {
+    return [project.root, ...projects.listProjectFolders(project.id).map(folder => folder.path)];
+  }
+
+  /** Is it one of the project's folders, or inside one? projects.js has the same rule for where sessions start. */
+  function belongsTo(folder, project) {
+    return attachedFolders(project).some(parent => projects.isInside(path.resolve(folder), path.resolve(parent)));
+  }
+
+  /**
+   * The folder an agent named, written as Switchboard has it: another way to
+   * write it must not lead to other settings.
+   */
+  function knownFolder(given) {
+    if (!path.isAbsolute(given)) refuse('"folder" must be an absolute path.');
+    const wanted = path.resolve(given);
+    const ofProjects = projects.listProjects().flatMap(project => [
+      ...attachedFolders(project), project.defaultCwd, ...projects.listTracks(project.id).map(track => track.cwd),
+    ]);
+    const known = ofProjects.find(folder => folder && path.resolve(folder) === wanted);
+    if (known) return known;
+    const openThere = liveStates().some(session => session.type === 'cli' && session.projectPath === wanted);
+    if (!openThere && !projects.hasSessions(wanted)) refuse(`Switchboard does not know the folder ${given}.`);
+    return wanted;
+  }
+
+  /** The project an agent named, or the caller's. Of several with one name, the caller's or else the first. */
+  function chooseProject({ projectId, project: name }, callerProject) {
+    if (projectId === undefined && name === undefined) return callerProject;
+    const matches = projects.listProjects().filter(isOpenProject)
+      .filter(project => (projectId !== undefined ? project.id === projectId : sameName(project.name, name)));
+    return matches.find(project => project.id === callerProject?.id) || matches[0]
+      || refuse(`No project named "${projectId ?? name}".`);
+  }
+
+  /** The id of the track an agent named in a project, or null when it named none. */
+  function chooseTrackId({ trackId, track: name }, project) {
+    if (trackId === undefined && name === undefined) return null;
+    const tracks = project ? projects.listTracks(project.id) : [];
+    const found = tracks.find(track => (trackId !== undefined ? track.id === trackId : sameName(track.name, name)));
+    return found?.id ?? refuse(`No track named "${trackId ?? name}" in ${project ? project.name : 'this project'}.`);
+  }
+
+  /** Where a new session goes, from what the agent named and where its caller is: { project, trackId, folder }. */
+  function destination(callerId, callerFolder, args) {
+    const own = placeOf(callerId);
+    const folder = args.folder === undefined ? null : knownFolder(args.folder);
+    if ([args.projectId, args.project, args.trackId, args.track].some(value => value !== undefined)) {
+      const project = chooseProject(args, own.project);
+      const trackId = chooseTrackId(args, project);
+      const { target, error } = projects.resolveScheduleContext({ projectId: project.id, trackId });
+      if (error) refuse(error);
+      return { project, trackId, folder: folder ?? target.projectPath };
+    }
+    if (!folder) return { ...own, folder: callerFolder };
+    if (own.project && (folder === callerFolder || belongsTo(folder, own.project))) return { ...own, folder };
+    const owners = projects.listProjects().filter(project => isOpenProject(project) && belongsTo(folder, project));
+    return { project: owners.length === 1 ? owners[0] : null, trackId: null, folder };
+  }
+
+  // --- start_session ---
+
+  function checkLimits(callerId, settings) {
+    const { agentSessionsMaxChildren: maxChildren, agentSessionsMaxDepth: maxDepth, agentSessionsMaxRunning: maxRunning } = settings;
+    const children = db.countLaunchedBy(callerId);
+    if (children >= maxChildren) refuse(`This session has already started ${children} sessions (limit ${maxChildren}).`);
+    // The user's own sessions are at level 0, and the new one is a level below its caller.
+    if (launchersOf(callerId).length + 1 > maxDepth) refuse(`Sessions started this deep cannot start more (limit ${maxDepth}).`);
+    const running = liveStates().filter(session => !session.exited && db.getMeta(session.sessionId)?.launchedBy).length;
+    if (running >= maxRunning) refuse(`${running} sessions started by sessions are already running (limit ${maxRunning}).`);
+  }
+
+  /** The new session's name in its squad. `squadId` is null before there is one. */
+  function chooseName(wanted, cli, squadId) {
+    const members = squadId ? db.squadMembers(squadId) : [];
+    const taken = new Set([LEAD, ...members.map(member => member.squadName)]);
+    if (wanted !== undefined) {
+      if (taken.has(wanted)) refuse(`The name "${wanted}" is already used in this squad.`);
+      return wanted;
+    }
+    let number = 1;
+    while (taken.has(`${cli}-${number}`)) number += 1;
+    return `${cli}-${number}`;
+  }
+
+  /** Everything is checked before the launch without waiting for anything, so what was checked is still true. */
+  async function startSession(caller, args, signal) {
+    if (signal?.aborted) refuse(CANCELLED);
+    const prompt = safePrompt(args.prompt);
+    const session = liveState(caller.id);
+    if (!session || session.exited || session.type !== 'cli') refuse(NOT_OPEN);
+    const callerSettings = settingsFor(session.projectPath);
+    if (!callerSettings.agentSessions) refuse(TURNED_OFF);
+    checkLimits(caller.id, callerSettings);
+
+    const { project, trackId, folder } = destination(caller.id, session.projectPath, args);
+    const settings = settingsFor(folder);
+    if (!settings.agentSessions) refuse(TURNED_OFF);
+    const cli = args.cli ?? session.runtime ?? DEFAULT_CLI;
+    const options = launchOptions(cli, settings, args);
+
+    const callerSquadId = db.getMeta(caller.id)?.squadId || null;
+    const name = chooseName(args.name, cli, callerSquadId);
+    const link = { launchedBy: caller.id, squadId: callerSquadId || newId(), squadName: name };
+    const projectId = project?.id ?? null;
+    const launched = await launcher.launch({
+      mode: 'new', projectPath: folder, projectId, trackId, runtime: cli, initialPrompt: prompt, options,
+    }, { launch: link });
+    if (launched.error) refuse(launched.error);
+
+    // Either id may have changed during the launch.
+    const sessionId = live.noteStarted(launched.sessionId);
+    const callerId = caller.id;
+    if (callerId !== link.launchedBy) db.setSessionLaunch(sessionId, { ...link, launchedBy: callerId });
+    if (!callerSquadId) {
+      // This writes all three values. Who launched the caller may have a new id too.
+      const launchedBy = db.getMeta(callerId)?.launchedBy || null;
+      db.setSessionLaunch(callerId, { launchedBy, squadId: link.squadId, squadName: LEAD });
+    }
+    return { sessionId, name, projectId, projectName: project?.name ?? null, folder, cli };
+  }
+
+  let lastStart = Promise.resolve();
+
+  /** Starts run one at a time, for the whole app: each one's checks must see what the one before it started. */
+  function startInTurn(caller, args, signal) {
+    const start = lastStart.then(() => startSession(caller, args, signal));
+    lastStart = start.catch(() => {}); // its own caller gets the error
+    return start;
+  }
+
+  // --- The other tools ---
+
+  function listProjects() {
+    return projects.listProjects().filter(isOpenProject).map((project) => {
+      const startFolder = trackId => projects.resolveScheduleContext({ projectId: project.id, trackId }).target.projectPath;
+      return {
+        id: project.id,
+        name: project.name,
+        root: project.root,
+        defaultFolder: startFolder(null),
+        folders: projects.listProjectFolders(project.id).map(({ path: folder, mode }) => ({ path: folder, mode })),
+        tracks: projects.listTracks(project.id).map(({ id, name }) => ({ id, name, folder: startFolder(id) })),
+      };
+    });
+  }
+
+  /** A session's row for list_sessions. Its title is the one its row has in the app. */
+  function listed(row, project) {
+    return {
+      sessionId: row.sessionId,
+      name: row.squadName || null,
+      title: row.name || row.aiTitle || row.summary || row.firstPrompt || null,
+      cli: row.runtime || null,
+      projectId: project?.id ?? null,
+      projectName: project?.name ?? null,
+      folder: row.projectPath || null,
+      launchedBy: row.launchedBy || null,
+      state: live.stateOf(row.sessionId),
+    };
+  }
+
+  /** What is known about a session, open or ended, as a row of the app has it. */
+  function rowOf(sessionId) {
+    const { name, squadName, launchedBy } = db.getMeta(sessionId) ?? {};
+    const { aiTitle, summary, firstPrompt, ...cached } = db.getCachedSession(sessionId) ?? {};
+    const { runtime, projectPath } = liveState(sessionId) ?? cached;
+    return {
+      sessionId, name, squadName, launchedBy, aiTitle, summary, firstPrompt, projectPath,
+      // A row from before the CLI was recorded is Claude's.
+      runtime: runtime || (projectPath ? DEFAULT_CLI : null),
+    };
+  }
+
+  function listSessions(caller, { scope }) {
+    if (scope === 'project') {
+      const { project } = placeOf(caller.id);
+      return project ? listProjectSessions(project) : [];
+    }
+    const squadId = db.getMeta(caller.id)?.squadId;
+    const ids = squadId ? db.squadMembers(squadId).map(member => member.sessionId) : [caller.id];
+    return ids.map(id => listed(rowOf(id), placeOf(id).project));
+  }
+
+  /** The running ones first, then the most recent. Plain terminals are not sessions of an agent. */
+  function listProjectSessions(project) {
+    const running = new Set(liveStates().filter(session => !session.exited).map(session => session.sessionId));
+    return projects.listProjectSessions(project.id)
+      .filter(row => !row.archived && row.type !== 'terminal')
+      .sort((a, b) => running.has(b.sessionId) - running.has(a.sessionId) || new Date(b.modified || 0) - new Date(a.modified || 0))
+      .slice(0, MAX_PROJECT_SESSIONS)
+      .map(row => listed(row, project));
+  }
+
+  async function readSession(caller, { sessionId, last }) {
+    const { messages, error } = await readTail(reachableId(caller, sessionId), last);
+    if (error) refuse(error);
+    return messages;
+  }
+
+  async function waitForSessions(caller, { sessionIds, until, timeoutSeconds }, signal) {
+    const ids = sessionIds.map(id => reachableId(caller, id));
+    const result = await live.waitFor(ids, { until, seconds: timeoutSeconds, signal });
+    return result ?? refuse(CANCELLED);
+  }
+
+  /** stopSession, where an error is one more way to fail. */
+  async function tryToStop(id) {
+    try {
+      return await stopSession(id);
+    } catch (err) {
+      log.error('[session-control] could not stop a session', err);
+      return { ok: false };
+    }
+  }
+
+  async function stopOne(caller, args) {
+    const id = reachableId(caller, args.sessionId);
+    // Never true for the caller itself: launchersOf leaves the session out.
+    if (!launchersOf(id).includes(caller.id)) refuse(NOT_YOURS_TO_STOP);
+    if (!live.isRunning(id)) return { stopped: true };
+    const session = live.follow(id); // its id may change while it stops
+    try {
+      const { ok, automations } = await tryToStop(id);
+      if (!ok && live.isRunning(session.id)) refuse(STOP_NOT_CONFIRMED);
+      return automations === undefined ? { stopped: true } : { stopped: true, automations };
+    } finally {
+      session.release();
+    }
+  }
+
+  const run = {
+    list_projects: listProjects,
+    list_sessions: listSessions,
+    start_session: startInTurn,
+    read_session: readSession,
+    wait_for_sessions: waitForSessions,
+    stop_session: stopOne,
+  };
+
+  async function call(callerId, name, args, context) {
+    let caller = null;
+    try {
+      const tool = TOOLS.find(candidate => candidate.name === name);
+      if (!tool) return { ok: false, error: `Unknown tool: ${name}.` };
+      const { values, error } = readArguments(tool, args);
+      if (error) return { ok: false, error };
+      // The call is this session's until it ends, whatever id it has by then.
+      caller = live.follow(callerId);
+      return { ok: true, value: await run[name](caller, values, context?.signal) };
+    } catch (err) {
+      if (err instanceof Refusal) return { ok: false, error: err.message };
+      log.error('[session-control] call failed:', name, err);
+      return { ok: false, error: FAILED };
+    } finally {
+      caller?.release();
+    }
+  }
+
+  return { call, tools: () => TOOLS, onLiveEvent: live.onEvent };
+}
+
+// --- The last messages of a conversation ---
+
+// What the CLIs write in the user's place and turnsFromEntries keeps: Claude's
+// shell commands and background task notices, and Codex's AGENTS.md.
+const WRITTEN_BY_CLI = /^(<(bash-input|bash-stdout|bash-stderr|local-command-caveat|task-notification)>|# AGENTS\.md instructions[\s\S]*<INSTRUCTIONS>)/;
+const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+/** A user's entry without Claude's reminders to the model, which may come with the user's own text. */
+function withoutReminders(entry) {
+  const content = entry?.message?.content;
+  if (entry?.type !== 'user' || !content) return entry;
+  const clean = value => (typeof value === 'string' ? value.replace(REMINDER, '') : value);
+  const cleaned = Array.isArray(content)
+    ? content.map(block => (block?.type === 'text' ? { ...block, text: clean(block.text) } : block))
+    : clean(content);
+  return { ...entry, message: { ...entry.message, content: cleaned } };
+}
+
+/**
+ * The last `n` messages, as { role, text }, of a conversation's viewer entries
+ * (transcript-reader.js): text only, without what a CLI adds for the model. An
+ * error that ended a turn is kept, because it says why the session stopped.
+ *
+ * turnsFromEntries reads one entry at a time here: it joins everything one side
+ * says into a turn, which for an agent working alone is the whole conversation.
+ * One answer can be several entries: Claude's have the same message id, and
+ * OpenCode's the same time. A user's message is always one entry, and so is
+ * each of Codex's answers.
+ */
+function lastMessages(entries, n) {
+  const messages = [];
+  for (const entry of entries || []) {
+    if (entry?.isCompactSummary) continue;
+    const [turn] = turnsFromEntries([withoutReminders(entry)], 1);
+    if (!turn || (turn.role === 'user' && WRITTEN_BY_CLI.test(turn.text))) continue;
+    const key = turn.role === 'assistant' ? entry.message?.id || entry.timestamp : null;
+    const previous = messages.at(-1);
+    if (key && previous?.key === key) previous.text += `\n\n${turn.text}`;
+    else messages.push({ ...turn, key });
+  }
+  return n > 0 ? messages.slice(-n).map(({ role, text }) => ({ role, text })) : [];
+}
+
+module.exports = { createSessionControl, lastMessages };
