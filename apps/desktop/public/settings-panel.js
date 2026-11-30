@@ -501,7 +501,7 @@
         </div>
       </div>`;
 
-    // The Application tab: the app's own settings, then Updates and Support.
+    // The Application tab: the app's own settings, then Updates, About & licenses and Support.
     const applicationSections = isProject ? '' : `
       <div class="settings-section">
         <div class="settings-section-title">Application</div>
@@ -638,6 +638,19 @@
           </div>
           <div class="settings-field-control">
             <button class="settings-check-updates-btn" id="sv-github-btn" title="${SWITCHBOARD_REPOSITORY_URL}">Open on GitHub</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-title">About &amp; licenses</div>
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <span class="settings-label">Licenses</span>
+            <div class="settings-description">Switchboard Evolution is based on Switchboard by Doctly. Copyright © 2025 Doctly. Used under the MIT License. This is an independent project, not affiliated with or endorsed by Doctly.</div>
+          </div>
+          <div class="settings-field-control">
+            <button class="settings-check-updates-btn" id="sv-licenses-btn" type="button">View Licenses</button>
           </div>
         </div>
       </div>
@@ -805,6 +818,8 @@
 
     const githubBtn = settingsViewerBody.querySelector('#sv-github-btn');
     if (githubBtn) githubBtn.addEventListener('click', () => window.api.openExternal(SWITCHBOARD_REPOSITORY_URL));
+    const licensesBtn = settingsViewerBody.querySelector('#sv-licenses-btn');
+    if (licensesBtn) licensesBtn.addEventListener('click', () => window.openLicensesDialog());
     // The editor's preferences (editor-settings.js), applied as they change.
     const editorSection = settingsViewerBody.querySelector('#sv-editor');
     if (editorSection && typeof renderEditorSettings === 'function') renderEditorSettings(editorSection);

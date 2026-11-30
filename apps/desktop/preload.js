@@ -376,6 +376,16 @@ contextBridge.exposeInMainWorld('api', {
   // App version
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
 
+  // Licences (license-documents.js): documents by id, never by path
+  licenseDocuments: {
+    list: () => ipcRenderer.invoke('license-documents-list'),
+    read: (id) => ipcRenderer.invoke('license-documents-read', id),
+    open: (id) => ipcRenderer.invoke('license-documents-open', id),
+    onShow: (callback) => {
+      ipcRenderer.on('show-licenses', () => callback());
+    },
+  },
+
   // Auto-updater
   updaterCheck: () => ipcRenderer.invoke('updater-check'),
   updaterDownload: () => ipcRenderer.invoke('updater-download'),

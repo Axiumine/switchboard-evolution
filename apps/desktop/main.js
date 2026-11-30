@@ -32,6 +32,7 @@ const { planLineText } = require('./remote-plan');
 const { createRemoteTasks } = require('./remote-tasks');
 const { createAttachments } = require('./remote-attachments');
 const { keepWindowOnClose, showWindow, createPowerSaveGuard } = require('./window-lifecycle');
+const { createLicenseDocuments, ABOUT } = require('./license-documents');
 const { Worker } = require('worker_threads');
 const { execFile } = require('child_process');
 const path = require('path');
@@ -355,12 +356,25 @@ async function quitStoppingSessions() {
   app.quit();
 }
 
+/** Licenses… in the app menu: the main window shows them (licenses-dialog.js). */
+function showLicenses() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    showWindow(mainWindow);
+    mainWindow.webContents.send('show-licenses');
+    return;
+  }
+  createWindow();
+  mainWindow.webContents.once('did-finish-load', () => mainWindow.webContents.send('show-licenses'));
+}
+
 function buildMenu() {
+  app.setAboutPanelOptions({ applicationName: 'Switchboard Evolution', applicationVersion: app.getVersion(), ...ABOUT });
   const template = [
     {
       label: app.name,
       submenu: [
         { role: 'about' },
+        { label: 'Licenses…', click: () => showLicenses() },
         { type: 'separator' },
         { role: 'hide' },
         { role: 'hideOthers' },
@@ -4435,6 +4449,19 @@ function startHarnessWatchers() {
 
 // --- IPC: app version ---
 ipcMain.handle('get-app-version', () => app.getVersion());
+
+// --- IPC: the licences of the app and of what it ships, by the id of a document ---
+const licenseDocuments = createLicenseDocuments({
+  packaged: app.isPackaged,
+  platform: process.platform,
+  resourcesPath: process.resourcesPath,
+  execDir: path.dirname(process.execPath),
+  appDir: __dirname,
+  openPath: file => shell.openPath(file),
+});
+ipcMain.handle('license-documents-list', () => licenseDocuments.list());
+ipcMain.handle('license-documents-read', (_event, id) => licenseDocuments.read(id));
+ipcMain.handle('license-documents-open', (_event, id) => licenseDocuments.open(id));
 
 // --- IPC: auto-updater ---
 ipcMain.handle('updater-check', () => {
