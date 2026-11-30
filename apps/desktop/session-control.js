@@ -19,6 +19,7 @@ const { createLiveSessions } = require('./session-control-live');
 
 const LEAD = 'lead';
 const DEFAULT_CLI = 'claude';
+const CLI_NAMES = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' };
 const MAX_PROJECT_SESSIONS = 50;
 
 const NOT_OPEN = 'This session is not open in Switchboard. Open it there to use these tools.';
@@ -105,6 +106,8 @@ const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
  *   stopSession(id)         resolves { ok: true, automations? } or { ok: false, error? }
  *   settingsFor(folder)     the settings that apply in a folder (effectiveSettings),
  *                           with agentSessions and its three limits
+ *   isCliEnabled(cli)       whether a CLI ('claude', 'codex', 'opencode') is turned
+ *                           on in Settings (not in the global disabledHarnesses)
  *   newId()                 a new squad id
  *   log                     { error }
  *   setTimer, clearTimer    setTimeout and clearTimeout, unless a test says otherwise
@@ -117,7 +120,8 @@ const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
  *                           the start of the app
  */
 function createSessionControl({
-  launcher, db, projects, liveState, liveStates, readTail, stopSession, settingsFor, newId, log, setTimer, clearTimer,
+  launcher, db, projects, liveState, liveStates, readTail, stopSession, settingsFor, isCliEnabled, newId, log,
+  setTimer, clearTimer,
 }) {
   const live = createLiveSessions({ liveState, setTimer, clearTimer });
 
@@ -255,6 +259,7 @@ function createSessionControl({
     const settings = settingsFor(folder);
     if (!settings.agentSessions) refuse(TURNED_OFF);
     const cli = args.cli ?? session.runtime ?? DEFAULT_CLI;
+    if (!isCliEnabled(cli)) refuse(`${CLI_NAMES[cli]} is turned off in Switchboard's settings.`);
     const options = launchOptions(cli, settings, args);
 
     const callerSquadId = db.getMeta(caller.id)?.squadId || null;

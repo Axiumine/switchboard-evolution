@@ -70,6 +70,7 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
   const app = {
     rows, cached, live, timers,
     launches: [], saved: [], stops: [], errors: [], sessionFolders: new Set(), projectSessions: {},
+    clisOff: new Set(),
     beforeOpen: async () => {}, afterOpen: async () => {}, launchFails: () => null,
     tail: async () => ({ messages: [] }),
     stop: async (id) => { app.exit(id); return { ok: true }; },
@@ -182,6 +183,7 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     readTail: (id, n) => app.tail(id, n),
     stopSession: (id) => { app.stops.push(id); return app.stop(id); },
     settingsFor: folder => ({ ...SETTINGS, ...settings, ...folders[folder] }),
+    isCliEnabled: cli => !app.clisOff.has(cli),
     newId: () => `squad-${++ids}`,
     log: { error: (...args) => app.errors.push(args) },
     setTimer: (fn) => { const timer = {}; timers.set(timer, fn); return timer; },
@@ -528,6 +530,89 @@ test('through the real launcher, each CLI gets the prompt as a prompt', async ()
       if (cli !== 'opencode') assert.equal(argv.at(-1), sent);
     }
   }
+});
+
+// --- start_session: CLIs turned off in Settings ---
+
+const CLI_OFF = {
+  claude: "Claude is turned off in Switchboard's settings.",
+  codex: "Codex is turned off in Switchboard's settings.",
+  opencode: "OpenCode is turned off in Switchboard's settings.",
+};
+
+test('a CLI turned off in Settings is refused, whether it is named or the caller\'s own', async () => {
+  for (const [cli, error] of Object.entries(CLI_OFF)) {
+    const app = createApp();
+    app.clisOff.add(cli);
+    app.open('on', { runtime: cli === 'claude' ? 'codex' : 'claude' });
+    assert.equal(await app.refused({ cli }, 'on'), error);
+    app.open('off', { runtime: cli });
+    assert.equal(await app.refused({}, 'off'), error);
+    assert.equal(await app.refused({ cli }, 'off'), error);
+  }
+  const app = createApp();
+  app.clisOff.add('claude');
+  app.open('old', { runtime: null });
+  assert.equal(await app.refused({}, 'old'), CLI_OFF.claude, 'a caller with no CLI recorded is Claude');
+});
+
+test('a caller whose CLI is turned off can start a session with one that is on', async () => {
+  const app = createApp();
+  app.clisOff.add('claude');
+  assert.equal((await app.start({ cli: 'codex' })).cli, 'codex');
+});
+
+test('OpenCode turned off says so, also when a model or an effort is given', async () => {
+  const app = createApp();
+  app.clisOff.add('opencode');
+  assert.equal(await app.refused({ cli: 'opencode', model: 'vendor/model' }), CLI_OFF.opencode);
+  assert.equal(await app.refused({ cli: 'opencode', effort: 'high' }), CLI_OFF.opencode);
+  app.open('oc', { runtime: 'opencode' });
+  assert.equal(await app.refused({ model: 'vendor/model' }, 'oc'), CLI_OFF.opencode);
+});
+
+test('a CLI turned off while a call waits for its turn is refused', async () => {
+  const app = createApp();
+  let release;
+  app.beforeOpen = () => new Promise(resolve => { release = resolve; });
+  const first = app.call('lead', 'start_session', { prompt: 'Do the work' });
+  const next = app.call('lead', 'start_session', { prompt: 'Do the work', cli: 'codex' });
+  await soon();
+  app.beforeOpen = async () => {};
+  app.clisOff.add('codex');
+  release();
+  assert.equal((await first).ok, true);
+  assert.deepEqual(await next, { ok: false, error: CLI_OFF.codex });
+  assert.equal(app.launches.length, 1);
+});
+
+test('a CLI that is refused leaves nothing behind, and the next call works', async () => {
+  const app = createApp();
+  app.clisOff.add('codex');
+  const [off, on] = await Promise.all(['codex', 'claude'].map(
+    cli => app.call('lead', 'start_session', { prompt: 'Do the work', cli, name: 'dev' })));
+  assert.deepEqual(off, { ok: false, error: CLI_OFF.codex });
+  assert.equal(on.value?.name, 'dev', 'the name is still free');
+  assert.deepEqual(app.launches.map(l => l.spec.runtime), ['claude']);
+
+  const alone = createApp();
+  alone.clisOff.add('codex');
+  assert.equal(await alone.refused({ cli: 'codex' }), CLI_OFF.codex);
+  assert.deepEqual(alone.link('lead'), { launchedBy: null, squadId: null, squadName: null });
+  alone.clisOff.clear();
+  assert.equal((await alone.start({ cli: 'codex' })).name, 'codex-1');
+});
+
+test('a running session can still be read, waited for and stopped when its CLI is turned off', async () => {
+  const app = createApp();
+  app.row('lead', { squadId: 'squad', squadName: 'lead' });
+  app.member('child', 'dev', 'lead', { runtime: 'codex' });
+  app.clisOff.add('codex').add('claude');
+  for (const [tool, args] of [
+    ['list_sessions', {}], ['read_session', { sessionId: 'child' }],
+    ['wait_for_sessions', { sessionIds: ['child'] }], ['stop_session', { sessionId: 'child' }],
+  ]) assert.equal((await app.call('lead', tool, args)).ok, true, tool);
+  assert.deepEqual(app.stops, ['child']);
 });
 
 // --- start_session: on or off, and the limits ---
