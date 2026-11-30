@@ -98,9 +98,11 @@ function readOldSessionTail(filePath) {
 
 /**
  * Waiting for its id: launched as a fork under a temporary id, and no
- * transcript has been given to it yet. Any other session's map key is already
- * its real id. A session that was given its id has its pendingLaunch cleared
- * (here and in resolvePendingLaunches), and so do its herdr-core labels.
+ * transcript has been given to it yet. Since a fork is started with the id
+ * chosen for it (harnesses/claude.js) only a fork that an older build started
+ * and herdr-core kept running is ever waiting; every other session's map key is
+ * already its real id. A session that was given its id has its pendingLaunch
+ * cleared (here and in resolvePendingLaunches), and so do its herdr-core labels.
  */
 function isWaitingForId(session) {
   return !session.exited && !!session.pendingLaunch && !session.realSessionId;
@@ -164,15 +166,17 @@ function detectSessionTransitions(folder) {
     for (const newFile of newFiles) {
       const newFilePath = path.join(folderPath, newFile);
       const newId = path.basename(newFile, '.jsonl');
-      // Another live session's own transcript: nothing to do now or later, so
-      // it counts as known.
-      if (belongsToAnotherSession(session, newId)) continue;
+      // The session's own transcript (a fork's, from the id it was started with)
+      // is never a change of id. Nor is another session's: live, or given to a
+      // session earlier in this run. Either way nothing is left to do, so it
+      // counts as known.
+      if (newId === sessionId || belongsToAnotherSession(session, newId)) continue;
       const signals = readNewSessionSignals(newFilePath);
 
       // File exists but has no parseable content yet — skip and retry next cycle
       // But if the file's mtime is older than 1 hour, treat it as stale and archive it
       if (!signals.forkedFrom && !signals.parentSessionId && !signals.slug && !signals.planContent) {
-        // Fork file with only snapshots (no user turn yet) — a fork waiting for its id matches it immediately
+        // Fork file with only snapshots (no user turn yet) — a fork waiting for its id (older build) matches it immediately
         if (signals.hasSnapshots && session.forkFrom && isWaitingForId(session)) {
           log.info(`[detect] session=${sessionId} matching snapshot-only fork file=${newId}`);
           // Fall through to matching logic — will match via the fork-snapshot path below
@@ -202,16 +206,22 @@ function detectSessionTransitions(folder) {
       // A session forking inside its own CLI: the new transcript names it as its source.
       const ownFork = signals.forkedFrom === sessionId;
       if (ownFork) matched = true;
-      // A session that does not know its id yet finds it through the source it
-      // was forked from. One whose id is known never does: the transcript is not its own.
+      // Only a fork that an older build started under a temporary id (and
+      // herdr-core kept running) waits for its id. It finds it through the
+      // source it was forked from; a session whose id is known never does.
+      // Such a fork whose transcript names an older ancestor (forked from a
+      // branched session) is not found: that case is left as it is.
       if (!matched && isWaitingForId(session) && session.forkFrom) {
         // Fork: forkedFrom.sessionId is the session it was forked from
         if (signals.forkedFrom === session.forkFrom) matched = true;
         // --fork-session: new file's parentSessionId matches the forkFrom source,
         // and the new file's name (newId) differs from both our PTY id and the source
         else if (signals.parentSessionId === session.forkFrom && newId !== session.forkFrom) matched = true;
-        // Fork file with only snapshots: no user turn yet, and nothing in it says what it is
-        else if (signals.hasSnapshots && !signals.forkedFrom && !signals.parentSessionId && !signals.slug && !signals.planContent) matched = true;
+        // A fork's file as the CLI writes it: its own id on every row and snapshots,
+        // and nothing that names a source, a slug or a plan. The file's own id
+        // is not a source.
+        else if (signals.hasSnapshots && !signals.forkedFrom && (!signals.parentSessionId || signals.parentSessionId === newId)
+          && !signals.slug && !signals.planContent) matched = true;
       }
 
       if (session.forkFrom && !matched) {

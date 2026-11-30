@@ -8,6 +8,20 @@ const transitions = require('../session-transitions');
 
 const line = entry => JSON.stringify(entry) + '\n';
 
+// The shapes of the transcripts claude 2.1.332 writes (ids and text made up).
+// Snapshot rows carry no sessionId; every other row carries the transcript's own.
+const modeRows = id => [{ type: 'mode', mode: 'normal', sessionId: id }, { type: 'permission-mode', permissionMode: 'default', sessionId: id },
+  { type: 'atis-latch', sessionId: id }];
+const snapshotRows = () => [1, 2, 3].map(n => ({ type: 'file-history-snapshot', messageId: `m${n}`, snapshot: {} }));
+/** A fork started by the app (--resume <source> --fork-session --session-id <id>): no forkedFrom, no slug. */
+const appFork = (id, { user = true } = {}) => [...modeRows(id), ...snapshotRows(), ...(user ? [{ type: 'user', sessionId: id, message: 'hi' }] : [])];
+/** /branch inside the CLI: a user row at once, with the immediate source as forkedFrom. */
+const branchOf = (id, source) => [{ type: 'user', sessionId: id, forkedFrom: { sessionId: source }, message: 'hi' },
+  { type: 'attachment', sessionId: id, forkedFrom: { sessionId: source } }];
+/** A fork, started by the app, of a session made with /branch: its first user row inherits an older forkedFrom. */
+const forkOfBranched = (id, ancestor) => [{ type: 'custom-title', customTitle: 'Branch', sessionId: id }, { type: 'agent-name', agentName: 'a', sessionId: id },
+  ...modeRows(id), ...snapshotRows(), { type: 'user', sessionId: id, forkedFrom: { sessionId: ancestor }, message: 'hi' }];
+
 // A fork launched from `source` and still waiting for the id its CLI mints.
 const WAITING_ON_SOURCE = { forkFrom: 'source', pendingLaunch: { forkFrom: 'source', spawnedAt: 0 } };
 
@@ -33,7 +47,7 @@ test('a fork moves the launch data of its launch key onto the new id', () => {
   const rekeyed = [];
   const t = setup(WAITING_ON_SOURCE, { rekeySessionLaunch: (...args) => rekeyed.push(args) });
   try {
-    t.write('forked-id', { type: 'user', sessionId: 'source', forkedFrom: { sessionId: 'source' }, message: 'hi' });
+    t.write('forked-id', ...appFork('forked-id'));
     transitions.detectSessionTransitions(t.folder);
     assert.equal(t.session.realSessionId, 'forked-id');
     assert.deepEqual(rekeyed, [['launch-key', 'forked-id']]);
@@ -64,7 +78,7 @@ test('a launch that cannot be moved does not stop the assignment copy or the eve
     const { addSink } = require('../broadcast');
     const events = [];
     const remove = addSink((channel, args) => events.push([channel, ...args]));
-    t.write('forked-id', { type: 'user', sessionId: 'source', forkedFrom: { sessionId: 'source' }, message: 'hi' });
+    t.write('forked-id', ...appFork('forked-id'));
     try { transitions.detectSessionTransitions(t.folder); } finally { remove(); }
     assert.equal(t.session.realSessionId, 'forked-id');
     assert.deepEqual(events, [['session-forked', 'launch-key', 'forked-id']]);
@@ -76,7 +90,7 @@ test('a launch that cannot be moved does not stop the assignment copy or the eve
 test('detection works without the launch move, as before', () => {
   const t = setup(WAITING_ON_SOURCE);
   try {
-    t.write('forked-id', { type: 'user', sessionId: 'source', forkedFrom: { sessionId: 'source' }, message: 'hi' });
+    t.write('forked-id', ...appFork('forked-id'));
     assert.doesNotThrow(() => transitions.detectSessionTransitions(t.folder));
     assert.equal(t.session.realSessionId, 'forked-id');
   } finally { t.cleanup(); }
@@ -117,7 +131,6 @@ function world(entries, ctxExtra = {}) {
   };
 }
 
-const forkOf = (source) => ({ type: 'user', sessionId: source, forkedFrom: { sessionId: source }, message: 'hi' });
 const waitingFork = (forkFrom, known = []) => ({ forkFrom, pendingLaunch: { forkFrom, spawnedAt: 0 }, knownJsonlFiles: new Set(known) });
 const claimedFork = (forkFrom, id) => ({ forkFrom, realSessionId: id, pendingLaunch: null, knownJsonlFiles: new Set([id + '.jsonl']) });
 
@@ -135,7 +148,7 @@ for (const order of ['source first', 'fork first']) {
   test(`a live source does not take the transcript of its fork that is already claimed (${order})`, () => {
     const w = world(entries(['A', 'A', {}], ['B', 'B', claimedFork('A', 'B')]));
     try {
-      w.write('B', forkOf('A'));
+      w.write('B', ...appFork('B'));
       w.detect();
       assertSourceStayed(w);
       assert.equal(w.activeSessions.get('B'), w.sessions.B, 'the fork keeps its place');
@@ -146,7 +159,7 @@ for (const order of ['source first', 'fork first']) {
   test(`a live source leaves a transcript to its fork that is still waiting, and checks it again (${order})`, () => {
     const w = world(entries(['A', 'A', {}], ['B', 'temp-b', waitingFork('A', ['B.jsonl'])]));
     try {
-      w.write('B', forkOf('A'));
+      w.write('B', ...branchOf('B', 'A'));
       w.detect();
       assertSourceStayed(w);
       assert.ok(!w.sessions.A.knownJsonlFiles.has('B.jsonl'), 'left out of the known files, to be checked again');
@@ -164,7 +177,7 @@ for (const order of ['source first', 'fork first']) {
 test('when the waiting fork exits, its source can match the transcript after all', () => {
   const w = world([['A', 'A', {}], ['B', 'temp-b', waitingFork('A', ['B.jsonl'])]]);
   try {
-    w.write('B', forkOf('A'));
+    w.write('B', ...branchOf('B', 'A'));
     w.detect();
     assertSourceStayed(w);
     w.sessions.B.exited = true;
@@ -178,7 +191,7 @@ test('when the waiting fork exits, its source can match the transcript after all
 test('when the waiting fork takes another transcript, its source can match this one', () => {
   const w = world([['A', 'A', {}], ['B', 'temp-b', waitingFork('A', ['B.jsonl'])]]);
   try {
-    w.write('B', forkOf('A'));
+    w.write('B', ...branchOf('B', 'A'));
     w.detect();
     assertSourceStayed(w);
     const fork = w.sessions.B;
@@ -196,7 +209,7 @@ test('a transcript left to a waiting fork is not marked known when the source ma
     // The fork file is left to the waiting fork; the accepted plan is the source's own.
     w.write('A', { type: 'assistant', slug: 'calm-river', message: 'ExitPlanMode' });
     w.sessions.A.knownJsonlFiles = new Set(['A.jsonl']);
-    w.write('a-fork', forkOf('A'));
+    w.write('a-fork', ...branchOf('a-fork', 'A'));
     w.write('z-plan', { type: 'user', slug: 'calm-river', planContent: 'the plan', sessionId: 'z-plan' });
     const order = fs.readdirSync(path.join(w.dir, w.folder));
     w.detect();
@@ -210,7 +223,7 @@ test('a transcript left to a waiting fork is not marked known when the source ma
 test('a source that forks inside its own CLI, with no other session involved, still changes to the new id', () => {
   const w = world([['A', 'A', {}]]);
   try {
-    w.write('B', forkOf('A'));
+    w.write('B', ...branchOf('B', 'A'));
     w.detect();
     assert.equal(w.sessions.A.realSessionId, 'B');
     assert.deepEqual(w.rekeyed, [['A', 'B']], 'its launch data moves with it');
@@ -225,7 +238,7 @@ test('a fork taken back from herdr-core, with its id as its key, blocks nobody a
   // It does not block its source.
   let w = world([['A', 'A', {}], ['F', 'F', adopted]]);
   try {
-    w.write('X', forkOf('A'));
+    w.write('X', ...branchOf('X', 'A'));
     w.detect();
     assert.equal(w.sessions.A.realSessionId, 'X');
     assert.deepEqual(w.rekeyed, [['A', 'X']]);
@@ -234,7 +247,7 @@ test('a fork taken back from herdr-core, with its id as its key, blocks nobody a
   // It does not take the transcript of a fork that is waiting.
   w = world([['A', 'A', {}], ['F', 'F', adopted], ['W', 'temp-w', waitingFork('A', ['W.jsonl'])]]);
   try {
-    w.write('W', forkOf('A'));
+    w.write('W', ...appFork('W'));
     w.detect();
     assert.equal(w.sessions.F.realSessionId, undefined);
     assertSourceStayed(w);
@@ -309,7 +322,9 @@ for (const order of ['source first', 'fork first']) {
           assert.equal(w.sessions.F.realSessionId, undefined, 'not on snapshots alone');
           assert.deepEqual(w.rekeyed, []);
         }
-        w.write('X', kind === 'parentSessionId' ? { type: 'user', sessionId: 'A', message: 'hi' } : forkOf('A'));
+        // The parentSessionId kind is a fixture for an older CLI, which wrote the source's id on a fork's rows.
+        if (kind === 'parentSessionId') w.write('X', { type: 'user', sessionId: 'A', message: 'hi' });
+        else w.write('X', ...branchOf('X', 'A'));
         w.detect();
         assert.equal(w.activeSessions.get('F'), w.sessions.F, 'F keeps its place');
         assert.equal(w.sessions.F.realSessionId, undefined);
@@ -329,7 +344,7 @@ for (const order of ['source first', 'fork first']) {
   test(`an identified fork does not take another fork's transcript, and still changes id when it forks in its own CLI (${order})`, () => {
     const w = world(entries(['A', 'A', {}], ['F', 'F', identifiedFork('A')]));
     try {
-      w.write('Y', forkOf('F'));
+      w.write('Y', ...branchOf('Y', 'F'));
       w.detect();
       assert.equal(w.sessions.F.realSessionId, 'Y');
       assert.deepEqual(w.rekeyed, [['F', 'Y']]);
@@ -380,7 +395,7 @@ test('a waiting fork does not take a snapshots file that also has a slug, a pare
 test('a transcript given to a fork is not given again once that fork has exited', () => {
   const w = world([['A', 'A', {}], ['W', 'temp-w', waitingFork('A')]]);
   try {
-    w.write('B', forkOf('A'));
+    w.write('B', ...branchOf('B', 'A'));
     w.detect();
     // In this pass A left B to W, and W took it.
     assert.equal(w.sessions.W.realSessionId, 'B');
@@ -413,6 +428,134 @@ test('init forgets the claimed ids', () => {
   assert.equal(transitions.isSessionIdClaimed('once'), false);
 });
 
+// --- Forks started with the id chosen for them: their key is their real id ---
+
+/** A fork started by this build: its own id as its key, no pendingLaunch, and the folder as it was before its transcript. */
+const newFork = (forkFrom) => ({ forkFrom, pendingLaunch: null, knownJsonlFiles: new Set() });
+
+for (const order of ['source first', 'fork first']) {
+  const entries = (a, b) => (order === 'source first' ? [a, b] : [b, a]);
+
+  test(`a new fork's own transcript changes nothing for it or for its source (${order})`, () => {
+    const w = world(entries(['A', 'A', {}], ['B', 'B', newFork('A')]));
+    try {
+      w.write('B', ...appFork('B'));
+      w.detect();
+      assertSourceStayed(w);
+      assert.equal(w.sessions.B.realSessionId, undefined);
+      assert.equal(w.activeSessions.get('B'), w.sessions.B);
+      assert.ok(w.sessions.A.knownJsonlFiles.has('B.jsonl') && w.sessions.B.knownJsonlFiles.has('B.jsonl'), 'known to both');
+    } finally { w.cleanup(); }
+  });
+
+  test(`two new forks of one source, whose transcripts appear in the opposite order, change nothing (${order})`, () => {
+    const w = world(entries(['A', 'A', {}], ['B1', 'B1', newFork('A')]).concat([['B2', 'B2', newFork('A')]]));
+    try {
+      w.write('B2', ...appFork('B2'));
+      w.detect();
+      w.write('B1', ...appFork('B1'));
+      w.detect();
+      assertSourceStayed(w);
+      for (const name of ['B1', 'B2']) {
+        assert.equal(w.sessions[name].realSessionId, undefined, name);
+        assert.equal(w.activeSessions.get(name), w.sessions[name], name);
+      }
+      assert.deepEqual([...w.sessions.A.knownJsonlFiles].sort(), ['B1.jsonl', 'B2.jsonl']);
+    } finally { w.cleanup(); }
+  });
+
+  test(`/branch in a source gets its new id in the same pass while a new fork of it has no transcript yet (${order})`, () => {
+    const w = world(entries(['A', 'A', {}], ['B', 'B', newFork('A')]));
+    try {
+      w.write('C', ...branchOf('C', 'A'));
+      w.detect();
+      assert.equal(w.sessions.A.realSessionId, 'C');
+      assert.deepEqual(w.rekeyed, [['A', 'C']]);
+      assert.equal(w.activeSessions.get('C'), w.sessions.A);
+      assert.equal(w.activeSessions.get('B'), w.sessions.B);
+      assert.equal(w.sessions.B.realSessionId, undefined);
+      // The fork's transcript shows up afterwards: still nothing.
+      w.write('B', ...appFork('B'));
+      w.detect();
+      assert.deepEqual(w.rekeyed, [['A', 'C']]);
+      assert.equal(w.sessions.B.realSessionId, undefined);
+    } finally { w.cleanup(); }
+  });
+
+  test(`a new fork of a branched session, whose transcript names an older ancestor, leaves that ancestor alone (${order})`, () => {
+    // G is live; Z was branched from G; B is a fork of Z. B's first user row inherits forkedFrom: G.
+    const w = world(entries(['G', 'G', {}], ['B', 'B', newFork('Z')]));
+    try {
+      w.write('B', ...forkOfBranched('B', 'G'));
+      w.detect();
+      assert.equal(w.sessions.G.realSessionId, undefined);
+      assert.equal(w.activeSessions.get('G'), w.sessions.G);
+      assert.equal(w.sessions.B.realSessionId, undefined);
+      assert.equal(w.activeSessions.get('B'), w.sessions.B);
+      assert.deepEqual(w.rekeyed, []);
+      assert.deepEqual(w.events, []);
+      assert.ok(w.sessions.G.knownJsonlFiles.has('B.jsonl'));
+    } finally { w.cleanup(); }
+  });
+}
+
+test('a session\'s own transcript is never a change of id, a plan with ExitPlanMode in it included', () => {
+  const w = world([['P', 'P', {}]]);
+  try {
+    // One row is enough for the old plan match: its slug and plan content, and ExitPlanMode in the tail of the same file.
+    w.write('P', { type: 'user', sessionId: 'P', slug: 'calm-river', planContent: 'the plan', message: 'ExitPlanMode' });
+    w.detect();
+    assert.equal(w.sessions.P.realSessionId, undefined);
+    assert.equal(w.activeSessions.get('P'), w.sessions.P);
+    assert.deepEqual(w.rekeyed, []);
+    assert.deepEqual(w.events, []);
+    assert.ok(w.sessions.P.knownJsonlFiles.has('P.jsonl'), 'it counts as known');
+  } finally { w.cleanup(); }
+});
+
+// A fork that an older build started under a temporary id and herdr-core kept running.
+
+test('a waiting fork of an older build gets its id from the file the CLI writes, from every state that has the snapshots', () => {
+  for (const [state, rows] of [
+    ['snapshots, no user row yet', appFork('W-id', { user: false })],
+    ['with its user row at the first look', appFork('W-id')],
+    ['only the snapshots', snapshotRows()],
+  ]) {
+    const w = world([['W', 'temp-w', waitingFork('A')]]);
+    try {
+      w.write('W-id', ...rows);
+      w.detect();
+      assert.equal(w.sessions.W.realSessionId, 'W-id', state);
+      assert.equal(w.sessions.W.pendingLaunch, null);
+      assert.equal(w.activeSessions.get('W-id'), w.sessions.W);
+      assert.deepEqual(w.rekeyed, [['temp-w', 'W-id']]);
+    } finally { w.cleanup(); }
+  }
+});
+
+test('a waiting fork of an older build does not take a plan transcript or the /branch of a live session', () => {
+  // Plan: its rows carry the plan's own id, a slug and plan content.
+  let w = world([['W', 'temp-w', waitingFork('Z')], ['A', 'A', {}]]);
+  try {
+    w.write('A', { type: 'assistant', slug: 'calm-river', message: 'ExitPlanMode' });
+    w.sessions.A.knownJsonlFiles = new Set(['A.jsonl']);
+    w.write('P', ...modeRows('P'), ...snapshotRows(), { type: 'user', sessionId: 'P', slug: 'calm-river', planContent: 'the plan' });
+    w.detect();
+    assert.equal(w.sessions.W.realSessionId, undefined);
+    assert.equal(w.sessions.W.pendingLaunch !== null, true);
+    assert.equal(w.sessions.A.realSessionId, 'P');
+  } finally { w.cleanup(); }
+  // /branch in A names A as its source, not the waiting fork's.
+  w = world([['W', 'temp-w', waitingFork('Z')], ['A', 'A', {}]]);
+  try {
+    w.write('C', ...branchOf('C', 'A'));
+    w.detect();
+    assert.equal(w.sessions.W.realSessionId, undefined);
+    assert.equal(w.sessions.A.realSessionId, 'C');
+    assert.deepEqual(w.rekeyed, [['A', 'C']]);
+  } finally { w.cleanup(); }
+});
+
 // Real database: the source and its claimed fork each keep their own token and parent.
 const electronBin = require('electron');
 
@@ -430,7 +573,7 @@ test('with the real database, a live source and its claimed fork keep their own 
         const folder = '-Users-demo-app';
         fs.mkdirSync(path.join(projectsDir, folder), { recursive: true });
         fs.writeFileSync(path.join(projectsDir, folder, 'B.jsonl'),
-          JSON.stringify({ type: 'user', sessionId: 'A', forkedFrom: { sessionId: 'A' }, message: 'hi' }) + '\\n');
+          JSON.stringify({ type: 'user', sessionId: 'B', forkedFrom: { sessionId: 'A' }, message: 'hi' }) + '\\n');
         db.setSessionLaunch('A', { launchedBy: 'root', squadId: 'sq', squadName: 'claude-1' });
         db.setControlTokenHash('A', 'hash-A');
         db.setSessionLaunch('B', { launchedBy: 'A', squadId: 'sq', squadName: 'codex-1' });
@@ -477,7 +620,7 @@ test('with the real database, an identified fork does not take its source\'s tra
         const folder = '-Users-demo-app';
         fs.mkdirSync(path.join(projectsDir, folder), { recursive: true });
         fs.writeFileSync(path.join(projectsDir, folder, 'X.jsonl'),
-          JSON.stringify({ type: 'user', sessionId: 'A', forkedFrom: { sessionId: 'A' }, message: 'hi' }) + '\\n');
+          JSON.stringify({ type: 'user', sessionId: 'X', forkedFrom: { sessionId: 'A' }, message: 'hi' }) + '\\n');
         db.setSessionLaunch('A', { launchedBy: 'root', squadId: 'sq', squadName: 'claude-1' });
         db.setControlTokenHash('A', 'hash-A');
         db.setSessionLaunch('F', { launchedBy: 'A', squadId: 'sq', squadName: 'codex-1' });
@@ -498,6 +641,55 @@ test('with the real database, an identified fork does not take its source\'s tra
         const meta = db.getMeta('F');
         assert.deepEqual([meta.launchedBy, meta.squadName], ['X', 'codex-1'], 'F follows its parent to the new id and keeps its own data');
         assert.deepEqual([db.getMeta('X').launchedBy, db.getMeta('X').squadName], ['root', 'claude-1']);
+        db.closeDb();
+      `], {
+        cwd: path.join(__dirname, '..'),
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', SWITCHBOARD_DATA_DIR: dir },
+        encoding: 'utf8',
+      });
+      assert.equal(r.status, 0, `${order}: ${r.stderr || r.stdout}`);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('with the real database, a live session and a new fork of a session branched from it keep their own tokens', () => {
+  for (const order of ['source first', 'fork first']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchboard-transitions-db-'));
+    try {
+      const r = spawnSync(electronBin, ['-e', `
+        const assert = require('node:assert/strict');
+        const fs = require('fs');
+        const path = require('path');
+        const db = require('./db');
+        const transitions = require('./session-transitions');
+        const projectsDir = path.join(process.env.SWITCHBOARD_DATA_DIR, 'projects');
+        const folder = '-Users-demo-app';
+        fs.mkdirSync(path.join(projectsDir, folder), { recursive: true });
+        // The fork's rows carry its own id; its first user row inherits the older ancestor G.
+        const rows = [
+          { type: 'mode', mode: 'normal', sessionId: 'B' }, { type: 'file-history-snapshot', messageId: 'm1', snapshot: {} },
+          { type: 'user', sessionId: 'B', forkedFrom: { sessionId: 'G' }, message: 'hi' },
+        ];
+        fs.writeFileSync(path.join(projectsDir, folder, 'B.jsonl'), rows.map(r => JSON.stringify(r)).join('\\n') + '\\n');
+        db.setSessionLaunch('G', { launchedBy: 'root', squadId: 'sq', squadName: 'claude-1' });
+        db.setControlTokenHash('G', 'hash-G');
+        db.setSessionLaunch('B', { launchedBy: 'Z', squadId: 'sq', squadName: 'codex-1' });
+        db.setControlTokenHash('B', 'hash-B');
+        const base = { exited: false, isPlainTerminal: false, projectFolder: folder };
+        const g = { ...base, knownJsonlFiles: new Set() };
+        const b = { ...base, forkFrom: 'Z', pendingLaunch: null, knownJsonlFiles: new Set() };
+        const entries = ${JSON.stringify(order)} === 'source first' ? [['G', g], ['B', b]] : [['B', b], ['G', g]];
+        const activeSessions = new Map(entries);
+        transitions.init({ PROJECTS_DIR: projectsDir, activeSessions, log: { info() {}, debug() {}, error() {} },
+          rekeyMcpServer() {}, rekeySessionLaunch: db.rekeySessionLaunch });
+        transitions.detectSessionTransitions(folder);
+        assert.equal(activeSessions.get('G'), g);
+        assert.equal(activeSessions.get('B'), b);
+        assert.equal(db.sessionIdForTokenHash('hash-G'), 'G');
+        assert.equal(db.sessionIdForTokenHash('hash-B'), 'B');
+        const meta = db.getMeta('B');
+        assert.deepEqual([meta.launchedBy, meta.squadName], ['Z', 'codex-1']);
+        assert.equal(db.getMeta('G').launchedBy, 'root');
         db.closeDb();
       `], {
         cwd: path.join(__dirname, '..'),

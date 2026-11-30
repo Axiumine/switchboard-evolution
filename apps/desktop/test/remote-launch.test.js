@@ -158,3 +158,15 @@ test('a plain terminal gets no launch', async () => {
   await launcher.launch({ mode: 'new', projectPath: '/p/app', runtime: 'terminal' }, { launch: { launchedBy: 'p1' } });
   assert.deepEqual(opened[0][3], { type: 'terminal' });
 });
+
+test('a fork started from the phone is told its final id, and the CLI is started with that id', async () => {
+  const claude = require('../harnesses/claude');
+  const { launcher, opened } = setup();
+  const result = await launcher.launch({ mode: 'fork', sessionId: 'claude-1' });
+  const [id, , isNew, options] = opened[0];
+  assert.match(result.sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'a new, valid UUID');
+  assert.notEqual(result.sessionId, 'claude-1');
+  assert.equal(result.sessionId, id, 'the reply is the id the session runs under');
+  const args = claude.buildLaunchArgs({ sessionId: id, isNew, options });
+  assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 5), ['--resume', 'claude-1', '--fork-session', '--session-id', result.sessionId]);
+});

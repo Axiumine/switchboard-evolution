@@ -3727,6 +3727,18 @@ function withoutWindowLaunch(event, sessionOptions) {
   return rest;
 }
 
+/**
+ * A fork of a project session belongs to the same project and track, even when
+ * it is started from the Sessions tab where no project is in play. The fork is
+ * filed under the id it was started with, which is its real one.
+ */
+function withForkProject(sessionOptions, isPlainTerminal) {
+  if (isPlainTerminal || !sessionOptions?.forkFrom || sessionOptions.projectId) return sessionOptions;
+  const source = getMeta(sessionOptions.forkFrom);
+  if (!source?.projectId) return sessionOptions;
+  return { ...sessionOptions, projectId: source.projectId, trackId: source.trackId || null };
+}
+
 /** Record who launched a new session. Needs no project; a failure is logged and the session still starts. */
 function recordLaunchLink(sessionId, { startFresh, isPlainTerminal, sessionOptions }) {
   if (!startFresh || isPlainTerminal || !sessionOptions?.launch) return;
@@ -3790,12 +3802,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
   // starts and the agent can edit the repos. New sessions say which project
   // in their options; resumed ones are looked up by their assignment.
   let projectEnv = {};
-  // A fork of a project session belongs to the same project and track, even
-  // when it is started from the Sessions tab where no project is in play.
-  if (!isPlainTerminal && sessionOptions?.forkFrom && !sessionOptions.projectId) {
-    const source = getMeta(sessionOptions.forkFrom);
-    if (source?.projectId) sessionOptions = { ...sessionOptions, projectId: source.projectId, trackId: source.trackId || null };
-  }
+  sessionOptions = withForkProject(sessionOptions, isPlainTerminal);
   if (!isPlainTerminal) {
     const launchProjectId = sessionOptions?.projectId || getMeta(sessionId)?.projectId || null;
     if (launchProjectId) {
@@ -4122,7 +4129,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
   wireSessionPty(sessionId, session, harness);
 
   if (sessionOptions?.forkFrom) {
-    log.info(`[fork-spawn] tempId=${sessionId} forkFrom=${sessionOptions.forkFrom} folder=${projectFolder} knownFiles=${knownJsonlFiles.size}`);
+    log.info(`[fork-spawn] id=${sessionId} forkFrom=${sessionOptions.forkFrom} folder=${projectFolder} knownFiles=${knownJsonlFiles.size}`);
   }
 
   return { ok: true, reattached: false, mcpActive: !!mcpServer };

@@ -109,7 +109,7 @@ test('an error while clearing the labels does not stop the adoption', async () =
 // From the detector's claim, through the labels, to adoption.
 
 const line = entry => JSON.stringify(entry) + '\n';
-const forkOf = source => ({ type: 'user', sessionId: source, forkedFrom: { sessionId: source }, message: 'hi' });
+const forkOf = (id, source) => ({ type: 'user', sessionId: id, forkedFrom: { sessionId: source }, message: 'hi' });
 
 test('a fork the detector claimed is not waiting when adopted from its labels, and blocks nobody', async () => {
   const folder = '-Users-demo-app';
@@ -122,7 +122,10 @@ test('a fork the detector claimed is not waiting when adopted from its labels, a
       pendingLaunch: { tag: null, forkFrom: 'A', spawnedAt: 4000 }, pty };
     const active = new Map([['tmp-w', waiting]]);
     transitions.init({ PROJECTS_DIR: projectsDir, activeSessions: active, log: { info() {}, debug() {}, error() {} }, rekeyMcpServer() {} });
-    fs.writeFileSync(path.join(projectsDir, folder, 'X.jsonl'), line(forkOf('A')));
+    fs.writeFileSync(path.join(projectsDir, folder, 'X.jsonl'), [
+      { type: 'mode', mode: 'normal', sessionId: 'X' }, { type: 'file-history-snapshot', messageId: 'm1', snapshot: {} },
+      { type: 'user', sessionId: 'X', message: 'hi' },
+    ].map(line).join(''));
     // 2. The detector gives it its id.
     transitions.detectSessionTransitions(folder);
     assert.equal(waiting.realSessionId, 'X');
@@ -148,7 +151,7 @@ test('a fork the detector claimed is not waiting when adopted from its labels, a
       let map = new Map(entries);
       transitions.init({ PROJECTS_DIR: projectsDir, activeSessions: map, log: { info() {}, debug() {}, error() {} }, rekeyMcpServer() {},
         rekeySessionLaunch: (...args) => (rekeyed.push(args)) });
-      fs.writeFileSync(path.join(projectsDir, folder, 'X2.jsonl'), line(forkOf('A')));
+      fs.writeFileSync(path.join(projectsDir, folder, 'X2.jsonl'), line(forkOf('X2', 'A')));
       transitions.detectSessionTransitions(folder);
       assert.equal(source.realSessionId, 'X2', `${order}: the source gets its own fork`);
       assert.equal(map.get('X'), identified, `${order}: the claimed fork keeps its id`);
@@ -162,7 +165,7 @@ test('a fork the detector claimed is not waiting when adopted from its labels, a
       rekeyed = [];
       transitions.init({ PROJECTS_DIR: projectsDir, activeSessions: map, log: { info() {}, debug() {}, error() {} }, rekeyMcpServer() {},
         rekeySessionLaunch: (...args) => (rekeyed.push(args)) });
-      fs.writeFileSync(path.join(projectsDir, folder, 'X3.jsonl'), line(forkOf('A')));
+      fs.writeFileSync(path.join(projectsDir, folder, 'X3.jsonl'), line(forkOf('X3', 'A')));
       transitions.detectSessionTransitions(folder);
       assert.equal(waiting2.realSessionId, 'X3', `${order}: the new fork gets its transcript`);
       assert.equal(source2.realSessionId, undefined);
@@ -171,5 +174,37 @@ test('a fork the detector claimed is not waiting when adopted from its labels, a
       assert.deepEqual(rekeyed, [['tmp-w2', 'X3']]);
       fs.rmSync(path.join(projectsDir, folder, 'X3.jsonl'));
     }
+  } finally { fs.rmSync(projectsDir, { recursive: true, force: true }); }
+});
+
+// A fork an older build started under a temporary id, kept running by herdr-core.
+
+test('an older build\'s fork adopted from herdr-core still waits, and gets its id from the file the CLI writes', async () => {
+  const folder = '-Users-demo-app';
+  const labels = { app: 'switchboard', sid: 'tmp-old', kind: 'cli', runtime: 'claude', projectPath: '/Users/demo/app', forkFrom: 'A', pendingSpawnedAt: '4000' };
+  const { active: adopted } = await adopt([{ address: 't1', cwd: '/Users/demo/app', labels }]);
+  const fork = adopted.get('tmp-old');
+  assert.ok(fork.pendingLaunch, 'a temporary id with no transcript or row waits');
+
+  const projectsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchboard-hc-old-'));
+  try {
+    fs.mkdirSync(path.join(projectsDir, folder));
+    // What claude 2.1.332 writes for a fork: its own id on every row, snapshots without one, no forkedFrom.
+    const rows = [
+      { type: 'mode', mode: 'normal', sessionId: 'X' }, { type: 'permission-mode', permissionMode: 'default', sessionId: 'X' },
+      { type: 'file-history-snapshot', messageId: 'm1', snapshot: {} }, { type: 'user', sessionId: 'X', message: 'hi' },
+    ];
+    fs.writeFileSync(path.join(projectsDir, folder, 'X.jsonl'), rows.map(line).join(''));
+    const source = { exited: false, isPlainTerminal: false, projectFolder: folder, knownJsonlFiles: new Set() };
+    fork.knownJsonlFiles = new Set();
+    const map = new Map([['A', source], ['tmp-old', fork]]);
+    const rekeyed = [];
+    transitions.init({ PROJECTS_DIR: projectsDir, activeSessions: map, log: { info() {}, debug() {}, error() {} }, rekeyMcpServer() {},
+      rekeySessionLaunch: (...args) => rekeyed.push(args) });
+    transitions.detectSessionTransitions(folder);
+    assert.equal(fork.realSessionId, 'X');
+    assert.equal(map.get('X'), fork);
+    assert.equal(source.realSessionId, undefined, 'its source stays');
+    assert.deepEqual(rekeyed, [['tmp-old', 'X']]);
   } finally { fs.rmSync(projectsDir, { recursive: true, force: true }); }
 });

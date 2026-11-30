@@ -113,7 +113,7 @@ test('an id given by resolvePendingLaunches is not given again after its session
   try {
     const folder = '-Users-demo-app';
     fs.mkdirSync(path.join(dir, folder));
-    fs.writeFileSync(path.join(dir, folder, 'real-id.jsonl'), JSON.stringify({ type: 'user', sessionId: 'parent', forkedFrom: { sessionId: 'parent' }, message: 'hi' }) + '\n');
+    fs.writeFileSync(path.join(dir, folder, 'real-id.jsonl'), JSON.stringify({ type: 'user', sessionId: 'real-id', forkedFrom: { sessionId: 'parent' }, message: 'hi' }) + '\n');
     const { context, session, calls } = harness({ projectsDir: dir });
     context.resolvePendingLaunches(['/transcripts/real-id.jsonl']);
     assert.equal(session.realSessionId, 'real-id');

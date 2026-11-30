@@ -21,11 +21,22 @@ test('an existing session resumes', () => {
   );
 });
 
-test('forkFrom wins over both, and forks the source not the new id', () => {
+test('forkFrom wins over both: it forks the source and gives the fork the id chosen for it', () => {
   assert.deepEqual(
     claude.buildLaunchArgs({ sessionId: 'new', isNew: true, options: { forkFrom: 'src' } }),
-    ['--resume', 'src', '--fork-session']
+    ['--resume', 'src', '--fork-session', '--session-id', 'new']
   );
+});
+
+test('a fork has all three options before the prompt, also after --mcp-config and --add-dir', () => {
+  const args = claude.buildLaunchArgs({
+    sessionId: 'new', isNew: true,
+    options: { forkFrom: 'src', mcpConfig: '/data/cbm/mcp.json', addDirs: '/one, /two', model: 'opus', initialPrompt: 'ignored' },
+  });
+  assert.deepEqual(args.slice(0, 11), ['--mcp-config', '/data/cbm/mcp.json', '--add-dir', '/one', '--add-dir', '/two',
+    '--resume', 'src', '--fork-session', '--session-id', 'new']);
+  // The selector ends the lists of the options before it; nothing positional follows a fork.
+  assert.deepEqual(args.slice(11), ['--model', 'opus']);
 });
 
 test('dangerouslySkipPermissions suppresses permissionMode', () => {
@@ -253,14 +264,16 @@ test('every harness can feed the viewer', () => {
 
 // --- fork id detection ---
 //
-// A fresh Claude session is told its id with --session-id, but --fork-session
-// makes Claude mint its own. So a fork is launched under a temporary id and
-// matched to its transcript afterwards, exactly as codex sessions are.
+// A fresh Claude session is told its id with --session-id, and so is a fork
+// (--fork-session accepts it): nothing in Claude has to be detected. The match
+// below is only for forks that an older Switchboard started under a temporary id.
 
-test('only a fork needs its real id discovered', () => {
+test('no Claude launch needs its real id discovered, a fork included', () => {
   assert.equal(claude.needsIdDetection({ isNew: true, options: {} }), false);
   assert.equal(claude.needsIdDetection({ isNew: false, options: {} }), false);
-  assert.equal(claude.needsIdDetection({ isNew: true, options: { forkFrom: 'p' } }), true);
+  assert.equal(claude.needsIdDetection({ isNew: true, options: { forkFrom: 'p' } }), false);
+  assert.equal(claude.needsIdDetection({ isNew: false, options: { forkFrom: 'p' } }), false);
+  assert.equal(claude.needsIdDetection({ options: undefined }), false);
 });
 
 const AT = Date.parse('2026-08-28T07:00:00Z');

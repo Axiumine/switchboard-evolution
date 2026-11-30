@@ -153,14 +153,15 @@ function deriveProjectPath(folderPath) {
 
 // --- New-session detection ---
 //
-// A fresh Claude session is told its id up front (--session-id), so nothing has
-// to be detected. A FORK is not: `--fork-session` makes Claude mint its own id,
-// so the session is launched under a temporary one and matched to the
-// transcript afterwards, exactly as codex sessions are.
+// A Claude session is told its id up front (--session-id), a fork too:
+// `--resume <source> --fork-session --session-id <id>` makes the fork's
+// transcript use exactly that id (claude 2.0.73 and later), so nothing has to
+// be detected. readLaunchSignals and matchesLaunch below only serve forks that
+// an older build started under a temporary id and herdr-core kept running.
 
-/** Only a fork needs its real id discovered; everything else pre-assigns one. */
-function needsIdDetection({ options }) {
-  return !!options?.forkFrom;
+/** No Claude launch needs its real id discovered: every one pre-assigns it. */
+function needsIdDetection() {
+  return false;
 }
 
 /**
@@ -445,7 +446,8 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
     for (const dir of dirs) args.push('--add-dir', dir);
   }
   if (options?.forkFrom) {
-    args.push('--resume', String(options.forkFrom), '--fork-session');
+    // The fork gets the id chosen for it, so its map key is its real id from the start.
+    args.push('--resume', String(options.forkFrom), '--fork-session', '--session-id', String(sessionId));
   } else if (isNew) {
     args.push('--session-id', String(sessionId));
   } else {
