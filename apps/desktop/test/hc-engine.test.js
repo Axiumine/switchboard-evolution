@@ -708,3 +708,43 @@ test("the token of Switchboard's tools is not in the error of a start, nor in th
     engine.close();
   }
 });
+
+test('the list for picking up sessions is the live terminals; what may be running is everything not known to have ended', async () => {
+  const answers = [];
+  const core = fakeCore({
+    onCall(msg, { fail }) {
+      if (msg.method !== 'terminal.list') return false;
+      const answer = answers.shift();
+      if (answer === 'fails') fail('broken', 'no list');
+      else core.toEngine.write(frameBytes(0, KIND.DATA, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: answer }))));
+      return true;
+    },
+  });
+  const engine = await createHcEngine({ connect: core.connect, log: quiet });
+  assert.equal(engine.mayBeRunning(), null, 'nothing was listed yet');
+
+  const records = [
+    { address: 't1', state: 'live' }, { address: 't2', state: 'live', reason: 'killed' }, { address: 't3' }, { address: 't4', state: 'starting' },
+    { address: 't5', state: 'finished' }, { address: 't6', state: 'finished', reason: 'killed' }, { address: 't7', state: 'finished', reason: 'other' },
+  ];
+  const list = async (answer) => { answers.push(answer); return engine.list(); };
+  const addresses = found => found.map(record => record.address);
+  assert.deepEqual(addresses(await list({ terminals: records })), ['t1']);
+  assert.deepEqual(addresses(engine.mayBeRunning()), ['t1', 't2', 't3', 't4', 't7']);
+  assert.deepEqual(engine.mayBeRunning()[1], records[1], 'as they came');
+
+  // Each list counts alone: after one that fails, or is not one, what an earlier one said is not used.
+  await assert.rejects(list('fails'), /no list/);
+  assert.equal(engine.mayBeRunning(), null);
+  assert.deepEqual(await list({ terminals: [] }), []);
+  assert.deepEqual(engine.mayBeRunning(), []);
+  for (const answer of [{}, { terminals: null }]) {
+    assert.deepEqual(await list(answer), []);
+    assert.equal(engine.mayBeRunning(), null, JSON.stringify(answer));
+  }
+  for (const answer of [null, { terminals: {} }]) {
+    await assert.rejects(list(answer), TypeError);
+    assert.equal(engine.mayBeRunning(), null, JSON.stringify(answer));
+  }
+  engine.close();
+});

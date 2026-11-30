@@ -3360,8 +3360,8 @@ function sessionMcpDir() {
   return path.join(app.getPath('userData'), 'session-mcp');
 }
 
-// The ids of what herdr-core ran when the app started (recordedIds), or null
-// when they are not all known.
+// The ids of what herdr-core may have been running when the app started
+// (recordedIds), or null when they are not all known.
 let keptSessionIds = null;
 
 /**
@@ -3819,7 +3819,12 @@ async function startTerminalEngine() {
     log.error('[hc] could not start herdr-core; sessions run inside Switchboard', err);
     return;
   }
-  try { await adoptHcSessions(); } catch (err) { log.error('[hc] could not list kept sessions', err); }
+  try {
+    await adoptHcSessions();
+    keptSessionIds = recordedIds(hcEngine.mayBeRunning());
+  } catch (err) {
+    log.error('[hc] could not list kept sessions', err);
+  }
 }
 
 /** The .jsonl files of a Claude project folder, and the slug of one session, as open-terminal reads them. */
@@ -3895,11 +3900,13 @@ function claimKeptClaudeIds(records) {
 
 /**
  * The launch ids and the current ids in herdr-core's records, whether or not
- * their sessions can be picked up. Null when a record has no id that can be
- * read, or its launch id cannot: that one names its file. A session without a
- * launch id has no file. An older build may have started it; its `sid` counts.
+ * their sessions can be picked up. Null without records, when one has no id
+ * that can be read, or when its launch id cannot: that one names its file. A
+ * session without a launch id has no file. An older build may have started it;
+ * its `sid` counts.
  */
 function recordedIds(records) {
+  if (!records) return null;
   const ids = [];
   const isId = id => typeof id === 'string' && id !== '';
   for (const record of records) {
@@ -3987,7 +3994,6 @@ async function adoptHcSessions() {
       log.error(`[hc] could not pick up ${sessionId || 'a session'}`, err);
     }
   }
-  keptSessionIds = recordedIds(records);
 }
 
 ipcMain.handle('get-terminal-engine', () => terminalEngineStatus);

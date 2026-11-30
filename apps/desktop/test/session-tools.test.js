@@ -125,6 +125,8 @@ printf '%s\\0' "$@"
     mcpDir: at('user data', 'session-mcp'),
     ideDir: path.join(home, '.claude', 'ide'),
     terminals: [], // herdr-core's, which outlive the app
+    /** For `onCall`: answer a call with any result. */
+    reply: (core, msg, result) => core.toEngine.write(hc.frameBytes(0, hc.KIND.DATA, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })))),
     /** The files for Claude, temporary ones too. */
     files: () => (fs.existsSync(world.mcpDir) ? fs.readdirSync(world.mcpDir).sort() : []),
     fileToken: name => /Bearer ([\w-]+)/.exec(fs.readFileSync(path.join(world.mcpDir, name), 'utf8'))[1],
@@ -1453,51 +1455,129 @@ inApp('at the start, only the files of processes that are gone are removed', asy
   assert.equal(app.errors.length, 1, 'the one that could not be picked up');
   await app.crash();
 
-  // Records whose labels are not all there, or cannot all be read.
-  const unreadable = name => ({ get: () => { throw new Error(`${name} cannot be read`); } });
-  const withLabels = (labels, broken) => {
-    const one = record('t9', labels);
-    for (const name of broken) Object.defineProperty(one.labels, name, { enumerable: true, ...unreadable(name) });
-    return one;
-  };
-  const list = async (records, open = []) => {
+  // Records whose labels are not all there, as herdr-core lists them.
+  const withLabels = labels => record('t9', labels);
+  const list = async (records) => {
     prepare();
-    app = await world.start({ engine: 'missing' });
-    app.context.hcEngine = { list: async () => records, adopt: async () => { throw new Error('cannot attach'); } };
-    await app.context.adoptHcSessions();
-    app.context.hcEngine = null;
-    for (const [id, session] of open) app.activeSessions.set(id, session);
-    app.read('removeEndedMcpFiles()');
+    terminals.splice(0, terminals.length);
+    app = await world.start({
+      engine: 'hc',
+      onCall(msg, { core }) {
+        if (msg.method !== 'terminal.list') return false;
+        world.reply(core, msg, { terminals: records });
+        return true;
+      },
+    });
     const left = world.files();
     await app.crash();
     return left;
   };
   const known = [record('t1', { sid: 'kept', launchId: 'kept' }), record('t2', { sid: 'current', launchId: 'launch' })];
   const failedOne = { sid: 'failed', launchId: 'failed-launch' };
-  assert.deepEqual(await list([...known, withLabels(failedOne, ['runtime', 'kind', 'projectPath'])]), kept, 'its ids can be read');
-  assert.deepEqual(await list([...known, withLabels({ launchId: 'failed-launch' }, ['sid'])]),
-    kept.filter(name => name !== 'failed.json'), 'the id its files have can be read');
-  assert.deepEqual(await list([...known, withLabels({ launchId: 'failed-launch' }, [])]), kept.filter(name => name !== 'failed.json'));
-  assert.deepEqual(await list([]), others.sort(), 'herdr-core runs nothing');
-  // What is open in this run, under each id it has.
-  for (const [id, session] of [['kept', {}], ['x', { realSessionId: 'kept' }], ['x', { tools: { launchId: 'kept' } }]]) {
-    assert.deepEqual(await list([], [[id, session]]), [...others, 'kept.json', 'kept.0f3c.json'].sort(), JSON.stringify([id, session]));
+  assert.deepEqual(await list([...known, withLabels({ ...failedOne, runtime: 7, kind: {}, projectPath: [] })]), kept, 'its ids can be read');
+  for (const sid of [undefined, '', 7]) {
+    assert.deepEqual(await list([...known, withLabels({ sid, launchId: 'failed-launch' })]),
+      kept.filter(name => name !== 'failed.json'), 'the id its files have can be read');
   }
+  assert.deepEqual(await list([]), [...others].sort(), 'herdr-core runs nothing');
   const nothingKnown = {
-    'no labels': { address: 't9' },
-    'empty labels': { address: 't9', labels: {} },
-    'labels that cannot be read': { address: 't9', get labels() { throw new Error('no labels'); } },
-    'an empty id': withLabels({ sid: '' }, []),
-    'an id that is not text': withLabels({ sid: 7 }, []),
-    'no id that can be read': withLabels({}, ['sid']),
-    'a launch id that cannot be read': withLabels({ sid: 'failed' }, ['launchId']),
-    'a launch id that is not text': withLabels({ sid: 'failed', launchId: 7 }, []),
-    'an empty launch id': withLabels({ sid: 'failed', launchId: '' }, []),
+    'no labels': { address: 't9', state: 'live' },
+    'labels that are not there': { address: 't9', state: 'live', labels: null },
+    'empty labels': { address: 't9', state: 'live', labels: {} },
+    'an empty id': withLabels({ sid: '' }),
+    'an id that is not text': withLabels({ sid: 7 }),
+    'a launch id that is not text': withLabels({ sid: 'failed', launchId: 7 }),
+    'an empty launch id': withLabels({ sid: 'failed', launchId: '' }),
     'no record': null,
+    'a record that is not one': 'live',
   };
   for (const [what, one] of Object.entries(nothingKnown)) {
     for (const records of [[one], [...known, one], [one, ...known]]) assert.deepEqual(await list(records), all, what);
   }
+
+  // What cannot come from herdr-core as it is, and what is open in this run.
+  const clean = async (records, open = []) => {
+    prepare();
+    app = await world.start({ engine: 'missing' });
+    app.context.records = records;
+    app.read('keptSessionIds = recordedIds(records)');
+    for (const [id, session] of open) app.activeSessions.set(id, session);
+    app.read('removeEndedMcpFiles()');
+    const left = world.files();
+    await app.crash();
+    return left;
+  };
+  const unreadable = (labels, name) => ({
+    ...record('t9'), labels: Object.defineProperty({ ...labels }, name, { get() { throw new Error(`${name} cannot be read`); } }),
+  });
+  assert.deepEqual(await clean([...known, unreadable({ launchId: 'failed-launch' }, 'sid')]), kept.filter(name => name !== 'failed.json'));
+  assert.deepEqual(await clean([...known, unreadable({ sid: 'failed' }, 'launchId')]), all);
+  assert.deepEqual(await clean([...known, { get labels() { throw new Error('no labels'); } }]), all);
+  for (const [id, session] of [['kept', {}], ['x', { realSessionId: 'kept' }], ['x', { tools: { launchId: 'kept' } }]]) {
+    assert.deepEqual(await clean([], [[id, session]]), [...others, 'kept.json', 'kept.0f3c.json'].sort(), JSON.stringify([id, session]));
+  }
+});
+
+inApp('a file goes only when herdr-core says that its program has ended, in words that are known', async (world) => {
+  const { fs, path, folders, terminals, mcpDir } = world;
+  const FILES = ['current.json', 'gone.json', 'launch.json', 'launch.x.json', 'other.json'];
+  const start = async (options) => {
+    fs.rmSync(mcpDir, { recursive: true, force: true });
+    fs.mkdirSync(mcpDir);
+    for (const name of FILES) fs.writeFileSync(path.join(mcpDir, name), name);
+    const app = await world.start({ engine: 'hc', ...options });
+    const result = { files: world.files(), adopted: [...app.activeSessions.keys()].sort(), errors: app.errors.length };
+    await app.crash();
+    return result;
+  };
+  const other = { address: 't1', state: 'live', cwd: folders.app, labels: { app: 'switchboard', kind: 'cli', runtime: 'claude', projectPath: folders.app, sid: 'other', launchId: 'other' } };
+  const odd = state => ({ ...other, ...state, address: 't2', labels: { ...other.labels, sid: 'current', launchId: 'launch' } });
+
+  // [what the record says, whether its files stay, whether the session is picked up]
+  const records = [
+    [{ state: 'live' }, true, true],
+    [{ state: 'live', reason: null }, true, true],
+    [{ state: 'live', reason: '' }, true, true],
+    [{ state: 'live', reason: 'killed' }, true, false],
+    [{ state: 'live', reason: 'something' }, true, false],
+    ...[undefined, null, '', 'starting', 'LIVE', 'Finished', 'removed', 'killed', 'exited', 7, true, {}, ['finished']].map(state => [{ state }, true, false]),
+    [{ reason: 'killed', state: undefined }, true, false],
+    [{ state: 'starting', reason: 'killed' }, true, false],
+    ...['exited', 'something', 'KILLED', 7, true, {}, ['killed']].map(reason => [{ state: 'finished', reason }, true, false]),
+    [{ state: 'finished' }, false, false],
+    [{ state: 'finished', reason: null }, false, false],
+    [{ state: 'finished', reason: '' }, false, false],
+    [{ state: 'finished', reason: 'killed' }, false, false],
+  ];
+  for (const [state, stays, isPickedUp] of records) {
+    for (const order of [[other, odd(state)], [odd(state), other]]) {
+      terminals.splice(0, terminals.length, ...world.plain(order));
+      assert.deepEqual(await start(), {
+        files: stays ? FILES.filter(name => name !== 'gone.json') : ['other.json'],
+        adopted: isPickedUp ? ['current', 'other'] : ['other'],
+        errors: 0,
+      }, JSON.stringify(state));
+    }
+  }
+
+  // Answers that are not a list. [the answer, how many errors are logged]
+  const answers = [
+    [{}, 0], [{ terminals: null }, 0], [{ terminals: 0 }, 0], [{ terminals: '' }, 0], [{ terminals: false }, 0], [[], 0], ['', 0], [0, 0],
+    [null, 1], [{ terminals: {} }, 1], [{ terminals: 'live' }, 1], [{ terminals: { length: 0 } }, 1], [{ terminals: [null] }, 1],
+    [{ terminals: [other, null] }, 1],
+  ];
+  terminals.splice(0, terminals.length, world.plain(other));
+  for (const [answer, errors] of answers) {
+    const onCall = (msg, { core }) => {
+      if (msg.method !== 'terminal.list') return false;
+      world.reply(core, msg, answer);
+      return true;
+    };
+    assert.deepEqual(await start({ onCall }), { files: FILES, adopted: [], errors }, JSON.stringify(answer));
+  }
+  // And one that is, and is empty.
+  terminals.splice(0, terminals.length);
+  assert.deepEqual(await start(), { files: [], adopted: [], errors: 0 });
 });
 
 inApp('without the list of what herdr-core runs, nothing is removed', async (world) => {

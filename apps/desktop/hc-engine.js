@@ -368,6 +368,14 @@ function errorWithoutToken(err, token) {
 }
 
 /**
+ * Is a listed terminal's program known to be over? Only these words are known
+ * to mean it. A program with any other state or reason, or none, may be running.
+ */
+function hasEnded(record) {
+  return record?.state === 'finished' && (!record.reason || record.reason === 'killed');
+}
+
+/**
  * Start a connection to Switchboard's hc session. `connect` makes the stdio
  * pair (tests pass a fake core). Resolves to the engine, or rejects when hc
  * cannot be reached or speaks another protocol generation.
@@ -386,6 +394,7 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
   let closing = false;
   let reconnecting = null;
   let info = null;
+  let listed = null; // what the last terminal.list answered, whatever it is
 
   async function dial() {
     conn = open();
@@ -514,9 +523,17 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
 
     /** The live terminals Switchboard started (in this hc session), with their labels. */
     async list() {
+      listed = null;
       const result = await engine._call('terminal.list', { labels: { app: APP_LABEL } });
+      listed = result.terminals;
       return (result.terminals || []).filter(t => t.state === 'live' && !t.reason);
     },
+
+    /**
+     * Every record of the last list(), without its filter, except those known to
+     * have ended: what they use must stay. Null when there was no list in the answer.
+     */
+    mayBeRunning: () => (Array.isArray(listed) ? listed.filter(record => !hasEnded(record)) : null),
 
     /** View a terminal found by list(): its screen and history come first. */
     async adopt(record, { cols = record.cols || 120, rows = record.rows || 30, history = 1000 } = {}) {
