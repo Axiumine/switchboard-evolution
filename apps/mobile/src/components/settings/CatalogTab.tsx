@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { Chips, ErrorText, Field, Hint, Label, MONO, SelectRow, SwitchRow } from '@/components/form';
 import { Section } from '@/components/project/Section';
 import { SettingRow, SettingsScroll } from '@/components/settings/found';
+import { ThemePicker } from '@/components/settings/ThemePicker';
 import {
   KEPT_ON,
   TEMPLATES_AFTER,
@@ -28,7 +29,7 @@ import {
 import { currentGlobalSettings, saveGlobalSettings, useGlobalSettings } from '@/settings/queries';
 import { TEMPLATES, harnessHelp } from '@/settings/rows';
 import type { GlobalSettingsInfo } from '@/settings/types';
-import { ACCENT_PRESETS } from '@/shared/vendor/settings-model';
+import { ACCENT_PRESETS, isFieldShown } from '@/shared/vendor/settings-model';
 import { useConnection } from '@/store/connection';
 import { colors, spacing } from '@/theme';
 
@@ -71,9 +72,14 @@ export function CatalogTab({ tab }: { tab: CatalogTabKey }) {
     );
   }
 
+  // A theme just chosen decides at once which of its settings show (the accent colour).
+  const shownWith = { appTheme: saves.pending.appTheme ?? info.values.appTheme };
   // A section with nothing to show is left out, as on the desktop (CLI Agents without CLIs).
   const sections = fieldsFor(tab)
-    .map(({ section, fields }) => ({ section, fields: fields.filter((f) => f.kind !== 'harnesses' || info.options.harnesses.length > 0) }))
+    .map(({ section, fields }) => ({
+      section,
+      fields: fields.filter((f) => isFieldShown(f, shownWith) && (f.kind !== 'harnesses' || info.options.harnesses.length > 0)),
+    }))
     .filter((s) => s.fields.length > 0);
 
   return (
@@ -193,8 +199,8 @@ function ChoiceControl(props: ControlProps) {
       <Label>{field.label}</Label>
       <Hint>{help}</Hint>
       <View style={styles.control}>
-        {items.length <= CHIPS_AT_MOST
-          ? <Chips items={items} selected={selected} onSelect={pick} />
+        {field.key === 'appTheme' ? <ThemePicker title={field.label} choices={items} selected={selected} onSelect={pick} />
+          : items.length <= CHIPS_AT_MOST ? <Chips items={items} selected={selected} onSelect={pick} />
           : <SelectRow title={field.label} choices={items.map(({ key, label }) => ({ key, label }))} selected={selected} onSelect={pick} />}
       </View>
       <FieldNote note={notes[field.key]} />

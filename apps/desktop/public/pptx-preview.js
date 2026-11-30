@@ -108,6 +108,15 @@ async function openPresentation(event) {
   }
 }
 
+// The app theme: the app sends this page's style sheet in its colours ('' for
+// its own look, public/app-theme.js). The slides keep their own.
+const themeStyle = document.createElement('style');
+window.addEventListener('message', event => {
+  if (event.source !== parent || event.data?.type !== 'switchboard-theme' || typeof event.data.css !== 'string') return;
+  themeStyle.textContent = event.data.css && `${event.data.css}\n#slides [data-slide-index] { color-scheme: light; color: black; }`;
+  if (!themeStyle.isConnected) document.head.appendChild(themeStyle);
+});
+
 // Deck hyperlinks must not navigate this frame away from the preview.
 document.addEventListener('click', event => {
   if (event.target.closest?.('a')) event.preventDefault();

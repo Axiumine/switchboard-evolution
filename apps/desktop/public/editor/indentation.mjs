@@ -198,7 +198,7 @@ const indentGuidesTheme = EditorView.theme({
     bottom: 0,
     left: '6px',
     width: 'calc(var(--cm-indent-levels) * var(--cm-indent-unit) * 1ch)',
-    backgroundImage: 'repeating-linear-gradient(to right, rgba(255, 255, 255, 0.09) 0 1px, transparent 1px calc(var(--cm-indent-unit) * 1ch))',
+    backgroundImage: 'repeating-linear-gradient(to right, var(--cm-indent-guide, rgba(255, 255, 255, 0.09)) 0 1px, transparent 1px calc(var(--cm-indent-unit) * 1ch))',
     pointerEvents: 'none',
   },
 });

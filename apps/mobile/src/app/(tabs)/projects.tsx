@@ -33,7 +33,7 @@ import { useSessionSearch } from '@/sessions/useSessionSearch';
 import { projectSnoozed, snoozeWakeDescription } from '@/shared/vendor/snooze';
 import { request, useCapability, useConnection } from '@/store/connection';
 import { useDonate, useDonateBoxDue } from '@/store/donate';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 /**
  * Projects, as the desktop's sidebar lists them: active, then Snoozed and Done
@@ -375,5 +375,5 @@ const styles = StyleSheet.create({
   // A session found by the search, under its project.
   nested: { paddingLeft: spacing.xl + spacing.lg },
   // The session open on the right, as the desktop marks the one on screen.
-  here: { backgroundColor: 'rgba(128,136,255,0.14)' },
+  here: { backgroundColor: chrome.list.selected ?? 'rgba(128,136,255,0.14)' },
 });

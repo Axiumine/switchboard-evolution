@@ -63,6 +63,13 @@ module.exports = {
       text: read('..', 'LICENSE'),
     },
     {
+      name: 'Colour themes',
+      license: 'MIT',
+      url: 'https://github.com/vivi7/switchboard-evolution/blob/master/packages/shared/THEME-LICENSES.md',
+      note: 'The colours of the app themes (app-theme-data.js).',
+      text: require('../public/app-theme-data').LICENSE_NOTICES,
+    },
+    {
       name: 'Lucide',
       license: 'ISC AND MIT',
       url: 'https://lucide.dev',

@@ -1,7 +1,7 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { PROJECT_TABS } from '@/projects/tabs';
-import { colors } from '@/theme';
+import { chrome, colors } from '@/theme';
 import { WINDOW_TABS, type WindowTab } from './window-spec';
 
 /**
@@ -31,7 +31,7 @@ const styles = StyleSheet.create({
   scroll: { flex: 1, alignSelf: 'stretch' },
   row: { alignItems: 'center' },
   tab: { height: 52, paddingHorizontal: 12, justifyContent: 'center' },
-  label: { color: colors.textDim, fontSize: 14, fontWeight: '600' },
-  labelActive: { color: '#e4e4fa' },
+  label: { color: chrome.header.tab.inactive, fontSize: 14, fontWeight: '600' },
+  labelActive: { color: chrome.header.tab.active },
   underline: { position: 'absolute', left: 8, right: 8, bottom: 0, height: 2, borderRadius: 1, backgroundColor: colors.accent },
 });

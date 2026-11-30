@@ -27,13 +27,16 @@ const KN_LENS_CSS = `
  * accent becomes the app's. The accent variables and the bright greens take
  * the colour itself; every other green in its stylesheets (pressed and hover
  * states, borders) turns to the accent's hue, keeping its lightness,
- * saturation and alpha, and its greenish greys become the app's cool greys. The first values are kept, so another
- * accent starts from them again; stylesheets that come later are seen too.
+ * saturation and alpha, and its greenish greys become the app's cool greys. With
+ * `shades` ({ background, foreground }, a dark app theme's) every grey takes a
+ * shade between the two instead. The first values are kept, so another accent
+ * or theme starts from them again; stylesheets that come later are seen too.
  */
-function knLensRecolor(accent) {
+function knLensRecolor(accent, shades) {
   const doc = document;
   const state = window.__sbLensAccent || (window.__sbLensAccent = { originals: new Map(), observing: false });
   state.accent = accent;
+  state.shades = shades;
   const COLOR = /#[0-9a-fA-F]{8}\b|#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b|rgba?\([^)]*\)/g;
   function parse(text) {
     let m = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text);
@@ -68,6 +71,14 @@ function knLensRecolor(accent) {
     const c = parse(text);
     if (!c) return text;
     const h = hsl(c);
+    // A grey (black and white apart) in the theme's: as far from its background as the Lens drew it from black.
+    const from = shades && h.s < 0.25 && h.l > 0.01 && h.l < 0.99 && parse(shades.background);
+    const to = from && parse(shades.foreground);
+    if (to) {
+      const t = Math.min(1, Math.max(0, (h.l - 0.04) / 0.86));
+      const mix = k => Math.round(from[k] + (to[k] - from[k]) * t);
+      return out({ r: mix('r'), g: mix('g'), b: mix('b') }, c.a);
+    }
     if (h.h < 85 || h.h > 175 || h.s < 0.08) return text;
     // The Lens's phosphor and its kin are the accent itself.
     if (h.s > 0.6 && h.l > 0.5 && h.l < 0.8) return out(A, c.a);
@@ -113,16 +124,20 @@ function knLensRecolor(accent) {
       }
     }).observe(doc.head, { childList: true });
   }
-  function knLensRecolorAgain() { setTimeout(() => window.__sbLensRecolor && window.__sbLensRecolor(state.accent), 0); }
+  function knLensRecolorAgain() { setTimeout(() => window.__sbLensRecolor && window.__sbLensRecolor(state.accent, state.shades), 0); }
   return changed;
 }
 
-/** Give the Lens the app's accent and its own title: at each load, and when the accent changes. */
+/** Give the Lens the app's accent, a dark app theme's greys and its own title: at each load, and when either changes. */
 function knLensTheme() {
   const webview = knLens.webview;
   if (!webview || !knLens.ready) return;
   const accent = window.AccentColor ? window.AccentColor.current() : '#8088ff';
-  const code = `window.__sbLensRecolor = ${knLensRecolor.toString()}; window.__sbLensRecolor(${JSON.stringify(accent)});`;
+  // Its graph is drawn for a dark page: with a light theme the Lens stays dark.
+  const theme = window.AppTheme ? window.AppTheme.current() : null;
+  const regions = theme && !window.AppThemes.isLight(theme) ? window.AppThemes.regionColors(theme) : null;
+  const shades = regions ? { background: regions.background, foreground: regions.foreground } : null;
+  const code = `window.__sbLensRecolor = ${knLensRecolor.toString()}; window.__sbLensRecolor(${JSON.stringify(accent)}, ${JSON.stringify(shades)});`;
   try { webview.executeJavaScript(code).catch(() => {}); } catch {}
 }
 const knLens = { host: null, webview: null, url: null, slot: null, timer: null, ready: false };
@@ -147,6 +162,7 @@ function knLensHost() {
     setTimeout(knLensTheme, 1500);
   });
   window.addEventListener('accent-color-changed', knLensTheme);
+  window.addEventListener('app-theme-changed', knLensTheme);
   window.addEventListener('resize', knLensPlace);
   return host;
 }

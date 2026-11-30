@@ -134,9 +134,9 @@ const matchRuler = ViewPlugin.fromClass(class {
 });
 
 const searchTheme = EditorView.theme({
-  '.cm-find-match': { backgroundColor: '#515C6A', borderRadius: '2px' },
-  '.cm-find-match-active': { backgroundColor: '#EAA549', color: '#171717', borderRadius: '2px' },
-  '.cm-find-scope': { backgroundColor: 'rgba(98, 114, 164, 0.22)' },
+  '.cm-find-match': { backgroundColor: 'var(--cm-search-match, #515C6A)', borderRadius: '2px' },
+  '.cm-find-match-active': { backgroundColor: 'var(--cm-search-match-selected, #EAA549)', color: 'var(--cm-find-active-foreground, #171717)', borderRadius: '2px' },
+  '.cm-find-scope': { backgroundColor: 'var(--cm-selection-inactive, rgba(98, 114, 164, 0.22))' },
 });
 
 // ── History of what was searched and what replaced it ──────────────

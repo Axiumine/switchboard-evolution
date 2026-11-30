@@ -298,6 +298,7 @@ function createTaskLogView(projectPath, label) {
     rows: terminalInitialRows(),
     fontFamily: "'SF Mono', 'Fira Code', 'Cascadia Code', Menlo, monospace",
     theme: TERMINAL_THEME,
+    minimumContrastRatio: terminalContrast(),
     cursorBlink: false,
     scrollback: 10000,
     convertEol: true,

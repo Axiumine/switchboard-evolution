@@ -4,7 +4,7 @@ import { AppTabBar } from '@/components/AppTabBar';
 import { HeaderButton, headerEdgeOptions } from '@/components/HeaderButton';
 import { DuoTabs } from '@/layout/DuoTabs';
 import { useTwoPanes } from '@/layout/hinge';
-import { colors } from '@/theme';
+import { chrome, colors } from '@/theme';
 import { openWindow, useCanOpenWindows } from '@/windows/open';
 import type { WindowSpec } from '@/windows/window-spec';
 
@@ -37,9 +37,9 @@ export default function TabsLayout() {
         />
       )}
       screenOptions={{
-        headerStyle: { backgroundColor: colors.surface },
-        headerTintColor: colors.text,
-        headerTitleStyle: { color: colors.text },
+        headerStyle: { backgroundColor: chrome.header.background },
+        headerTintColor: chrome.header.text,
+        headerTitleStyle: { color: chrome.header.text },
         ...headerEdgeOptions,
         sceneStyle: { backgroundColor: colors.background },
       }}

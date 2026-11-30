@@ -1,6 +1,6 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 /**
  * In place of the composer when the session is not running: resume it, resume
@@ -52,9 +52,9 @@ const styles = StyleSheet.create({
   spinner: { marginTop: spacing.md, alignSelf: 'flex-start' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md },
   button: { minHeight: 44, borderRadius: 10, paddingHorizontal: spacing.lg, alignItems: 'center', justifyContent: 'center' },
-  primary: { backgroundColor: colors.accent },
+  primary: { backgroundColor: chrome.button.background, ...chrome.button.frame },
   secondary: { backgroundColor: colors.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.14)' },
   pressed: { opacity: 0.75 },
-  primaryText: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  primaryText: { color: chrome.button.text, fontSize: 15, fontWeight: '600' },
   secondaryText: { color: colors.text, fontSize: 15, fontWeight: '600' },
 });

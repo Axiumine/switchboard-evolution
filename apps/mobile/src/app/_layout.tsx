@@ -6,6 +6,9 @@ import { useEffect, type ReactNode } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { KeyboardProvider, useKeyboardState } from 'react-native-keyboard-controller';
 
+import { ThemeNotice } from '@/app-theme/ThemeNotice';
+import { ThemeSync } from '@/app-theme/ThemeSync';
+import { useThemeChange } from '@/app-theme/restart';
 import { AttentionToast } from '@/components/AttentionToast';
 import { DownloadBar } from '@/components/files/DownloadBar';
 import { NoteFloating } from '@/components/notes/NoteFloating';
@@ -19,7 +22,7 @@ import { NotificationTaps } from '@/notifications/NotificationTaps';
 import { queryClient } from '@/remote/query';
 import { useConnection } from '@/store/connection';
 import { useDonateUsage } from '@/store/donate';
-import { colors } from '@/theme';
+import { chrome, colors, statusBarStyle } from '@/theme';
 
 export default function RootLayout() {
   // The time of use that brings back the donation box of the Projects tab.
@@ -38,13 +41,13 @@ export default function RootLayout() {
     // Keyboard height and movement, for screens that keep a field above the keyboard.
     <KeyboardProvider>
       <QueryClientProvider client={queryClient}>
-        <StatusBar style="light" />
+        <StatusBar style={statusBarStyle} />
         <WithDownloadBar>
           <Stack
             screenOptions={{
-              headerStyle: { backgroundColor: colors.surface },
-              headerTintColor: colors.text,
-              headerTitleStyle: { color: colors.text },
+              headerStyle: { backgroundColor: chrome.header.background },
+              headerTintColor: chrome.header.text,
+              headerTitleStyle: { color: chrome.header.text },
               contentStyle: { backgroundColor: colors.background },
             }}
           >
@@ -99,6 +102,8 @@ export default function RootLayout() {
         </WithDownloadBar>
         <NotificationTaps />
         {/* A session's alert while the app is open and the system may not show notifications. */}
+        {/* After the screens: it navigates once they are there. */}
+        <ThemeSync />
         <AttentionToast />
         <SyncBar />
         {/* Over every screen, and kept through navigation. */}
@@ -110,16 +115,20 @@ export default function RootLayout() {
 
 /**
  * The screens, and under them the download bar while a file comes down from
- * the computer or goes up to it, whatever screen is open. Not while typing: the keyboard covers
+ * the computer or goes up to it, whatever screen is open, and the notice of a
+ * new theme that waits for a restart. Not while typing: the keyboard covers
  * that part of the window, and the composer must sit right on it.
  */
 function WithDownloadBar({ children }: { children: ReactNode }) {
   const downloading = useDownload((s) => !!s.current);
+  const waiting = useThemeChange((s) => !!s.waiting?.said);
   const typing = useKeyboardState((s) => s.isVisible);
   const shown = downloading && !typing;
+  const notice = waiting && !typing;
   return (
     <View style={styles.screens}>
-      <BottomInsetTaken taken={shown}><View style={styles.screens}>{children}</View></BottomInsetTaken>
+      <BottomInsetTaken taken={shown || notice}><View style={styles.screens}>{children}</View></BottomInsetTaken>
+      {notice ? <ThemeNotice atBottom={!shown} /> : null}
       {shown ? <DownloadBar /> : null}
     </View>
   );

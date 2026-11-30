@@ -34,7 +34,7 @@
     codexApproval: 'sv-codex-approval',
     codexModel: 'sv-codex-model',
     preLaunchCmd: 'sv-pre-launch',
-    terminalTheme: 'sv-terminal-theme',
+    appTheme: 'sv-app-theme',
     accentColor: 'sv-accent-color',
     shellProfile: 'sv-shell-profile',
     visibleSessionCount: 'sv-visible-count',
@@ -49,7 +49,7 @@
   const FALLBACKS = {
     permissionMode: '', worktree: false, worktreeName: '', chrome: false, addDirs: '',
     codexSandbox: '', codexApproval: '', codexModel: '', preLaunchCmd: '',
-    visibleSessionCount: 10, sessionMaxAgeDays: 3, terminalTheme: 'switchboard', mcpEmulation: true, shellProfile: 'auto',
+    visibleSessionCount: 10, sessionMaxAgeDays: 3, appTheme: 'switchboard', mcpEmulation: true, shellProfile: 'auto',
     desktopNotifications: true,
   };
 
@@ -135,6 +135,10 @@
       return;
     }
     if (key === 'accentColor') { showAccent(AccentColor.apply(value)); return; }
+    if (key === 'appTheme') {
+      window.AppTheme?.apply(value);
+      showAccentField(value);
+    }
     const el = controlOf(key);
     if (!el) return;
     if (el.type === 'checkbox') el.checked = !!value;
@@ -177,6 +181,13 @@
     });
     const picker = group.querySelector('#sv-accent-color');
     if (picker.value !== color) picker.value = color;
+  }
+
+  // Whether the accent colour is on the page with the theme `id`: only the app's own look takes it.
+  const accentShown = id => SettingsModel.isFieldShown(SettingsModel.FIELDS.find(f => f.key === 'accentColor'), { appTheme: id });
+  function showAccentField(themeId) {
+    const field = settingsViewerBody.querySelector('#sv-accent-field');
+    if (field) field.hidden = !accentShown(themeId);
   }
 
   // --- Notes beside a field: "Saved" for a moment, or why a value was refused ---
@@ -341,7 +352,11 @@
     const addDirsValue = fieldValue('addDirs');
     const visCountValue = fieldValue('visibleSessionCount');
     const maxAgeValue = fieldValue('sessionMaxAgeDays');
-    const themeValue = fieldValue('terminalTheme');
+    const appThemeValue = (!isProject && current.appTheme) || FALLBACKS.appTheme;
+    // Global only: the theme of the whole app (app-themes.js), the app's own look first.
+    const appThemeOption = (id, name) => `<option value="${escapeAttr(id)}" ${appThemeValue === id ? 'selected' : ''}>${escapeHtml(name)}</option>`;
+    const appThemeGroup = (category, label) => `<optgroup label="${label}">${AppThemes.listAppThemes()
+      .filter(t => t.category === category).map(t => appThemeOption(t.id, t.name)).join('')}</optgroup>`;
     // Global only: the accent colour of the whole app (accent.js).
     const accentValue = window.AccentColor ? AccentColor.normalize(current.accentColor) : '#8088ff';
     const mcpEmulationValue = fieldValue('mcpEmulation');
@@ -508,22 +523,22 @@
 
         <div class="settings-field">
           <div class="settings-field-info">
-            <span class="settings-label">Terminal Theme</span>
-            <div class="settings-description">Color theme for terminal sessions</div>
+            <span class="settings-label">Theme</span>
+            <div class="settings-description">Color theme of the whole app, terminals included, in every window: the app’s own look, or a theme. It changes as you choose it.</div>
           </div>
           <div class="settings-field-control">
-            <select class="settings-select" id="sv-terminal-theme">
-              ${Object.entries(TERMINAL_THEMES).map(([key, t]) =>
-                `<option value="${key}" ${themeValue === key ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
-              ).join('')}
+            <select class="settings-select" id="sv-app-theme">
+              ${appThemeOption(AppThemes.DEFAULT_THEME_ID, AppThemes.DEFAULT_THEME_NAME)}
+              ${appThemeGroup('builtin', 'Built-in')}
+              ${appThemeGroup('community', 'Community')}
             </select>
           </div>
         </div>
 
-        ${window.AccentColor ? `<div class="settings-field settings-field-wide">
+        ${window.AccentColor ? `<div class="settings-field settings-field-wide" id="sv-accent-field"${accentShown(appThemeValue) ? '' : ' hidden'}>
           <div class="settings-field-info">
             <span class="settings-label">Accent Color</span>
-            <div class="settings-description">The color of buttons, selections, active tabs and highlights across the app, in every window. It changes as you pick it.</div>
+            <div class="settings-description">The color of buttons, selections, active tabs and highlights across the app, in every window. It changes as you pick it. Only the Switchboard theme takes it: the others have their own.</div>
           </div>
           <div class="settings-field-control sv-accent" role="group" aria-label="Accent color">
             ${AccentColor.PRESETS.map(p => `<button type="button" class="sv-accent-swatch${accentValue === p.color ? ' on' : ''}" data-accent="${escapeAttr(p.color)}" style="--swatch: ${escapeAttr(p.color)}" title="${escapeAttr(p.label)}" aria-label="${escapeAttr(p.label)}" aria-pressed="${accentValue === p.color}"></button>`).join('')}
@@ -758,6 +773,13 @@
         writeControl(key, inheritedValue(key));
         saveField(key, null, cb);
       });
+    });
+
+    // The theme: shown at once in every window (saved by the listener above).
+    const themeSelect = controlOf('appTheme');
+    themeSelect?.addEventListener('change', () => {
+      window.AppTheme?.apply(themeSelect.value);
+      showAccentField(themeSelect.value);
     });
 
     // Accent colour: shown at once in every window, saved when picked.

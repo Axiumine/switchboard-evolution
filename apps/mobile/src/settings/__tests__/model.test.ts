@@ -16,7 +16,7 @@ const info: GlobalSettingsInfo = {
     codexApproval: '',
     codexModel: '',
     preLaunchCmd: '',
-    terminalTheme: 'switchboard',
+    appTheme: 'switchboard',
     accentColor: '#5b9dff',
     shellProfile: 'auto',
     visibleSessionCount: 5,
@@ -57,7 +57,7 @@ describe('fieldsFor', () => {
   it('Application: the desktop\'s fields, in order', () => {
     expect(fieldsFor('application').map((s) => s.section)).toEqual(['Application']);
     expect(fieldsFor('application')[0].fields.map((f) => f.label)).toEqual([
-      'Terminal Theme', 'Accent Color', 'Shell Profile', 'Max Visible Sessions', 'Session Max Age (days)', 'Terminal Engine', 'Projects Folder', 'IDE Emulation', 'Desktop Notifications',
+      'Theme', 'Accent Color', 'Shell Profile', 'Max Visible Sessions', 'Session Max Age (days)', 'Terminal Engine', 'Projects Folder', 'IDE Emulation', 'Desktop Notifications',
     ]);
   });
 

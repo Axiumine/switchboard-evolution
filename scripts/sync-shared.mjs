@@ -42,6 +42,8 @@ const modules = {
   'settings-model.js': 'apps/desktop/public/settings-model.js',
   'markdown-links.js': 'apps/desktop/public/markdown-links.js',
   'terminal-links.js': 'apps/desktop/public/terminal-links.js',
+  'app-theme-data.js': 'apps/desktop/public/app-theme-data.js',
+  'app-themes.js': 'apps/desktop/public/app-themes.js',
 };
 
 const header = (file) =>

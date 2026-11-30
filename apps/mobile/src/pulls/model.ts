@@ -3,6 +3,7 @@
 // answers (apps/desktop/pull-requests.js, through gh) and the rules of the
 // list, its filter and its actions. Keep the two in step.
 
+import { paint } from '@/app-theme/active';
 import { treeRows, type TreeRow } from '@/git/model';
 import { mergeRepoLists, repoPagePlan } from '@/shared/vendor/repo-selection';
 
@@ -864,5 +865,5 @@ export function sideChange(side: 'reviewers' | 'assignees' | 'labels', head: Pul
 
 /** A label's colour as GitHub gives it (six hex digits), or a grey. */
 export function labelColor(color: string): string {
-  return /^[0-9a-f]{6}$/i.test(color || '') ? `#${color}` : '#8a8aa0';
+  return /^[0-9a-f]{6}$/i.test(color || '') ? paint(`#${color}`) : '#8a8aa0';
 }

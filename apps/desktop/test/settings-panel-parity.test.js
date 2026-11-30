@@ -23,7 +23,7 @@ const PANEL_IDS = {
   codexApproval: 'sv-codex-approval',
   codexModel: 'sv-codex-model',
   preLaunchCmd: 'sv-pre-launch',
-  terminalTheme: 'sv-terminal-theme',
+  appTheme: 'sv-app-theme',
   accentColor: 'sv-accent-color',
   shellProfile: 'sv-shell-profile',
   visibleSessionCount: 'sv-visible-count',
@@ -45,6 +45,14 @@ test('every setting of the catalog has its control in the panel, with its label'
     assert.ok(panel.includes(id), `${field.key}: ${id} is not in the panel`);
     assert.ok(panel.includes(field.label), `${field.key}: the label "${field.label}" is not in the panel`);
   }
+});
+
+test('the accent color is hidden with a theme that has its own, as it is drawn and as the theme changes', () => {
+  assert.match(panel, /id="sv-accent-field"\$\{accentShown\(appThemeValue\) \? '' : ' hidden'\}/);
+  assert.match(panel, /if \(key === 'appTheme'\) \{[^}]*showAccentField\(value\);/);
+  assert.match(panel, /themeSelect\?\.addEventListener\('change', \(\) => \{[^}]*showAccentField\(themeSelect\.value\);/);
+  const css = fs.readFileSync(path.join(__dirname, '../public/style.css'), 'utf8');
+  assert.match(css, /\.settings-field\[hidden\] \{\s*display: none;/);
 });
 
 test('the panel has a pane for each tab of the desktop', () => {

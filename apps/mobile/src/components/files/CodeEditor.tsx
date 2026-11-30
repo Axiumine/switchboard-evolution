@@ -2,6 +2,8 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Com
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { WebView as RNWebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 
+import { editorLook } from '@/app-theme/active';
+import { useReloadHold } from '@/app-theme/holds';
 import { call, languageScript, parseMessage, type CursorAction, type EditorState, type FindOptions, type FindResult } from '@/editor/bridge';
 import { EDITOR_HTML } from '@/editor/editor-html.generated';
 import { EDITOR_LANGUAGES } from '@/editor/editor-languages.generated';
@@ -15,6 +17,8 @@ const WebView = RNWebView as unknown as ComponentType<WebViewProps & { ref?: Ref
 
 /** How long Save waits for the page to hand over the text. */
 const TEXT_TIMEOUT_MS = 10_000;
+/** The app theme's colours for the page, sent before it shows a file; nothing for its own. */
+const LOOK = editorLook ? call('setLook', editorLook) : '';
 
 export type CodeEditorHandle = {
   /** The text as it is now in the editor. */
@@ -76,6 +80,9 @@ export function CodeEditor({ text, filename, editable, line, wrap = false, base,
   const sharedSize = useEditorFont((s) => s.size);
   const size = fontSize ?? sharedSize;
   const [loaded, setLoaded] = useState(false);
+  // Unsaved edits live in the page only: the app does not restart for a new theme over them.
+  const [dirty, setDirty] = useState(false);
+  useReloadHold(dirty);
 
   useEffect(() => { onStateRef.current = onState; }, [onState]);
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
@@ -136,12 +143,14 @@ export function CodeEditor({ text, filename, editable, line, wrap = false, base,
     if (message.type === 'ready') {
       // The first start, or the page loaded again: it starts empty either way.
       ready.current = true;
-      webRef.current?.injectJavaScript(shown.current.fontSize + shown.current.load + shown.current.editable + shown.current.find);
+      setDirty(false);
+      webRef.current?.injectJavaScript(LOOK + shown.current.fontSize + shown.current.load + shown.current.editable + shown.current.find);
     } else if (message.type === 'loaded') {
       setLoaded(true);
     } else if (message.type === 'changed') {
       onChangeRef.current?.();
     } else if (message.type === 'state') {
+      setDirty(message.dirty);
       onStateRef.current?.({ dirty: message.dirty, canUndo: message.canUndo, canRedo: message.canRedo, cursors: message.cursors });
     } else if (message.type === 'find') {
       const { type: _type, ...result } = message;

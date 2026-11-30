@@ -6,10 +6,11 @@ import { cliLabel, relativeTime, sessionTitle, type RowState, type Session } fro
 import { refreshSessionLists } from '@/sessions/refresh';
 import { formatBytes } from '@/shared/vendor/usage-chart';
 import { starTintColor } from '@/shared/vendor/star-tints';
+import { paint } from '@/app-theme/active';
 import { request } from '@/store/connection';
 import { ReorderHandle } from './reorder/Reorder';
 import { LeaveOutButton } from './SearchStopBar';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 export const STATE_COLORS: Record<RowState, string> = {
   attention: colors.attention,
@@ -66,7 +67,7 @@ export function StarButton({ session }: { session: Session }) {
       accessibilityLabel={session.starred ? 'Unpin' : 'Pin'}
       accessibilityState={{ selected: !!session.starred }}
     >
-      <Text style={[styles.star, { color: session.starred ? starTintColor(session.starTint, session.sessionId) : colors.textFaint }]}>
+      <Text style={[styles.star, { color: session.starred ? paint(starTintColor(session.starTint, session.sessionId)) : colors.textFaint }]}>
         {session.starred ? '★' : '☆'}
       </Text>
     </Pressable>
@@ -147,7 +148,7 @@ const styles = StyleSheet.create({
   },
   // Inside a padded block, such as a project's track.
   inset: { paddingHorizontal: 0 },
-  pressed: { backgroundColor: colors.surface },
+  pressed: { backgroundColor: chrome.list.pressed ?? colors.surface },
   text: { flex: 1, minWidth: 0, gap: 4 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
   fill: { flex: 1 },

@@ -1380,6 +1380,8 @@ function buildProjectDrawer(project) {
  * rows must not flicker under the pointer.
  */
 function replaceDrawerContent(el, next) {
+  // The rows on screen carry the app theme's colours: the new ones get them before the two are compared.
+  if (typeof AppTheme !== 'undefined') AppTheme.paint(next);
   if (el.innerHTML === next.innerHTML) return false;
   el.replaceChildren(...next.childNodes);
   return true;

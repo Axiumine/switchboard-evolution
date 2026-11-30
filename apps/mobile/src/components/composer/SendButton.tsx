@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
 
-import { colors } from '@/theme';
+import { chrome, colors } from '@/theme';
 
 /** The round Send button of a composer: 44pt, accent, an arrow up; a spinner while `busy`. */
 export function SendButton({ onPress, disabled, busy, accessibilityLabel = 'Send' }: { onPress: () => void; disabled?: boolean; busy?: boolean; accessibilityLabel?: string }) {
@@ -15,13 +15,13 @@ export function SendButton({ onPress, disabled, busy, accessibilityLabel = 'Send
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled: !!off, busy: !!busy }}
     >
-      {busy ? <ActivityIndicator color={colors.text} size="small" /> : <Ionicons name="arrow-up" size={22} color="#fff" />}
+      {busy ? <ActivityIndicator color={colors.text} size="small" /> : <Ionicons name="arrow-up" size={22} color={off ? chrome.button.offText : chrome.button.text} />}
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  button: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  button: { width: 44, height: 44, borderRadius: 22, backgroundColor: chrome.button.background, alignItems: 'center', justifyContent: 'center', ...chrome.button.frame },
   off: { backgroundColor: colors.raised },
   stop: { backgroundColor: 'rgba(224,108,117,0.16)', borderWidth: 1.5, borderColor: colors.danger },
   pressed: { opacity: 0.8 },

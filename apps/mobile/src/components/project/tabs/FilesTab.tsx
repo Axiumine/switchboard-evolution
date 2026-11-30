@@ -29,7 +29,7 @@ import { getDraft, setDraftText } from '@/sessions/drafts';
 import { cliLabel, sessionTitle, type Session } from '@/sessions/model';
 import { collectFolders, failuresText, invertSelection, selectAll, topLevelPicks, trashQuestion } from '@/shared/vendor/file-selection';
 import { request, useCapability, useConnection } from '@/store/connection';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 type Listing = { ok: boolean; entries?: FileEntry[]; error?: string };
 
@@ -667,11 +667,11 @@ const styles = StyleSheet.create({
   toolbarTitle: { flex: 1, color: colors.textDim, fontSize: 12.5, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5 },
   tool: { width: 40, height: 40, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingRight: spacing.lg },
-  rowSelected: { backgroundColor: 'rgba(120,130,255,0.14)' },
+  rowSelected: { backgroundColor: chrome.list.selected ?? 'rgba(120,130,255,0.14)' },
   rowPicked: { backgroundColor: 'rgba(128,136,255,0.08)' },
   check: { position: 'absolute', left: spacing.sm, top: 0, bottom: 0, width: 24, alignItems: 'center', justifyContent: 'center' },
   toolbarCount: { color: colors.accent },
-  pressed: { backgroundColor: colors.surface },
+  pressed: { backgroundColor: chrome.list.pressed ?? colors.surface },
   chevron: { width: 13, alignItems: 'center' },
   dimIcon: { opacity: 0.5 },
   name: { color: colors.text, fontSize: 14.5, flex: 1 },

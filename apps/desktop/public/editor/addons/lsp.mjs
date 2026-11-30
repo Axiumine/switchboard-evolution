@@ -253,7 +253,7 @@ const lspTheme = EditorView.theme({
   '.cm-tooltip.cm-tooltip-hover': { maxWidth: '640px', maxHeight: '360px', overflow: 'auto' },
   '.cm-lsp-documentation': { fontSize: '12px', lineHeight: '1.5' },
   '.cm-lsp-documentation h1, .cm-lsp-documentation h2, .cm-lsp-documentation h3, .cm-lsp-documentation h4': { fontSize: '12.5px', margin: '4px 0' },
-  '.cm-lsp-documentation hr': { border: 'none', borderTop: '1px solid rgba(255, 255, 255, 0.12)', margin: '4px 0' },
+  '.cm-lsp-documentation hr': { border: 'none', borderTop: '1px solid var(--cm-border, rgba(255, 255, 255, 0.12))', margin: '4px 0' },
   '.cm-lsp-documentation pre, .cm-lsp-documentation code': { fontFamily: 'var(--mono-font, SFMono-Regular, Menlo, monospace)', fontSize: '11.5px' },
 });
 

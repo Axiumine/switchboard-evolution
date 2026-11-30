@@ -25,6 +25,8 @@ export interface SettingField {
   maxLength?: number;
   /** For shellProfile these are only 'auto': the rest come from the computer. */
   choices?: FieldChoice[];
+  /** Shown only with this app theme. */
+  onlyTheme?: string;
 }
 
 export type EditorPrefName = 'minimap' | 'stickyScroll' | 'whitespace' | 'vim';
@@ -51,7 +53,7 @@ export const DESKTOP_TABS: readonly Tab[];
 export const PHONE_TABS: readonly Tab[];
 export const FIELDS: readonly SettingField[];
 export const EDITOR_PREFS: readonly EditorPrefInfo[];
-export const TERMINAL_THEME_CHOICES: readonly ThemeChoice[];
+export const APP_THEME_CHOICES: readonly ThemeChoice[];
 export const ACCENT_DEFAULT: string;
 export const ACCENT_PRESETS: readonly AccentPreset[];
 export const KNOWLEDGE_CONFIG_FIELDS: readonly KnowledgeConfigField[];
@@ -60,6 +62,10 @@ export const KNOWLEDGE_SOURCE_LABELS: Readonly<Record<string, string>>;
 export function validateGlobalPatch(patch: unknown, ctx?: PatchContext): PatchResult;
 export function validateFolderPatch(patch: unknown): PatchResult;
 export function effectiveGlobalValues(stored: Record<string, unknown> | null | undefined, appDefaults: Record<string, unknown> | null | undefined): Record<string, unknown>;
+/** Whether a setting is on the page, with `values` the settings as they are. */
+export function isFieldShown(field: SettingField, values: { appTheme?: unknown } | null | undefined): boolean;
+/** The saved settings with a former Terminal Theme choice made the Theme; null when there is nothing to move. */
+export function migrateTheme(stored: Record<string, unknown> | null | undefined): Record<string, unknown> | null;
 /** The patch for one edited field, or null when the (trimmed) value is the saved one. */
 export function changedPatch(key: string, value: unknown, saved: unknown): Record<string, unknown> | null;
 export function editorPrefsSync(

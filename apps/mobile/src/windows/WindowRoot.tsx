@@ -10,12 +10,13 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import ProcessesScreen from '@/app/(tabs)/processes';
 import StatsScreen from '@/app/(tabs)/stats';
+import { useReloadHold } from '@/app-theme/holds';
 import { CommandsWindow } from '@/components/composer/CommandsWindow';
 import { NoteEditor } from '@/components/notes/NoteEditor';
 import { PullRequestWebPage } from '@/components/pulls/PullRequestWebPage';
 import { useProject } from '@/projects/queries';
 import { queryClient } from '@/remote/query';
-import { colors } from '@/theme';
+import { colors, statusBarStyle } from '@/theme';
 import { ProjectWindow } from '@/windows/ProjectWindow';
 import { parseWindowSpec, windowTitle, type WindowSpec, type WindowTab } from '@/windows/window-spec';
 import { WindowNavigation } from '@/windows/WindowNavigation';
@@ -34,7 +35,7 @@ export function WindowRoot({ window }: { window?: string }) {
       <SafeAreaProvider>
         <KeyboardProvider>
           <QueryClientProvider client={queryClient}>
-            <StatusBar style="light" />
+            <StatusBar style={statusBarStyle} />
             {spec ? <Window spec={spec} /> : <Text style={styles.empty}>Nothing to show here.</Text>}
           </QueryClientProvider>
         </KeyboardProvider>
@@ -44,6 +45,8 @@ export function WindowRoot({ window }: { window?: string }) {
 }
 
 function Window({ spec }: { spec: WindowSpec }) {
+  // A restart for a new theme would put the window back to where it opened.
+  useReloadHold(true);
   const { project } = useProject(spec.kind === 'project' || spec.kind === 'note' ? spec.projectId : undefined);
   // A project's window can change tab in place: the one it was opened with is where it starts.
   const [tab, setTab] = useState<WindowTab>(spec.kind === 'project' ? spec.tab : 'overview');

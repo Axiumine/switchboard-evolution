@@ -99,3 +99,59 @@ test('a file read again changes only what differs: the cursor stays on its text,
   // The edited side of a split diff.
   assert.equal(editorText({ a: view, b: view }), 'zero\r\none\r\ntwo\r\nthree');
 });
+
+test('an editor takes Dracula with the app\'s own look and the app theme\'s colours otherwise', async () => {
+  const { EditorState } = await import('@codemirror/state');
+  const { EditorView } = await import('@codemirror/view');
+  const { themeExtensions, tokenClassHighlighter } = await editorModule('theme');
+  const dark = () => EditorState.create({ extensions: themeExtensions() }).facet(EditorView.darkTheme);
+  const AppThemes = require('../public/app-themes');
+  const before = globalThis.window;
+  try {
+    delete globalThis.window;
+    assert.equal(dark(), true);
+    assert.equal(tokenClassHighlighter(), null, 'code outside an editor keeps its classes alone');
+    let theme = null;
+    globalThis.window = { AppThemes, AppTheme: { editorPalette: () => AppThemes.editorPalette(theme) }, addEventListener() {}, removeEventListener() {} };
+    assert.equal(dark(), true);
+    theme = AppThemes.getAppTheme('light-modern');
+    assert.equal(dark(), false);
+    assert.ok(tokenClassHighlighter(), 'and the ones an app theme colours');
+  } finally {
+    if (before === undefined) delete globalThis.window;
+    else globalThis.window = before;
+  }
+});
+
+test('one editor theme per app theme: built once, then reused', async () => {
+  const { themeExtensions } = await editorModule('theme');
+  const AppThemes = require('../public/app-themes');
+  const before = globalThis.window;
+  try {
+    let id = 'nord';
+    globalThis.window = { AppThemes, AppTheme: { editorPalette: () => AppThemes.editorPalette(AppThemes.getAppTheme(id)) } };
+    const colours = () => themeExtensions()[0].inner;
+    const first = colours();
+    assert.equal(colours(), first);
+    id = 'light-modern';
+    assert.notEqual(colours(), first);
+  } finally {
+    if (before === undefined) delete globalThis.window;
+    else globalThis.window = before;
+  }
+});
+
+test('code highlighted outside an editor names each kind for the app theme', async () => {
+  const { highlightCodeLines } = await editorModule('languages');
+  const AppThemes = require('../public/app-themes');
+  const before = globalThis.window;
+  try {
+    globalThis.window = { AppThemes };
+    const [line] = highlightCodeLines('const answer = 42; // why', 'a.ts');
+    const keyword = AppThemes.codeRules().findIndex(rule => rule.kind === 'keyword');
+    assert.match(line, new RegExp(`<span class="[^"]*\\bsbt-${keyword}\\b[^"]*">const</span>`));
+  } finally {
+    if (before === undefined) delete globalThis.window;
+    else globalThis.window = before;
+  }
+});

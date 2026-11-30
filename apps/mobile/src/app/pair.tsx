@@ -7,7 +7,7 @@ import { RoutePicker } from '@/components/RoutePicker';
 import type { RouteName } from '@/remote/client';
 import { parsePairingLink, type PairingPayload } from '@/remote/pairing';
 import { useConnection } from '@/store/connection';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 const DEFAULT_NAME = 'Device';
 
@@ -76,7 +76,7 @@ export default function PairScreen() {
         <RoutePicker internet={payload.routes} value={route} onChange={setRoute} label="Pair through" />
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <Pressable onPress={confirm} disabled={pairing} style={[styles.primary, pairing && { opacity: 0.6 }]} accessibilityRole="button">
-          {pairing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Pair</Text>}
+          {pairing ? <ActivityIndicator color={chrome.button.text} /> : <Text style={styles.primaryText}>Pair</Text>}
         </Pressable>
         <Pressable onPress={() => setPayload(null)} style={styles.secondary} accessibilityRole="button">
           <Text style={styles.secondaryText}>Scan another code</Text>
@@ -139,8 +139,8 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   cameraFrame: { height: 300, borderRadius: 12, overflow: 'hidden', backgroundColor: '#000' },
-  primary: { backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 13, alignItems: 'center' },
-  primaryText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  primary: { backgroundColor: chrome.button.background, borderRadius: 10, paddingVertical: 13, alignItems: 'center', ...chrome.button.frame },
+  primaryText: { color: chrome.button.text, fontSize: 16, fontWeight: '600' },
   secondary: { paddingVertical: 11, alignItems: 'center' },
   secondaryText: { color: colors.accent, fontSize: 15 },
   error: { color: colors.danger, fontSize: 14 },

@@ -104,6 +104,8 @@ const bridge = `
   ${quietReplies.toString()}
   ${isFocusReport.toString()}
   var family = '"${TERMINAL_FONT_FAMILY}", monospace';
+  // The page's own colours (xterm's ANSI ones), without an app theme.
+  var OWN_THEME = { background: '#111118', foreground: '#d0d0e0', cursor: '#8088ff', selectionBackground: 'rgba(128,136,255,0.35)' };
   // xterm measures the cell from the font when it opens: with the font not
   // loaded yet it measures a fallback and spaces the real letters out.
   var loaded = false;
@@ -123,7 +125,7 @@ const bridge = `
       lineHeight: 1,
       scrollback: 5000,
       cursorBlink: false,
-      theme: { background: '#111118', foreground: '#d0d0e0', cursor: '#8088ff', selectionBackground: 'rgba(128,136,255,0.35)' },
+      theme: OWN_THEME,
     });
     var fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
@@ -287,6 +289,19 @@ const bridge = `
     });
 
     window.sb = {
+      // An app theme's colours (terminalPalette), or null for the page's own.
+      // contrast: the least a text must stand out of its background; programs
+      // pick colours for a dark terminal, which a light one must still show.
+      theme: function (palette, contrast) {
+        var next = palette || OWN_THEME;
+        term.options.theme = next;
+        term.options.minimumContrastRatio = palette ? contrast : 1;
+        document.documentElement.style.background = next.background;
+        document.body.style.background = next.background;
+        // The sideways bar: the text's colour, faint (the style sheet's own without a theme).
+        bar.style.background = palette ? next.foreground : '';
+        bar.style.filter = palette ? 'opacity(0.28)' : '';
+      },
       // The replay: once it is drawn the app takes its spinner away.
       reset: function (data, cols, rows) {
         term.reset();

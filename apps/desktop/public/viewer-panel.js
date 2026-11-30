@@ -998,6 +998,8 @@ class ViewerPanel {
         // The sandbox has an opaque origin, so postMessage needs '*'. The
         // destination is this exact frame, and only deck bytes are shared.
         frame.contentWindow.postMessage({ type: 'switchboard-pptx', buffer: bytes.buffer }, '*', [bytes.buffer]);
+        // The page around the slides in the app theme, now and when it changes.
+        window.AppTheme?.frame(frame, 'pptx-preview.css');
       }, { once: true });
       frame.src = this.previewUrl;
       this.previewEl.appendChild(frame);

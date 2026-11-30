@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { ToolItem } from '@/sessions/chat-groups';
 import { homeShort, type PlanRef } from '@/sessions/file-refs';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 import { ChatMarkdown, mono } from './ChatMarkdown';
 import { LongPressContext } from './HScroll';
 import { useOpenFile } from './OpenFile';
@@ -59,7 +59,7 @@ export function PlanCard({ tool, plan, waiting, width, onLongPress }: {
       <View style={styles.actions}>
         {plan.file && openFile ? (
           <Pressable onPress={() => openFile(plan.file!)} style={({ pressed }) => [styles.button, styles.primary, pressed && styles.pressed]} accessibilityRole="button">
-            <Ionicons name="document-text-outline" size={15} color="#fff" />
+            <Ionicons name="document-text-outline" size={15} color={chrome.button.text} />
             <Text style={[styles.buttonText, styles.primaryText]}>Open plan</Text>
           </Pressable>
         ) : null}
@@ -91,8 +91,8 @@ const styles = StyleSheet.create({
     minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: spacing.md, borderRadius: 10,
     backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.14)',
   },
-  primary: { backgroundColor: colors.accent, borderColor: colors.accent },
+  primary: { backgroundColor: chrome.button.background, borderColor: chrome.button.frame.borderColor ?? chrome.button.background },
   pressed: { opacity: 0.7 },
   buttonText: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  primaryText: { color: '#fff' },
+  primaryText: { color: chrome.button.text },
 });

@@ -104,10 +104,10 @@ test('none is a long dash, and unread plan files show as still loading', () => {
 
 // --- Redrawing a drawer ---
 
-function redraw(current, next) {
+function redraw(current, next, AppTheme) {
   const replaced = [];
   const el = { innerHTML: current, replaceChildren: (...nodes) => replaced.push(nodes) };
-  const context = vm.createContext({});
+  const context = vm.createContext(AppTheme ? { AppTheme } : {});
   vm.runInContext(between('function replaceDrawerContent(', 'const projectCountsLoading'), context);
   const changed = context.replaceDrawerContent(el, { innerHTML: next, childNodes: ['bar', 'list'] });
   return { changed, replaced };
@@ -123,6 +123,14 @@ test('a changed drawer gets the new content', () => {
   const { changed, replaced } = redraw('<b>old</b>', '<b>new</b>');
   assert.equal(changed, true);
   assert.deepEqual(replaced, [['bar', 'list']]);
+});
+
+test('with an app theme the new rows are compared in the colours the ones on screen have', () => {
+  const theme = { paint: node => { node.innerHTML = node.innerHTML.replace('#d73a4a', '#a0202e'); } };
+  const same = redraw('<b style="color:#a0202e">pin</b>', '<b style="color:#d73a4a">pin</b>', theme);
+  assert.equal(same.changed, false);
+  assert.equal(same.replaced.length, 0);
+  assert.equal(redraw('<b style="color:#a0202e">pin</b>', '<b style="color:#d73a4a">other</b>', theme).changed, true);
 });
 
 // --- The sidebar search opens the drawers that hold matches ---

@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
 
 import { Sheet } from '@/components/Sheet';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 import type { Choice } from '@/worktrees/model';
 
 // The pieces of the forms that stand for the desktop's dialogs and settings
@@ -28,7 +28,7 @@ export function Field(props: TextInputProps & { mono?: boolean }) {
   const { mono, style, ...rest } = props;
   return (
     <TextInput
-      placeholderTextColor={colors.textFaint}
+      placeholderTextColor={chrome.input.placeholder}
       autoCapitalize="none"
       autoCorrect={false}
       spellCheck={false}
@@ -78,7 +78,7 @@ export function SelectRow({ title, choices, selected, onSelect, placeholder = 'C
         accessibilityRole="button"
         accessibilityLabel={`${title}: ${current?.label || placeholder}`}
       >
-        <Text style={[styles.selectText, !current && { color: colors.textFaint }]} numberOfLines={1}>{current?.label || placeholder}</Text>
+        <Text style={[styles.selectText, !current && { color: chrome.input.placeholder }]} numberOfLines={1}>{current?.label || placeholder}</Text>
         {loading ? <ActivityIndicator size="small" color={colors.accent} /> : <Ionicons name="chevron-down" size={16} color={colors.textFaint} />}
       </Pressable>
       <Sheet
@@ -116,7 +116,7 @@ export function PrimaryButton({ label, busyLabel, busy, disabled, danger, onPres
   const off = busy || disabled;
   return (
     <Pressable onPress={onPress} disabled={off} style={[styles.primary, danger && styles.primaryDanger, off && { opacity: 0.5 }]} accessibilityRole="button" accessibilityState={{ disabled: off, busy }}>
-      {busy && !busyLabel ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>{busy ? busyLabel : label}</Text>}
+      {busy && !busyLabel ? <ActivityIndicator color={danger ? colors.onDanger : chrome.button.text} /> : <Text style={[styles.primaryText, danger && styles.dangerText]}>{busy ? busyLabel : label}</Text>}
     </Pressable>
   );
 }
@@ -141,21 +141,22 @@ const styles = StyleSheet.create({
   hint: { color: colors.textFaint, fontSize: 12, lineHeight: 17 },
   mono: { fontFamily: MONO, fontSize: 12.5 },
   error: { color: colors.danger, fontSize: 13, lineHeight: 18, marginTop: spacing.sm },
-  input: { color: colors.text, backgroundColor: colors.surface, borderRadius: 8, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, fontSize: 15 },
+  input: { color: chrome.input.text, backgroundColor: chrome.input.background, borderRadius: 8, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, fontSize: 15, ...chrome.input.frame },
   multiline: { minHeight: 76, textAlignVertical: 'top' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chip: { paddingHorizontal: spacing.md, paddingVertical: 6, borderRadius: 14, borderWidth: 1, borderColor: colors.border },
   chipOn: { borderColor: colors.accent, backgroundColor: 'rgba(128,136,255,0.15)' },
   chipText: { color: colors.textDim, fontSize: 13 },
   chipTextOn: { color: colors.text },
-  select: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, backgroundColor: colors.surface, borderRadius: 8, paddingHorizontal: spacing.md },
-  selectText: { flex: 1, color: colors.text, fontSize: 15 },
+  select: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, backgroundColor: chrome.input.background, borderRadius: 8, paddingHorizontal: spacing.md, ...chrome.input.frame },
+  selectText: { flex: 1, color: chrome.input.text, fontSize: 15 },
   pressed: { opacity: 0.7 },
   flex: { flex: 1 },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: spacing.md },
   switchLabel: { color: colors.text, fontSize: 15 },
   switchHelp: { color: colors.textFaint, fontSize: 12, lineHeight: 17, marginTop: 2 },
-  primary: { backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 13, alignItems: 'center', marginTop: spacing.lg },
+  primary: { backgroundColor: chrome.button.background, borderRadius: 10, paddingVertical: 13, alignItems: 'center', marginTop: spacing.lg, ...chrome.button.frame },
   primaryDanger: { backgroundColor: colors.danger },
-  primaryText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  primaryText: { color: chrome.button.text, fontSize: 16, fontWeight: '600' },
+  dangerText: { color: colors.onDanger },
 });

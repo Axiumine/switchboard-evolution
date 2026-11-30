@@ -33,7 +33,7 @@ export type EditorMessage =
   | { type: 'needLanguage'; addon: string };
 
 export type EditorCall =
-  | 'load' | 'setEditable' | 'setFontSize' | 'revert' | 'saved' | 'undo' | 'redo' | 'getText' | 'cursors'
+  | 'load' | 'setEditable' | 'setFontSize' | 'setLook' | 'revert' | 'saved' | 'undo' | 'redo' | 'getText' | 'cursors'
   | 'find' | 'findNext' | 'replace' | 'replaceAll' | 'clearFind';
 
 /**

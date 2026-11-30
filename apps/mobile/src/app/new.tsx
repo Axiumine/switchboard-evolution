@@ -9,7 +9,7 @@ import { sessionTitle, shortProjectPath, type Folder } from '@/sessions/model';
 import { useStableOrder } from '@/sessions/stable-order';
 import { fieldsFor } from '@/shared/vendor/session-config';
 import { request, useConnection } from '@/store/connection';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 type Target = { key: string; label: string; hint: string; projectPath: string; projectId?: string; trackId?: string };
 type Track = { id: string; name: string; cwd?: string | null; status?: string };
@@ -173,7 +173,7 @@ export default function NewSessionScreen() {
       ) : null}
 
       <Pressable onPress={start} disabled={starting || !projectPath} style={[styles.primary, (starting || !projectPath) && { opacity: 0.5 }]} accessibilityRole="button">
-        {starting ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>{resume ? 'Resume' : 'Start'}</Text>}
+        {starting ? <ActivityIndicator color={chrome.button.text} /> : <Text style={styles.primaryText}>{resume ? 'Resume' : 'Start'}</Text>}
       </Pressable>
     </ScrollView>
   );
@@ -197,6 +197,6 @@ const styles = StyleSheet.create({
   chipTextOn: { color: colors.text },
   input: { color: colors.text, backgroundColor: colors.surface, borderRadius: 8, paddingHorizontal: spacing.md, paddingVertical: 10, fontSize: 15 },
   prompt: { minHeight: 90, textAlignVertical: 'top' },
-  primary: { backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 13, alignItems: 'center', marginTop: spacing.md },
-  primaryText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  primary: { backgroundColor: chrome.button.background, borderRadius: 10, paddingVertical: 13, alignItems: 'center', marginTop: spacing.md, ...chrome.button.frame },
+  primaryText: { color: chrome.button.text, fontSize: 16, fontWeight: '600' },
 });

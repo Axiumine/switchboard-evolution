@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session: electronSession, shell, ShareMenu, webContents } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session: electronSession, shell, ShareMenu, webContents } = require('electron');
 // `--help` and `--version` answer and exit here, before anything below runs (cli-flags.js).
 require('./cli-flags').answerCliFlags(process.argv, app);
 // Capture every IPC handler as it is registered, so the remote-access server
@@ -158,6 +158,7 @@ const {
 const dbModule = require('./db');
 
 const { createSettingsPatcher, keepOneHarnessOn } = require('./settings-patch');
+const { createWindowTheme } = require('./window-theme');
 const SettingsModel = require('./public/settings-model');
 const { getHarness, DEFAULT_HARNESS, transcriptPath, availableHarnesses, allHarnesses, progressBusyState,
         harnessForFolder: getHarnessForFolder } = require('./harnesses');
@@ -171,6 +172,12 @@ const MAX_BUFFER_SIZE = 256 * 1024;
 // Active PTY sessions
 const activeSessions = new Map();
 let mainWindow = null;
+// The app theme as the main process needs it (window-theme.js), applied again
+// when it changes, here or from a phone.
+const windowTheme = createWindowTheme({ getSetting, nativeTheme });
+addSink((channel, args) => {
+  if (channel === 'global-settings-changed' && args[0]?.changed?.includes('appTheme')) windowTheme.apply();
+});
 // The desktop window receives every event; see broadcast.js.
 addSink((channel, args) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -213,6 +220,8 @@ function createWindow() {
     minWidth: 800,
     minHeight: 500,
     title: windowTitle,
+    // The app theme's background before the page paints (window-theme.js).
+    ...windowTheme.options(),
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -223,6 +232,7 @@ function createWindow() {
       webviewTag: true,
     },
   });
+  windowTheme.track(mainWindow);
   // index.html's <title> would rename the window back to "Switchboard".
   if (windowTitle !== 'Switchboard') mainWindow.on('page-title-updated', (event) => event.preventDefault());
 
@@ -1966,7 +1976,7 @@ const SETTING_DEFAULTS = {
   effort: '',
   visibleSessionCount: 5,
   sidebarWidth: 340,
-  terminalTheme: 'switchboard',
+  appTheme: 'switchboard',
   mcpEmulation: false,
   desktopNotifications: true,
   shellProfile: 'auto',
@@ -2390,7 +2400,7 @@ function createPageWindow(kind, spec, { offset = 0, bounds: place = null, inacti
     minWidth: spec.minWidth,
     minHeight: spec.minHeight,
     title: spec.title,
-    backgroundColor: '#111118',
+    ...windowTheme.options('#111118'),
     show: false,
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: {
@@ -2402,6 +2412,7 @@ function createPageWindow(kind, spec, { offset = 0, bounds: place = null, inacti
       webviewTag: !!spec.webview,
     },
   });
+  windowTheme.track(win, '#111118');
   if (saved.onTop ?? spec.onTop) win.setAlwaysOnTop(true, 'floating');
   // Opened again at a start, it does not take the focus from the main window.
   win.once('ready-to-show', () => (inactive ? win.showInactive() : win.show()));
@@ -4545,6 +4556,10 @@ function startScheduleTicker() {
 
   app.whenReady().then(() => {
     protocol.handle(PREVIEW_SCHEME, handlePreviewAssetRequest);
+    // A Terminal Theme chosen before the Theme setting covered the terminals becomes the Theme, once.
+    const movedTheme = SettingsModel.migrateTheme(getSetting('global'));
+    if (movedTheme) setSetting('global', movedTheme);
+    windowTheme.apply();
     webPage.setupWebPages({ app, session: electronSession, shell, clipboard, Menu, log });
     buildMenu();
     initializeHiddenProjectTimestamps();

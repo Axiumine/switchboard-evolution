@@ -6,7 +6,7 @@ import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from '
 import { usePullRefresh } from '@/components/PullRefresh';
 import { byteSize } from '@/files/model';
 import { request, useConnection } from '@/store/connection';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 type Entry = { name: string; relativePath: string; type: 'directory' | 'file' | 'other'; size: number; viewable: boolean; previewType: string | null };
 
@@ -58,7 +58,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   error: { color: colors.danger, padding: spacing.lg },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
-  pressed: { backgroundColor: colors.surface },
+  pressed: { backgroundColor: chrome.list.pressed ?? colors.surface },
   name: { color: colors.text, fontSize: 15, flex: 1 },
   size: { color: colors.textFaint, fontSize: 12 },
   empty: { color: colors.textFaint, textAlign: 'center', marginTop: spacing.xl },

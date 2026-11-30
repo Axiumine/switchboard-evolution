@@ -5,13 +5,14 @@ import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Switch, T
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { WebView as RNWebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 
+import { terminalLook } from '@/app-theme/active';
 import { useFileOpener } from '@/components/chat/OpenFile';
 import { useLayoutClass } from '@/layout/size';
 import { onDesktopEvent, request, useConnection } from '@/store/connection';
 import { onTerminalCommand } from '@/terminal/commands';
 import { DEFAULT_FONT_SIZE, FIT_BY_DEFAULT, MAX_FONT_SIZE, MIN_FONT_SIZE, fitNote, sizeLabel } from '@/terminal/defaults';
 import { TERMINAL_HTML } from '@/terminal/terminal-html.generated';
-import { colors, spacing } from '@/theme';
+import { chrome, colorScheme, colors, fixed, spacing } from '@/theme';
 
 // react-native-webview types its class as WebView<P = undefined>, which makes
 // every prop `never`; give it the shape it actually has.
@@ -74,6 +75,8 @@ export function TerminalView({ sessionId, onInput, visible = true, cwd }: { sess
   const openFile = files.can ? files.open : null;
   // Attached while open and connected, in front or not.
   const attached = online && appActive;
+  const background = { backgroundColor: terminalLook?.background ?? fixed.terminal };
+  const themeScript = useRef('');
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -91,6 +94,14 @@ export function TerminalView({ sessionId, onInput, visible = true, cwd }: { sess
   }, []);
 
   useEffect(() => { onInput?.(send); }, [onInput, send]);
+
+  // The theme goes to the page before anything is drawn in it; nothing is sent for the page's own colours.
+  useEffect(() => {
+    if (!terminalLook) return;
+    const contrast = colorScheme === 'light' || chrome.highContrast ? 4.5 : 1;
+    themeScript.current = `sb.theme(${JSON.stringify(terminalLook)}, ${contrast});true;`;
+    if (ready.current) webRef.current?.injectJavaScript(themeScript.current);
+  }, []);
 
   // Paste, Copy and Select All from the key bar.
   useEffect(() => onTerminalCommand((id, command) => {
@@ -159,6 +170,7 @@ export function TerminalView({ sessionId, onInput, visible = true, cwd }: { sess
     try { message = JSON.parse(event.nativeEvent.data); } catch { return; }
     if (message.type === 'ready') {
       ready.current = true;
+      if (themeScript.current) webRef.current?.injectJavaScript(themeScript.current);
       for (const js of pending.current.splice(0)) webRef.current?.injectJavaScript(`${js};true;`);
     } else if (message.type === 'loaded') {
       setLoaded(true);
@@ -253,7 +265,7 @@ export function TerminalView({ sessionId, onInput, visible = true, cwd }: { sess
         </View>
       ) : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
-      <View style={styles.web}>
+      <View style={[styles.web, background]}>
         {page ? (
           <WebView
             ref={webRef}
@@ -261,8 +273,8 @@ export function TerminalView({ sessionId, onInput, visible = true, cwd }: { sess
             originWhitelist={['*']}
             onMessage={onMessage}
             onLayout={onLayout}
-            style={styles.web}
-            containerStyle={styles.web}
+            style={[styles.web, background]}
+            containerStyle={[styles.web, background]}
             bounces={false}
             scrollEnabled={false}
             // Android: a touch on the terminal stays the terminal's, so a sideways
@@ -304,7 +316,7 @@ const styles = StyleSheet.create({
   noteAction: { minHeight: 44, justifyContent: 'center' },
   noteActionText: { color: colors.attention, fontSize: 14, fontWeight: '700' },
   error: { color: colors.attention, fontSize: 13, paddingHorizontal: spacing.lg, paddingVertical: spacing.xs },
-  web: { flex: 1, backgroundColor: colors.background },
+  web: { flex: 1 },
   loading: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.xl, backgroundColor: colors.background },
   loadingText: { color: colors.textDim, fontSize: 14 },
 });

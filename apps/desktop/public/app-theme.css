@@ -1,0 +1,119 @@
+/* app-theme.css — what an app theme paints beyond recolouring the app's own
+   style sheets (app-theme.js): the regions Visual Studio Code gives colours of
+   their own, from the variables app-theme.js sets (--vs-*, regionColors in
+   app-themes.js). Every rule is under :root[data-app-theme]: with the default
+   theme none of them matches, and the app looks as it always has. This sheet
+   is never recoloured. */
+
+/* ── Side bar and activity bar ─────────────────────────────────────── */
+
+:root[data-app-theme] #sidebar {
+  background: var(--vs-sidebar-background);
+  color: var(--vs-sidebar-foreground);
+}
+
+/* The tabs are the activity bar: painted to the side bar's edges (the header's
+   padding), with shadows, so that nothing moves. */
+:root[data-app-theme] #sidebar-tabs {
+  background: var(--vs-activity-bar-background);
+  border-bottom-color: var(--vs-activity-bar-border);
+  box-shadow: 0 -16px 0 var(--vs-activity-bar-background),
+    -20px 0 0 var(--vs-activity-bar-background), -20px -16px 0 var(--vs-activity-bar-background),
+    20px 0 0 var(--vs-activity-bar-background), 20px -16px 0 var(--vs-activity-bar-background);
+}
+
+:root[data-app-theme] #sidebar-tabs button { color: var(--vs-activity-bar-inactive-foreground); }
+:root[data-app-theme] #sidebar-tabs button:hover,
+:root[data-app-theme] #sidebar-tabs button.sidebar-tab.active,
+:root[data-app-theme] #sidebar-tabs button.sidebar-tab.open { color: var(--vs-activity-bar-foreground); }
+:root[data-app-theme] #sidebar-tabs:has(.sidebar-tab.open.selected) button.sidebar-tab.active:not(.open) {
+  color: var(--vs-activity-bar-inactive-foreground);
+}
+
+/* The selected session: a filled row, as a selected row of the Explorer. */
+:root[data-app-theme] .session-item:not(.active):hover .session-row { background: var(--vs-hover-background); }
+:root[data-app-theme] .session-item.active .session-row {
+  background: var(--vs-selection-background);
+  color: var(--vs-selection-foreground);
+}
+:root[data-app-theme] .session-item.active:not(.needs-attention):not(.response-ready) .session-row :is(.session-summary, .session-time, .session-project, .session-folder, .session-meta, .session-mark-icon),
+:root[data-app-theme] .session-item.active .session-row .session-actions button { color: var(--vs-selection-foreground); }
+/* High contrast themes outline it too. */
+:root[data-app-theme-type^="hc"] .session-item.active .session-row {
+  outline: 1px solid var(--vs-focus);
+  outline-offset: -1px;
+}
+
+/* In high contrast every card and pane has a bright border: the one with the keys takes the focus colour, doubled. */
+:root[data-app-theme-type^="hc"] :is(.grid-card.focused, .grid-card.ov-card.closed:focus-within, .tile-pane.focused) {
+  border-color: var(--vs-focus);
+  outline: 1px solid var(--vs-focus);
+  outline-offset: -2px;
+}
+
+/* ── Headers (the title bar's colour, app-theme.js) and the status bar ─ */
+
+:root[data-app-theme] :is(#terminal-header, #grid-viewer-header, #stats-viewer-header, #jsonl-viewer-header, #settings-viewer-header, #process-viewer-header),
+:root[data-app-theme] :is(.viewer-toolbar, .ws-header) {
+  background-color: var(--vs-header-background);
+  border-bottom-color: var(--vs-titlebar-border);
+}
+
+:root[data-app-theme] #status-bar {
+  background: var(--vs-status-bar-background);
+  color: var(--vs-status-bar-foreground);
+  border-top-color: var(--vs-status-bar-border);
+}
+:root[data-app-theme] #status-bar :is(#status-bar-info, #status-bar-resources, #status-bar-activity, #status-bar-updater) {
+  color: var(--vs-status-bar-foreground);
+}
+
+/* A bar coloured against the theme (data-app-theme-bands: Light+'s dark
+   activity bar, Dark+'s blue status bar): everything on it takes its own
+   foreground. */
+:root[data-app-theme-bands~="status"] #status-bar * { color: inherit !important; }
+:root[data-app-theme-bands~="status"] #status-bar .quota-track { background: color-mix(in srgb, currentColor 30%, transparent); }
+:root[data-app-theme-bands~="status"] #status-bar .quota-fill { background: currentColor; }
+
+/* ── Panel, floating widgets ───────────────────────────────────────── */
+
+:root[data-app-theme] #file-panel { background: var(--vs-panel-background); }
+:root[data-app-theme] #file-panel.open { border-left-color: var(--vs-panel-border); }
+
+:root[data-app-theme] :is(.new-session-dialog, .add-project-dialog, .new-session-popover, .task-popover, .ctx-menu, .sidebar-tip, .terminal-search-bar, .cm-symbol-picker, .terminal-link-tooltip, .session-turn-preview, .gg-branches-menu, .gg-settings-drawer, .gg-cmp-popup, .proj-drawer, .cmdp, .whats-new-dialog, .web-page-panel, #update-toast) {
+  background-color: var(--vs-widget-background);
+  color: var(--vs-widget-foreground);
+  border-color: var(--vs-widget-border);
+}
+
+/* ── Inputs and primary buttons ────────────────────────────────────── */
+
+:root[data-app-theme] :is(.settings-input, .settings-select, .session-filter-select, #search-input) {
+  background-color: var(--vs-input-background);
+  color: var(--vs-input-foreground);
+}
+:root[data-app-theme] :is(.settings-input, .settings-select, .session-filter-select, #search-input):not(:focus):not(.is-on) {
+  border-color: var(--vs-input-border);
+}
+:root[data-app-theme] :is(.settings-input, #search-input)::placeholder { color: var(--vs-input-placeholder); }
+
+:root[data-app-theme] :is(.ws-btn--primary, .cmdp-btn--primary, .pane-icon-btn--primary),
+:root[data-app-theme] .add-project-add-btn:not(.wt-danger),
+:root[data-app-theme] .gg-dialog .gg-dialog-primary:not(.gg-dialog-primary-danger) {
+  background: var(--vs-button-background);
+  border-color: var(--vs-button-border);
+  color: var(--vs-button-foreground);
+}
+:root[data-app-theme] :is(.ws-btn--primary, .cmdp-btn--primary, .pane-icon-btn--primary):hover:not(:disabled),
+:root[data-app-theme] .add-project-add-btn:not(.wt-danger):hover:not(:disabled),
+:root[data-app-theme] .gg-dialog .gg-dialog-primary:not(.gg-dialog-primary-danger):hover:not(:disabled) {
+  background: var(--vs-button-hover-background);
+  color: var(--vs-button-foreground);
+}
+
+:root[data-app-theme] .add-project-add-btn:not(.wt-danger) { border-color: var(--vs-button-border) !important; } /* over an !important of the app's */
+
+:root[data-app-theme-type^="hc"] :focus-visible {
+  outline: 1px solid var(--vs-focus);
+  outline-offset: 1px;
+}

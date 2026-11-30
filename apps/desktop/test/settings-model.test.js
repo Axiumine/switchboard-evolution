@@ -62,8 +62,9 @@ test('global patch: the rest of the kinds', () => {
   assert.equal(M.validateGlobalPatch({ permissionMode: 'yolo' }, ctx).ok, false);
   assert.equal(M.validateGlobalPatch({ codexSandbox: 'read-only' }, ctx).ok, true);
   assert.equal(M.validateGlobalPatch({ codexApproval: 'always' }, ctx).ok, false);
-  assert.equal(M.validateGlobalPatch({ terminalTheme: 'dracula' }, ctx).ok, true);
-  assert.equal(M.validateGlobalPatch({ terminalTheme: 'nope' }, ctx).ok, false);
+  assert.equal(M.validateGlobalPatch({ appTheme: 'dracula' }, ctx).ok, true);
+  assert.equal(M.validateGlobalPatch({ appTheme: 'nope' }, ctx).ok, false);
+  assert.equal(M.validateGlobalPatch({ terminalTheme: 'dracula' }, ctx).ok, false);
   assert.equal(M.validateGlobalPatch({ terminalEngine: 'inside' }, ctx).ok, true);
   assert.equal(M.validateGlobalPatch({ sessionMaxAgeDays: 365 }, ctx).ok, true);
   assert.equal(M.validateGlobalPatch({ sessionMaxAgeDays: 366 }, ctx).ok, false);
@@ -83,7 +84,7 @@ test('global patch: the rest of the kinds', () => {
 test('folder patch: only folder fields, null is "use global"', () => {
   assert.equal(M.validateFolderPatch({ permissionMode: null }).ok, true);
   assert.equal(M.validateFolderPatch({ worktree: true }).ok, true);
-  assert.equal(M.validateFolderPatch({ terminalTheme: 'switchboard' }).ok, false);
+  assert.equal(M.validateFolderPatch({ appTheme: 'switchboard' }).ok, false);
   assert.deepEqual(M.validateFolderPatch({ worktreeName: null }), { ok: true, patch: { worktreeName: null } });
   assert.deepEqual(M.validateFolderPatch({ addDirs: ' /Users/demo/a ' }).patch, { addDirs: '/Users/demo/a' });
   assert.equal(M.validateFolderPatch({ codexSandbox: 'bogus' }).ok, false);
@@ -142,11 +143,7 @@ test('editor prefs: migrate once, then follow the saved ones', () => {
   assert.deepEqual(M.editorPrefsSync({ editorPrefs: { vim: false } }, current), { migrate: null, apply: { vim: false } });
 });
 
-test('the catalog matches terminal-themes.js, accent.js and prefs.mjs', () => {
-  // terminal-themes.js: a browser script whose const is not on the context, so ask for it.
-  const themes = vm.runInNewContext(`${fs.readFileSync(path.join(PUBLIC, 'terminal-themes.js'), 'utf8')}\nTERMINAL_THEMES`);
-  assert.deepEqual(M.TERMINAL_THEME_CHOICES, Object.entries(themes).map(([value, t]) => ({ value, label: t.label })));
-
+test('the catalog matches accent.js and prefs.mjs', () => {
   const accentWindow = { addEventListener() {} };
   vm.runInContext(fs.readFileSync(path.join(PUBLIC, 'accent.js'), 'utf8'), vm.createContext({
     window: accentWindow,

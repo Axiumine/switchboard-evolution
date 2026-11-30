@@ -17,6 +17,7 @@ import type { HistoryRow } from '@/git/history';
 import {
   commonFolder, grownLimits, initialLimit, mergeSlices, morePlan, plainRow, repoKey, sliceInfo, splitKey, type GraphData, type RepoRow, type Slice,
 } from '@/git/multi-history';
+import { paint } from '@/app-theme/active';
 import { repoLabel } from '@/git/repo-choice';
 import { badgeTexts, BADGE_GAP, BADGE_PADDING, BADGE_SIZE, estimateTextWidth, META_SIZE, SUBJECT_SIZE } from '@/git/row-width';
 import { relativeTime, shortProjectPath } from '@/sessions/model';
@@ -107,7 +108,8 @@ export function GitGraphView({ projectId, folders, primary: primaryFolder, repoC
   // remotes of the row's folder while its menu is open, else the toolbar's.
   const remotesFolder = selected?.folder ?? primary;
   const remotes = useQuery({ queryKey: ['git-remotes', projectId, remotesFolder], queryFn: () => request<{ remotes?: { name: string }[] }>('get-git-graph-remotes', [projectId, remotesFolder]), enabled: online && !!remotesFolder, refetchOnMount: 'always' });
-  const palette = prefs.data?.preferences?.graphColours?.length ? prefs.data.preferences.graphColours : DEFAULT_COLOURS;
+  const theirs = prefs.data?.preferences?.graphColours;
+  const palette = useMemo(() => (theirs?.length ? theirs.map((color) => paint(color)) : DEFAULT_COLOURS), [theirs]);
   const remoteNames = (remotes.data?.remotes || []).map((r) => r.name);
   // The desktop's choices until one is made for the open row; the phone cannot change the desktop's.
   const view: FileView = fileView || (prefs.data?.preferences?.fileViewType === 'list' ? 'list' : 'tree');

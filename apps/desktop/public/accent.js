@@ -4,7 +4,8 @@
 // a copy kept in localStorage. The setting itself is `accentColor` in the
 // global settings: AccentColor.sync() brings the copy in line with it at
 // start, and a change made in one window reaches the others through the
-// `storage` event.
+// `storage` event. The choice is the app's own look's alone: with an app theme
+// (app-theme.js) the accent is the theme's, and the choice is kept for later.
 (function () {
   const KEY = 'switchboard-e.accentColor';
   const DEFAULT = '#8088ff';
@@ -25,17 +26,21 @@
     return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color.trim()) ? color.trim().toLowerCase() : DEFAULT;
   }
 
-  let shown = DEFAULT;
+  let chosen = DEFAULT; // the choice
+  let shown = DEFAULT; // the colour this window draws
 
   // What cannot follow --accent by itself (the Lens, a page of its own) listens to 'accent-color-changed'.
   function paint(color) {
     const c = normalize(color);
+    const theme = window.AppTheme ? window.AppTheme.current() : null;
+    const drawn = theme ? window.AppThemes.accentOf(theme) : c;
     const root = document.documentElement;
-    if (c === DEFAULT) root.style.removeProperty('--accent');
-    else root.style.setProperty('--accent', c);
-    if (c !== shown) {
-      shown = c;
-      try { window.dispatchEvent(new CustomEvent('accent-color-changed', { detail: c })); } catch {}
+    if (!theme && c === DEFAULT) root.style.removeProperty('--accent');
+    else root.style.setProperty('--accent', drawn);
+    if (c !== chosen || drawn !== shown) {
+      chosen = c;
+      shown = drawn;
+      try { window.dispatchEvent(new CustomEvent('accent-color-changed', { detail: drawn })); } catch {}
     }
     return c;
   }
@@ -60,6 +65,10 @@
     normalize,
     /** The colour this window shows. */
     current: () => shown,
+    /** The choice, which the window shows without an app theme. */
+    chosen: () => chosen,
+    /** Paint the choice again: the app theme changed (app-theme.js). */
+    refresh: () => paint(chosen),
     /** Show a colour here and in every other window (the caller saves the setting). */
     apply(color) { const c = paint(color); remember(c); return c; },
     /** At start: the saved setting wins over the copy. */

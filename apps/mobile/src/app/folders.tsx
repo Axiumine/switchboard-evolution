@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TextPrompt } from '@/components/TextPrompt';
 import { act } from '@/projects/queries';
 import { request, useCapability, useConnection } from '@/store/connection';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 type Listing = { path: string; parent: string | null; folders: { name: string; path: string }[]; error?: string };
 
@@ -114,7 +114,7 @@ const styles = StyleSheet.create({
   path: { color: colors.textDim, fontSize: 12, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, fontFamily: 'Menlo' },
   error: { color: colors.danger, paddingHorizontal: spacing.lg },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
-  pressed: { backgroundColor: colors.surface },
+  pressed: { backgroundColor: chrome.list.pressed ?? colors.surface },
   name: { color: colors.text, fontSize: 15, flex: 1 },
   empty: { color: colors.textFaint, textAlign: 'center', marginTop: spacing.xl },
   footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, padding: spacing.md, gap: spacing.sm, backgroundColor: colors.surface },
@@ -129,6 +129,6 @@ const styles = StyleSheet.create({
   chipText: { color: colors.textDim, fontSize: 13 },
   chipTextOn: { color: colors.text },
   input: { color: colors.text, backgroundColor: colors.background, borderRadius: 8, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, fontSize: 15 },
-  button: { backgroundColor: colors.accent, borderRadius: 10, paddingVertical: spacing.md, alignItems: 'center' },
-  buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  button: { backgroundColor: chrome.button.background, borderRadius: 10, paddingVertical: spacing.md, alignItems: 'center', ...chrome.button.frame },
+  buttonText: { color: chrome.button.text, fontSize: 16, fontWeight: '600' },
 });
