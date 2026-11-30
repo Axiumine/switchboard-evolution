@@ -226,7 +226,7 @@ test("start_session defaults to the caller's project and folder", async () => {
   assert.deepEqual(app.launches, [{
     spec: {
       mode: 'new', projectPath: '/Users/demo/app', projectId: 'p1', trackId: 't1', runtime: 'claude',
-      initialPrompt: 'Do the work', options: sessionConfig.resolveOptions('claude', SETTINGS, {}),
+      initialPrompt: 'Task:\nDo the work', options: sessionConfig.resolveOptions('claude', SETTINGS, {}),
     },
     trusted: { launch: { launchedBy: 'lead', squadId: 'squad-1', squadName: 'claude-1' } },
   }]);
@@ -608,7 +608,7 @@ test('permission fields from the agent are ignored', async () => {
     assert.deepEqual(app.launches, [{
       spec: {
         mode: 'new', projectPath: '/Users/demo/app', projectId: 'p1', trackId: 't1', runtime: cli,
-        initialPrompt: 'Do the work', options: sessionConfig.resolveOptions(cli, SETTINGS, {}),
+        initialPrompt: 'Task:\nDo the work', options: sessionConfig.resolveOptions(cli, SETTINGS, {}),
       },
       trusted: { launch: { launchedBy: 'lead', squadId: 'squad-1', squadName: `${cli}-1` } },
     }]);
@@ -658,39 +658,69 @@ test('OpenCode takes no model or effort yet, whether it is chosen or the caller\
   assert.equal(await app.refused({ model: 'vendor/model' }, 'oc'), OPENCODE_MODEL);
 });
 
+// What an agent writes. Whatever it is, the launcher gets `Task:\n` and then exactly this (R59): the real CLIs
+// run some first words, options and slash commands (Claude runs "/plan" even after a space or a new line)
+// instead of sending them as text.
+const LIMIT = 100000;
 const PROMPTS = [
-  // given, what reaches the launcher
-  ['--dangerously-skip-permissions', ' --dangerously-skip-permissions'],
-  ['-c x', ' -c x'],
-  ['-', ' -'],
-  ['- fix this\n- and that', ' - fix this\n- and that'],
-  ['logout', ' logout'],
-  ['mcp-server', ' mcp-server'],
-  ['logout \n', ' logout \n'],
-  [' logout', ' logout'],
-  ['\nlogout', '\nlogout'],
-  ['\tlogout\t', '\tlogout\t'],
-  ['\n--flag', '\n--flag'],
-  ['  --flag', '  --flag'],
-  ['Fix the login form', 'Fix the login form'],
-  ['Fix\nit', 'Fix\nit'],
-  ['logout now', 'logout now'],
-  ['/review', '/review'],
-  ['/review --all ', '/review --all '],
-  ['Fix.', 'Fix.'],
-  ['42', '42'],
+  'Fix the login form', 'Fix\nit', 'logout now', 'Fix.', '42',
+  // options
+  '--dangerously-skip-permissions', '-c x', '-', '- fix this\n- and that', '\n--flag', '  --flag', '--', '-p',
+  // single words, subcommands
+  'logout', 'mcp-server', 'logout \n', ' logout', '\nlogout', '\tlogout\t', 'exec', 'resume',
+  // slash commands, also after white space
+  '/review', '/review --all ', '/plan', ' /plan', '  /plan', '\t/plan', '\n/plan', '\n\n/plan', ' \n\t /config', '\r\n/model', '/ plan',
+  // other first characters
+  '!ls -la', '#remember this', '@/Users/demo/app/notes.md', '\\/plan', '"/plan"', '`x`', '$(id)', '~/x', '[x]', '{"a":1}',
+  // tags
+  '<task>Fix the login</task>', '  \n\t<task>Fix the login</task>', '<environment_context>\nnot really', '<Task>Fix the login</Task>',
+  '<task id="1">Fix the login</task>', 'Fix <task>this</task>',
+  // text that already starts with the line
+  'Task:\n/plan', 'Task:\n<task>Fix the login</task>', 'Task: fix it', 'task:\nfix it', 'Task:\n\nTask:\nTwice',
+  // white space around
+  '  Fix it  ', '\n\nFix it\n\n', 'Fix it \n', '\tFix it\t', 'Fix it\r\n',
+  // Unicode spaces and invisible characters at the start
+  ' /plan', ' /plan', '　/plan', ' /plan', '​/plan', '‍/plan', '⁠/plan', '﻿/plan', '‮/plan',
+  '­--flag', '​-c x', ' logout', '​Fix it',
+  // the limit
+  'x'.repeat(LIMIT), `/${'x'.repeat(LIMIT - 1)}`, `--${'x'.repeat(LIMIT - 2)}`, '\u{1F600}'.repeat(LIMIT),
 ];
+const sentFor = prompt => `Task:\n${prompt}`;
 
-test('a prompt never reaches the launcher as an option or a single word, and others are not touched', async () => {
-  const app = createApp({ settings: { agentSessionsMaxChildren: 20, agentSessionsMaxRunning: 50 } });
-  for (const [prompt] of PROMPTS) await app.start({ prompt });
-  assert.deepEqual(app.launches.map(l => l.spec.initialPrompt), PROMPTS.map(([, sent]) => sent));
+test('every prompt reaches the launcher as the fixed line and then exactly what the agent wrote', async () => {
+  for (const prompt of PROMPTS) {
+    const app = createApp();
+    await app.start({ prompt });
+    assert.ok(app.launches[0].spec.initialPrompt === sentFor(prompt), JSON.stringify(prompt.slice(0, 40)));
+  }
+});
+
+test('the fixed line is the same for all three CLIs, and for the caller\'s own CLI', async () => {
+  const limits = { agentSessionsMaxChildren: 20, agentSessionsMaxRunning: 50 };
+  for (const cli of ['claude', 'codex', 'opencode']) {
+    const named = createApp({ settings: limits });
+    for (const prompt of ['/plan', '--x', 'logout', '<task>x</task>', ' lead ']) await named.start({ prompt, cli });
+    assert.deepEqual(named.launches.map(l => l.spec.initialPrompt),
+      ['Task:\n/plan', 'Task:\n--x', 'Task:\nlogout', 'Task:\n<task>x</task>', 'Task:\n lead '], cli);
+    const own = createApp();
+    own.open('same', { runtime: cli });
+    await own.start({ prompt: '/plan' }, 'same');
+    assert.equal(own.launches[0].spec.initialPrompt, 'Task:\n/plan', `the caller's own ${cli}`);
+  }
 });
 
 test('a blank prompt, or one with a NUL character, is refused', async () => {
   for (const prompt of [' ', '\n\t ', ' ', 'Do\0it', '\0']) {
     assert.equal(await createApp().refused({ prompt }), '"prompt" must not be blank or contain NUL characters.', JSON.stringify(prompt));
   }
+});
+
+test('the limit of the prompt is on what the agent wrote, without the fixed line', async () => {
+  const tooLong = '"prompt" must be text of 1 to 100000 characters.';
+  for (const prompt of ['x'.repeat(LIMIT + 1), `/${'x'.repeat(LIMIT)}`, '\u{1F600}'.repeat(LIMIT + 1)]) {
+    assert.equal(await createApp().refused({ prompt }), tooLong, prompt.slice(0, 5));
+  }
+  for (const prompt of ['', null, ['x'], 5]) assert.equal(await createApp().refused({ prompt }), tooLong, String(prompt));
 });
 
 // The options that take a value, or may take one (--worktree, --resume), and
@@ -723,7 +753,8 @@ function valuesOf(cli, argv) {
 test('through the real launcher, each CLI gets the prompt as a prompt', async () => {
   const harnesses = { claude, codex, opencode };
   for (const [cli, harness] of Object.entries(harnesses)) {
-    for (const [prompt, sent] of PROMPTS) {
+    for (const prompt of PROMPTS) {
+      const sent = sentFor(prompt);
       const opened = [];
       const realLauncher = createSessionLauncher({
         openTerminal: async (...args) => { opened.push(args); return { ok: true }; },
@@ -736,38 +767,15 @@ test('through the real launcher, each CLI gets the prompt as a prompt', async ()
       await realLauncher.launch(spec, trusted);
       const [sessionId, , isNew, options] = opened[0];
       const argv = harness.buildLaunchArgs({ sessionId, isNew, options });
-      assert.equal(argv.filter(arg => arg === sent).length, 1, `${cli} ${JSON.stringify(prompt)}`);
+      const label = `${cli} ${JSON.stringify(prompt.slice(0, 40))}`;
+      assert.equal(argv.filter(arg => arg === sent).length, 1, label);
+      assert.ok(argv.every(arg => arg === sent || !arg.includes('Task:\n')), label);
       assert.ok(!argv.includes('--dangerously-skip-permissions'), 'neither the agent nor the launcher\'s own defaults');
       assert.equal(argv.includes('--worktree'), cli === 'claude');
       // OpenCode takes its prompt with an option; for the others no option may take it.
       assert.deepEqual(valuesOf(cli, argv).filter(([option, value]) => option === null || value === sent),
-        [[cli === 'opencode' ? '--prompt' : null, sent]], JSON.stringify(argv));
+        [[cli === 'opencode' ? '--prompt' : null, sent]], label);
     }
-  }
-});
-
-const TAGGED_PROMPTS = [
-  // given, what reaches the launcher for Codex
-  ['<task>Fix the login</task>', 'Task:\n<task>Fix the login</task>'],
-  ['  \n\t<task>Fix the login</task>', 'Task:\n  \n\t<task>Fix the login</task>'],
-  ['<environment_context>\nnot really', 'Task:\n<environment_context>\nnot really'],
-  ['Task:\n<task>Fix the login</task>', 'Task:\n<task>Fix the login</task>'],
-  ['<Task>Fix the login</Task>', '<Task>Fix the login</Task>'],
-  ['<TASK>Fix the login</TASK>', '<TASK>Fix the login</TASK>'],
-  ['<task id="1">Fix the login</task>', '<task id="1">Fix the login</task>'],
-  ['Fix <task>this</task>', 'Fix <task>this</task>'],
-];
-
-test('a prompt Codex would take for its own text gets a line in front, only for Codex', async () => {
-  const limits = { agentSessionsMaxChildren: 20, agentSessionsMaxRunning: 50 };
-  for (const [cli, column] of [['codex', 1], ['claude', 0], ['opencode', 0]]) {
-    const named = createApp({ settings: limits });
-    for (const [prompt] of TAGGED_PROMPTS) await named.start({ prompt, cli });
-    assert.deepEqual(named.launches.map(l => l.spec.initialPrompt), TAGGED_PROMPTS.map(row => row[column]), cli);
-    const own = createApp();
-    own.open('same', { runtime: cli });
-    await own.start({ prompt: TAGGED_PROMPTS[0][0] }, 'same');
-    assert.equal(own.launches[0].spec.initialPrompt, TAGGED_PROMPTS[0][column], `the caller's own ${cli}`);
   }
 });
 
@@ -788,7 +796,7 @@ function codexRollout(prompt, answer) {
 test('a Codex session is indexed, and its prompt and answer can be read, whatever its prompt', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-control-'));
   try {
-    for (const [prompt] of [...TAGGED_PROMPTS, ...PROMPTS]) {
+    for (const prompt of PROMPTS) {
       const app = createApp();
       await app.start({ prompt, cli: 'codex' });
       const { spec } = app.launches[0];
@@ -796,7 +804,8 @@ test('a Codex session is indexed, and its prompt and answer can be read, whateve
       const file = path.join(dir, 'rollout-2026-01-01T10-00-00-01a03f6c-fdf9-7c83-86e3-c388f81d765c.jsonl');
       fs.writeFileSync(file, codexRollout(sent, 'It is fixed.'));
       const row = codex.readSessionFile(file, 'codex/2026/01/01');
-      assert.equal(row?.messageCount, 2, `${JSON.stringify(prompt)} is indexed, without Codex's own text`);
+      const label = JSON.stringify(prompt.slice(0, 40));
+      assert.equal(row?.messageCount, 2, `${label} is indexed, without Codex's own text`);
       assert.deepEqual(lastMessages(readViewerEntriesSince(codex, row, 0).entries, 5),
         [{ role: 'user', text: sent.trim() }, { role: 'assistant', text: 'It is fixed.' }]);
     }

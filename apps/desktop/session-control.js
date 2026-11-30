@@ -9,12 +9,10 @@
 //
 // Agents choose the CLI, the model and the effort of a session they start,
 // never its permissions: every other option comes from its folder's settings,
-// and its prompt cannot be taken for an option or a subcommand of the CLI, or
-// for text that Codex wrote.
+// and its prompt is always sent as text (see startingPrompt).
 
 const path = require('path');
 const sessionConfig = require('./public/session-config');
-const { isInjectedText } = require('./harnesses/codex');
 const { turnsFromEntries } = require('./prompt-improver');
 const { TOOLS, readArguments } = require('./session-control-tools');
 const { createLiveSessions } = require('./session-control-live');
@@ -34,7 +32,6 @@ const NO_OPENCODE_MODEL = 'Switchboard could not set the model for this OpenCode
 const CANCELLED = 'The call was cancelled.';
 const FAILED = 'Switchboard could not complete this call.';
 
-const BARE_WORD = /^[A-Za-z][\w-]*$/;
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\/@[\]-]{0,199}$/;
 
 // Where each CLI's options keep the model and the effort, and its efforts.
@@ -54,25 +51,21 @@ function refuse(message) {
 
 // --- What an agent may choose ---
 
-/**
- * The prompt as the launcher gets it. The CLIs take it as a plain argument, so
- * one that starts with a dash could be read as an option, and a single word as
- * a subcommand: with a space in front, neither can be.
- */
-function safePrompt(prompt) {
+/** The agent's prompt, checked as it was written. */
+function checkedPrompt(prompt) {
   if (!prompt.trim() || prompt.includes('\0')) refuse('"prompt" must not be blank or contain NUL characters.');
-  const looksLikeCommand = prompt.startsWith('-') || BARE_WORD.test(prompt.trim());
-  return looksLikeCommand && !/^\s/.test(prompt) ? ` ${prompt}` : prompt;
+  return prompt;
 }
 
 /**
- * The app takes a Codex message that starts with a tag, such as <task>, for
- * text Codex wrote. As the first prompt, it could keep the whole session out of
- * the index, so that read_session finds nothing. Claude and OpenCode have no
- * such rule.
+ * The prompt as the launcher gets it: a fixed line, then the agent's text
+ * untouched. The real CLIs run some first words, options and slash commands
+ * (Claude runs "/plan" even after a space or a new line) instead of sending
+ * them as text, and a list of those would go out of date. With this line the
+ * first thing a CLI reads is the same for every prompt.
  */
-function readablePrompt(cli, prompt) {
-  return cli === 'codex' && isInjectedText(prompt) ? `Task:\n${prompt}` : prompt;
+function startingPrompt(prompt) {
+  return `Task:\n${prompt}`;
 }
 
 /** The new session's options: its folder's settings, then the model and the effort the agent chose. */
@@ -311,7 +304,7 @@ function createSessionControl({
   /** Everything is checked before the launch without waiting for anything, so what was checked is still true. */
   async function startSession(caller, args, signal) {
     if (signal?.aborted) refuse(CANCELLED);
-    const prompt = safePrompt(args.prompt);
+    const prompt = checkedPrompt(args.prompt);
     const session = runningSession(caller.id);
     if (!session) refuse(NOT_OPEN);
     const callerSettings = settingsFor(session.projectPath);
@@ -331,7 +324,7 @@ function createSessionControl({
     const projectId = project?.id ?? null;
     const launched = await launcher.launch({
       mode: 'new', projectPath: folder, projectId, trackId, runtime: cli,
-      initialPrompt: readablePrompt(cli, prompt), options,
+      initialPrompt: startingPrompt(prompt), options,
     }, { launch: link });
     if (launched.error) refuse(launched.error);
 

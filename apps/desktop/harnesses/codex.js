@@ -198,11 +198,7 @@ function transcriptPath({ sessionFile }) {
 // said on their behalf.
 const INJECTED_RE = /^\s*<[a-z_]+>/;
 
-/**
- * Would this user message be taken for codex's own text? The index, the viewer
- * and session-control.js (for the prompts agents write) all ask here, so there
- * is only one rule.
- */
+/** Would this user message be taken for codex's own text? The index and the viewer both ask here, so there is only one rule. */
 function isInjectedText(text) {
   return INJECTED_RE.test(text);
 }
@@ -687,5 +683,5 @@ module.exports = {
   available, codexHome, sessionsRoot, listFolders, folderPath, folderForProject,
   listTranscripts, sessionIdFromPath, transcriptPath, isSubagentMeta,
   deriveProjectPath,
-  readSessionFile, toViewerEntries, isInjectedText,
+  readSessionFile, toViewerEntries,
 };

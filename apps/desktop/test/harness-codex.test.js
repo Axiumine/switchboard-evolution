@@ -104,7 +104,6 @@ test('one rule says what codex wrote in the user\'s place, for the index and the
     'Fix the login': false,
   };
   for (const [text, injected] of Object.entries(texts)) {
-    assert.equal(codex.isInjectedText(text), injected, text);
     withFixture({ [NAME]: rollout({ cwd: '/p', turns: [['user', text], ['assistant', 'done']] }) }, (dir) => {
       const file = path.join(dir, NAME);
       assert.equal(codex.readSessionFile(file, 'f') === null, injected, text);

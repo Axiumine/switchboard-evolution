@@ -47,7 +47,7 @@ const TOOLS = [
     name: 'start_session',
     description: 'Start a new coding-agent session and give it a prompt. It runs in your project, track and folder and with your CLI, unless you choose others. Its permissions always come from the settings of its folder. This returns once the session has started, not when its work is done: use wait_for_sessions for that.',
     inputSchema: schema({
-      prompt: text('What the session must do. It sees nothing of your conversation, so include everything it needs.', { minLength: 1, maxLength: 100000 }),
+      prompt: text('What the session must do. It sees nothing of your conversation, so include everything it needs. It is sent as text, so commands such as /review are not run.', { minLength: 1, maxLength: 100000 }),
       projectId: text('The id of the project to start it in. Used instead of "project" if both are given.'),
       project: text('The name of the project to start it in; upper and lower case are the same.'),
       trackId: text('The id of a track of that project, or of your project if you name none. Used instead of "track" if both are given.'),

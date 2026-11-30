@@ -1374,7 +1374,7 @@ for (const [how, cancel] of Object.entries(CANCELS)) {
     if (how === 'its session cancels it') assert.deepEqual(await second.answer(), toolResult('next', CANCELLED, true));
     if (how !== 'the server stops') assert.deepEqual(await first.answer(), toolResult(1, 'It did not start.', true));
     await delay(0);
-    assert.deepEqual(app.launches.map(spec => spec.initialPrompt), ['The first one']);
+    assert.deepEqual(app.launches.map(spec => spec.initialPrompt), ['Task:\nThe first one']);
     assert.deepEqual(app.log.entries, []);
   });
 }

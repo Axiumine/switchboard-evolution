@@ -20,6 +20,11 @@ test('the instructions are the exact ones', () => {
   ].join('\n'));
 });
 
+test('the description of prompt says that it is sent as text', () => {
+  assert.equal(properties('start_session').prompt.description,
+    'What the session must do. It sees nothing of your conversation, so include everything it needs. It is sent as text, so commands such as /review are not run.');
+});
+
 test('tool annotations tell the truth', () => {
   const reads = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   assert.deepEqual(Object.fromEntries(TOOLS.map(t => [t.name, t.annotations])), {
