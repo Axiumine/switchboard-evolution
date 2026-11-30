@@ -1,6 +1,7 @@
 // after-pack-herdr.js — puts herdr-core in the app, as resources/bin/herdr-core,
-// where hc-engine.js finds it (run by scripts/after-pack.js, electron-builder's
-// afterPack hook). Sessions run in herdr-core so they keep running when the
+// where hc-engine.js finds it, and its licence and the notices of what it
+// includes in resources/licenses/herdr-core (run by scripts/after-pack.js,
+// electron-builder's afterPack hook). Sessions run in herdr-core so they keep running when the
 // app quits; an app without it runs them inside itself, and a new version
 // installed over one with it does not find the sessions it left running. So
 // every build carries it: npm run build:*, the Release workflow and
@@ -81,10 +82,16 @@ async function download(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-/** The herdr-core binary for `target`, from the cache or downloaded and checked. */
+/**
+ * herdr-core for `target` from the cache, or downloaded and checked:
+ * { bin, license, notices }. A cache with the program alone (older builds and
+ * switchboard-e's fetch-hc.sh left it so) is downloaded again.
+ */
 async function fetchHerdrCore(target, { version = HC_VERSION, cache = cacheRoot() } = {}) {
-  const out = path.join(cache, version, target, 'herdr-core');
-  if (fs.existsSync(out)) return out;
+  const dir = path.join(cache, version, target);
+  const fetched = { bin: path.join(dir, 'herdr-core'), license: path.join(dir, 'LICENSE'), notices: path.join(dir, 'THIRD-PARTY-NOTICES') };
+  const files = Object.values(fetched);
+  if (files.every(file => fs.existsSync(file))) return fetched;
   const manifest = JSON.parse((await download(`${RELEASES}/core/${version}/manifest.json`)).toString('utf8'));
   const entry = manifest.targets && manifest.targets[target];
   if (!entry || !entry.url || !entry.sha256) throw new Error(`herdr-core ${version} has no ${target} build`);
@@ -95,19 +102,22 @@ async function fetchHerdrCore(target, { version = HC_VERSION, cache = cacheRoot(
   try {
     fs.writeFileSync(path.join(tmp, 'hc.tar.gz'), archive);
     execFileSync('tar', ['-xzf', 'hc.tar.gz'], { cwd: tmp });
-    const bin = path.join(tmp, 'herdr-core');
-    if (!fs.existsSync(bin)) throw new Error(`herdr-core ${version} ${target}: the archive has no herdr-core`);
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.copyFileSync(bin, `${out}.tmp`);
-    fs.chmodSync(`${out}.tmp`, 0o755);
-    fs.renameSync(`${out}.tmp`, out);
+    for (const name of files.map(file => path.basename(file))) {
+      if (!fs.existsSync(path.join(tmp, name))) throw new Error(`herdr-core ${version} ${target}: the archive has no ${name}`);
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    for (const file of files) {
+      fs.copyFileSync(path.join(tmp, path.basename(file)), `${file}.tmp`);
+      fs.chmodSync(`${file}.tmp`, file === fetched.bin ? 0o755 : 0o644);
+      fs.renameSync(`${file}.tmp`, file);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-  return out;
+  return fetched;
 }
 
-/** Copy herdr-core into the packed app; `fetchBinary` and `latest` are replaced in tests. */
+/** Copy herdr-core and its licences into the packed app; `fetchBinary` and `latest` are replaced in tests. */
 async function afterPack(context, { fetchBinary = fetchHerdrCore, latest, env = process.env, log = console.log } = {}) {
   const platform = context.electronPlatformName;
   const arch = ARCH_NAMES[context.arch] || String(context.arch);
@@ -120,17 +130,21 @@ async function afterPack(context, { fetchBinary = fetchHerdrCore, latest, env = 
     log(`  • herdr-core: none for ${platform}-${arch}; sessions run inside the app there`);
     return null;
   }
-  let bin;
+  let fetched;
   try {
-    bin = await fetchBinary(target);
+    fetched = await fetchBinary(target);
   } catch (err) {
     throw new Error(`herdr-core ${HC_VERSION} for ${target} could not be fetched (${err.message}). Without it the app loses its sessions on quit; set SWITCHBOARD_SKIP_HC=1 to build without it on purpose.`);
   }
-  const dir = path.join(resourcesDir({ platform, appOutDir: context.appOutDir, productFilename: context.packager.appInfo.productFilename }), 'bin');
-  const dest = path.join(dir, 'herdr-core');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(bin, dest);
+  const resources = resourcesDir({ platform, appOutDir: context.appOutDir, productFilename: context.packager.appInfo.productFilename });
+  const dest = path.join(resources, 'bin', 'herdr-core');
+  const licenses = path.join(resources, 'licenses', 'herdr-core');
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.mkdirSync(licenses, { recursive: true });
+  fs.copyFileSync(fetched.bin, dest);
   fs.chmodSync(dest, 0o755);
+  fs.copyFileSync(fetched.license, path.join(licenses, 'LICENSE'));
+  fs.copyFileSync(fetched.notices, path.join(licenses, 'THIRD-PARTY-NOTICES'));
   log(`  • herdr-core ${HC_VERSION} (${target}) in ${path.relative(context.appOutDir, dest)}`);
   const newest = await (latest ? latest() : (latestAsked ||= latestHerdrCore()));
   if (newest && isNewerVersion(newest, HC_VERSION)) {
@@ -142,4 +156,4 @@ async function afterPack(context, { fetchBinary = fetchHerdrCore, latest, env = 
 
 module.exports = afterPack;
 module.exports.default = afterPack;
-Object.assign(module.exports, { afterPack, herdrTarget, resourcesDir, fetchHerdrCore, isNewerVersion, latestHerdrCore, HC_VERSION });
+Object.assign(module.exports, { ARCH_NAMES, afterPack, herdrTarget, resourcesDir, fetchHerdrCore, isNewerVersion, latestHerdrCore, HC_VERSION });
