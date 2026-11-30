@@ -23,6 +23,7 @@ const PromptImproverModel = require('./public/prompt-improver-model');
 const { markBusy, markIdle, applyStatusReport, takeStatusRecords } = require('./cli-state');
 const { createTerminalFanout } = require('./terminal-fanout');
 const { createSessionLauncher } = require('./remote-launch');
+const { goesThroughLink } = require('./folder-links');
 const { createSessionNotices } = require('./session-notices');
 const { createSessionAlerts } = require('./session-alerts');
 const { createLookingCheck, createDesktopNotifications } = require('./desktop-notifications');
@@ -3800,6 +3801,25 @@ function recordLaunchLink(sessionId, { startFresh, isPlainTerminal, sessionOptio
   }
 }
 
+/**
+ * Why a session that another one asked for (`launch` in its options) cannot
+ * start now, or null. The folders are the ones its CLI gets, split as the
+ * harnesses do. Their settings were found by their paths, so an agent must not
+ * be able to lead it elsewhere with a link (folder-links.js). And herdr-core
+ * would only start it once it is reconnected, long after this check.
+ *
+ * A folder replaced after this is not noticed. That includes the moment until
+ * herdr-core gets the request, or longer if the connection drops right now.
+ */
+function launchedSessionError(projectPath, sessionOptions) {
+  if (!sessionOptions?.launch) return null;
+  const addDirs = String(sessionOptions.addDirs || '').split(',').map(d => d.trim()).filter(Boolean);
+  const linked = [projectPath, ...addDirs].find(folder => goesThroughLink(folder, projectPath, { fs, platform: process.platform }));
+  if (linked) return `The folder ${linked} goes through a symbolic link, so a session cannot start another one that uses it.`;
+  if (hcEngine && !hcEngine.isConnected()) return 'Switchboard is reconnecting to herdr-core. Try again in a few seconds.';
+  return null;
+}
+
 ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, sessionOptions) => {
   sessionOptions = withoutWindowLaunch(_event, sessionOptions);
   if (!mainWindow) return { ok: false, error: 'no window' };
@@ -4075,6 +4095,10 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       if (mcpServer) {
         ptyEnv.CLAUDE_CODE_SSE_PORT = String(mcpServer.port);
       }
+
+      // The options are final. Nothing may be awaited from here until the process starts.
+      const launchError = launchedSessionError(projectPath, sessionOptions);
+      if (launchError) return { ok: false, error: launchError };
 
       ptyProcess = spawnSessionPty(shell, shellArgs(shell, claudeCmd, shellExtraArgs), {
         name: 'xterm-256color',

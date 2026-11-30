@@ -780,6 +780,7 @@ function startApp(root, db = null) {
     effectiveShellProfileId: () => 'test', resolveShell: () => ({ id: 'test', path: '/bin/zsh' }),
     isWslShell: () => false, shellArgs: (_shell, command) => ['-c', command],
     quoteArgvForShell: (_shell, argv) => argv.join(' '), envSourcePrefix: () => '',
+    goesThroughLink: () => false, // folder-links.js has its own tests
     startMcpServer: async () => ({ port: 1 }), shutdownMcpServer() {}, rekeyMcpServer() {},
     createTerminalActivity: () => ({}), startTerminalActivitySweep() {},
     sessionWindows: { takeOwnership() {}, reattach() {} },

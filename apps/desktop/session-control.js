@@ -106,9 +106,7 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *   db                      from db.js: getMeta, getCachedSession, setSessionLaunch,
  *                           countLaunchedBy, squadMembers
  *   projects                from db.js: listProjects, listProjectFolders, listTracks;
- *                           from projects.js: resolveScheduleContext, isInside and
- *                           projectForCwd(folder, rows), the first of these projects
- *                           whose root has the folder, or null; and
+ *                           from projects.js: resolveScheduleContext, isInside; and
  *     listProjectSessions(projectId)  the rows of a project's sessions (those of
  *                           its node and of its tracks in projects.buildProjectTree)
  *     hasSessions(folder)   whether Switchboard lists a session in exactly that
@@ -166,15 +164,25 @@ function createSessionControl({
   // --- Where a new session starts ---
 
   /**
+   * The first project whose root has a folder, or null. Both are taken as they
+   * are written, as everything else here: a link, which may be gone a moment
+   * later, must not choose the project (as it would with projectForCwd).
+   * Without links this is the project the app shows the folder's sessions in.
+   */
+  function projectByFolder(rows, folder) {
+    if (!folder) return null;
+    return rows.find(row => projects.isInside(path.resolve(folder), path.resolve(row.root))) || null;
+  }
+
+  /**
    * The project and the track a session that runs, or ran, in `folder` is in.
    * Its row says it, because moving a running session changes only the row; the
-   * live state keeps the old place. A session that is in no project this way is
-   * in the one whose root has its folder, as in the project's Sessions tab.
+   * live state keeps the old place. Without a project there, its folder says it.
    */
   function placeOf(id, folder) {
     const { projectId, trackId } = db.getMeta(id) ?? liveState(id) ?? {};
     const rows = projects.listProjects();
-    const project = rows.find(row => row.id === projectId) || projects.projectForCwd(folder, rows);
+    const project = rows.find(row => row.id === projectId) || projectByFolder(rows, folder);
     const track = project && projects.listTracks(project.id).find(row => row.id === trackId);
     return { project, trackId: track?.id ?? null };
   }

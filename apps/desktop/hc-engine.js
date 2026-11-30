@@ -465,6 +465,8 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
 
   const engine = {
     get version() { return info?.version; },
+    /** Would a request made now be sent without waiting for a reconnection? A drop not noticed yet does not show. */
+    isConnected: () => !reconnecting && !wire.closed,
     _wire: () => wire,
     _call: async (method, params, { wait = true } = {}) => {
       if (reconnecting && wait) await reconnecting;

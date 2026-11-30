@@ -182,7 +182,6 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
       listProjectFolders: projectDb.listProjectFolders,
       listTracks: projectDb.listTracks,
       resolveScheduleContext: realProject('resolveScheduleContext'),
-      projectForCwd: realProject('projectForCwd'),
       isInside: realProjects.isInside,
       listProjectSessions: id => app.projectSessions[id] || [],
       hasSessions: folder => app.sessionFolders.has(folder),
@@ -278,6 +277,38 @@ test("the caller's project is its row's, else that of its live state, else the o
     app.open('caller', state);
     if (row) app.row('caller', row);
     assert.deepEqual(await placeFor({}, app, 'caller'), expected, JSON.stringify([row, state]));
+  }
+});
+
+test("without links, the project of an unfiled caller's folder is the one the app shows it in", async () => {
+  const named = (id, root) => ({ id, name: id, root, status: 'active', defaultCwd: null, folders: [], tracks: [] });
+  const outer = named('outer', '/Users/demo/app');
+  const inner = named('inner', '/Users/demo/app/inner');
+  // [projects, the caller's folder, the project]
+  const cases = [
+    [[outer, inner], '/Users/demo/app/inner/src', 'outer'], // the first one, even if another is closer
+    [[inner, outer], '/Users/demo/app/inner/src', 'inner'],
+    [[inner, outer], '/Users/demo/app/inner', 'inner'],
+    [[inner, outer], '/Users/demo/app/inner2', 'outer'],
+    [[outer, inner], '/Users/demo/app', 'outer'],
+    [[outer], '/Users/demo/app2', null],
+    [[outer], '/Users/demo/app2/app', null],
+    [[outer], '/Users/demo', null],
+    [[outer], '/Users/demo/app/', 'outer'],
+    [[outer], '/Users/demo/other/../app/./src/', 'outer'],
+    [[outer], '/Users/demo/app/../app2', null],
+    [[named('slash', '/Users/demo/app/')], '/Users/demo/app', 'slash'],
+    [[named('dots', '/Users/demo/x/../app')], '/Users/demo/app/src', 'dots'],
+    [[named('dots', '/Users/demo/app/..')], '/Users/demo/other', 'dots'],
+    [[named('top', '/')], '/Users/demo/app', 'top'],
+  ];
+  for (const [projectRows, projectPath, expected] of cases) {
+    const what = `${projectPath} with ${projectRows.map(row => row.root)}`;
+    assert.equal(realProjects.projectForCwd(projectPath, projectRows)?.id ?? null, expected, `the app: ${what}`);
+    const app = createApp({ projectRows });
+    app.open('unfiled', { projectPath });
+    assert.equal((await app.start({}, 'unfiled')).projectId, expected, what);
+    assert.equal((await app.call('unfiled', 'list_sessions')).value.find(s => s.sessionId === 'unfiled').projectId, expected, what);
   }
 });
 

@@ -571,3 +571,45 @@ test('closing during a reconnection leaves no connection, request or timer', asy
     });
   }
 });
+
+test('isConnected: a request made now would be sent without waiting for a reconnection', async (t) => {
+  const held = [];
+  const holdAttach = { onCall: (msg, { go }) => msg.method === 'terminal.attach' && held.push(go) > 0 };
+  const w = await reconnectingEngine(t, [{}, 'ends', 'throws', 'silent', holdAttach, holdAttach]);
+  const connected = () => w.engine.isConnected();
+  assert.equal(connected(), true);
+  await w.open();
+  assert.equal(connected(), true);
+
+  await w.drop();
+  assert.equal(connected(), false, 'after a drop');
+  await w.fireTimer();
+  assert.equal(connected(), false, 'after a connection that ended');
+  await w.fireTimer();
+  assert.equal(connected(), false, 'after one that could not be made');
+  await w.fireTimer();
+  assert.equal(connected(), false, 'while the hello is not answered');
+  w.connections.at(-1).drop();
+  await turns();
+  await w.fireTimer();
+  await soon(() => held.length === 1, 'the terminal is attached');
+  assert.equal(connected(), false, 'connected, but still attaching the terminal');
+  await w.drop();
+  assert.equal(connected(), false, 'after a second drop');
+  await w.fireTimer();
+  await soon(() => held.length === 2, 'the terminal is attached');
+  assert.equal(connected(), false);
+  held[1]();
+  await w.reconnected();
+  assert.equal(connected(), true, 'once it is over');
+
+  w.engine.close();
+  assert.equal(connected(), false, 'closed');
+});
+
+test('isConnected: no, once every try has failed', async (t) => {
+  const w = await reconnectingEngine(t, [{}, ...Array(6).fill('ends')]);
+  await w.drop();
+  for (let i = 0; i < 6; i += 1) await w.fireTimer();
+  assert.deepEqual([w.timers, w.engine.isConnected()], [[], false]);
+});
