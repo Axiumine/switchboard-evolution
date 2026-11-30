@@ -8,6 +8,8 @@
 // in a browser. A page's requests have an Origin, or another Host if its name
 // was made to lead here, so both are refused. Every other request needs a
 // session's token (session-control-tokens.js), which alone says who calls.
+// Nothing is logged about a request whose token has not been accepted: anybody
+// could fill the log.
 //
 // Requests carry tokens and conversations, so nothing of them, or of their
 // answers, is ever logged. That includes the errors of reading them: those of
@@ -113,16 +115,33 @@ function createRpcHandler({ control, log, appVersion }) {
 
 // --- HTTP ---
 
+/**
+ * Every value of a header, as it was sent. Node's other lists of headers are
+ * not enough for a check: headersDistinct throws on some names in Electron's
+ * Node (__proto__, constructor), and headers joins or drops repeated ones.
+ */
+function headerValues(req, name) {
+  return req.rawHeaders.filter((_value, i) => i % 2 === 1 && req.rawHeaders[i - 1].toLowerCase() === name);
+}
+
 /** The status that refuses a request before its token is looked at, or null. */
 function refusalStatus(req) {
-  const { origin, host = [] } = req.headersDistinct;
+  const hosts = headerValues(req, 'host');
   const port = req.socket.localPort;
-  const isOurHost = host.length === 1 && [`${HOST}:${port}`, `localhost:${port}`].includes(host[0]);
-  if (origin || !isOurHost) return 403; // even an empty Origin is a list here, of one value
+  const isOurHost = hosts.length === 1 && [`${HOST}:${port}`, `localhost:${port}`].includes(hosts[0]);
+  if (headerValues(req, 'origin').length > 0 || !isOurHost) return 403;
   if (req.url.split('?')[0] !== ENDPOINT) return 404;
   return req.method === 'POST' ? null : 405;
 }
 
+/** Does a request have exactly one Expect, for 100-continue and nothing else? */
+function expectsContinue(req) {
+  const expected = headerValues(req, 'expect');
+  return expected.length === 1 && expected[0].toLowerCase() === '100-continue';
+}
+
+// Of several Authorization headers, Node keeps only the first. It is read here
+// once, so the token that is checked is always the one that is used.
 function bearerToken(req) {
   return /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? null;
 }
@@ -152,9 +171,9 @@ function refuse(req, res, status) {
 /** A request's body, or null when it is too long. Rejects when the connection closes before its end. */
 function readBody(req, res) {
   if (Number(req.headers['content-length']) > MAX_BODY_BYTES) return Promise.resolve(null);
-  // A client that waits to be asked for its body ('checkContinue'). Node alone
-  // would ask for it before its token is looked at.
-  if (req.headers.expect !== undefined && req.httpVersion === '1.1') res.writeContinue();
+  // Such a client waits to be asked for its body (HTTP/1.0 has no such answer).
+  // Node alone would ask for it before its token is looked at.
+  if (expectsContinue(req) && req.httpVersion === '1.1') res.writeContinue();
   return new Promise((resolve, reject) => {
     let chunks = [];
     let size = 0;
@@ -226,12 +245,15 @@ function createMcpHttpServer({ control, tokens, log, appVersion }) {
     }
   }
 
-  async function handleRequest(req, res) {
+  /** `onAccepted` is called once the request's token is accepted. */
+  async function handleRequest(req, res, onAccepted) {
     const { socket } = req;
     const status = refusalStatus(req);
     if (status) return refuse(req, res, status);
     const token = bearerToken(req);
     if (!tokens.resolve(token)) return refuse(req, res, 401);
+    onAccepted();
+    if (headerValues(req, 'expect').length > 0 && !expectsContinue(req)) return refuse(req, res, 417);
 
     let body;
     try {
@@ -259,8 +281,10 @@ function createMcpHttpServer({ control, tokens, log, appVersion }) {
   }
 
   function onRequest(req, res) {
-    handleRequest(req, res).catch((err) => {
-      log.error('[session-control] could not handle a request', err);
+    let isAccepted = false;
+    handleRequest(req, res, () => { isAccepted = true; }).catch((err) => {
+      // Before that, anybody may have sent it, as often as they like.
+      if (isAccepted) log.error('[session-control] could not handle a request', err);
       if (res.headersSent) res.destroy();
       else refuse(req, res, 500);
     });
@@ -275,7 +299,12 @@ function createMcpHttpServer({ control, tokens, log, appVersion }) {
     // A missing Host is refused here, like a wrong one.
     const server = http.createServer({ requireHostHeader: false }, onRequest);
     server.timeout = 0;
+    // By default, Node drops the headers after the first 1000 or so: an Origin
+    // among them would not be seen. Their total size still has a limit.
+    server.maxHeadersCount = 0;
+    // Node would answer a request with an Expect by itself, before any check.
     server.on('checkContinue', onRequest);
+    server.on('checkExpectation', onRequest);
     const opened = { server, port: null, starting: new AbortController() };
     // Not the request's or the answer's own events: the request's 'close' comes
     // as soon as its body is read, and an answer may still be waiting its turn.
