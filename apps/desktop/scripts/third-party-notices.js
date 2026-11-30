@@ -27,9 +27,11 @@ const APP_DIR = path.join(__dirname, '..');
 const OUT_DIR = path.join(APP_DIR, 'build', 'licenses');
 const OUTPUTS = { notices: 'THIRD-PARTY-NOTICES.txt', packages: 'packages.json', sbom: 'sbom.cdx.json' };
 
-// Permissive licences: they ask for their notice, which the app carries.
+// Permissive licences: they ask for their notice, which the apps carry.
+// OFL-1.1 is for fonts: it lets an app carry them.
 const ACCEPTED = new Set([
-  '0BSD', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'BlueOak-1.0.0', 'ISC', 'MIT', 'Python-2.0', 'Unlicense', 'Zlib',
+  '0BSD', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'Beerware', 'BlueOak-1.0.0', 'ISC', 'MIT', 'OFL-1.1', 'Python-2.0',
+  'Unlicense', 'Zlib',
 ]);
 
 const bare = expression => String(expression || '').trim().replace(/^\((.*)\)$/, '$1');
@@ -85,16 +87,23 @@ function bundledPackages(metafiles) {
   return places;
 }
 
-/** Every component the app ships, sorted by name; one error with all the problems when there are any. */
+/** Every component the app ships: see describePackages. */
 function collectComponents({ appDir, metafiles, extra }) {
   const { packages } = JSON.parse(fs.readFileSync(path.join(appDir, 'package-lock.json'), 'utf8'));
-  const bundled = bundledPackages(metafiles);
-  const places = new Set(bundled);
+  const places = bundledPackages(metafiles);
   for (const [place, entry] of Object.entries(packages)) {
     // One for another system is in the lockfile but not installed, so not in the app either.
     if (place && !entry.dev && fs.existsSync(path.join(appDir, place, 'package.json'))) places.add(place);
   }
+  return describePackages({ appDir, places, extra });
+}
 
+/**
+ * The packages in `places` and the copied work, sorted by name, with their
+ * licences and texts; one error with all the problems when there are any. The
+ * phone app's list is made with it too (apps/mobile/scripts/build-licenses.cjs).
+ */
+function describePackages({ appDir, places, extra }) {
   const problems = [];
   const components = [];
   const add = (component) => {
@@ -103,7 +112,7 @@ function collectComponents({ appDir, metafiles, extra }) {
     } catch (err) {
       problems.push(err.message);
     }
-    if (!component.texts.some(f => f.text && f.text.trim())) problems.push(`${component.name}: no licence text (add it to third-party-extra.js)`);
+    if (!component.texts.some(f => f.text && f.text.trim())) problems.push(`${component.name}${component.version ? `@${component.version}` : ''}: no licence text (add it to third-party-extra.js, or to build-licenses.cjs for the phone app)`);
     components.push(component);
   };
 
@@ -220,5 +229,5 @@ if (require.main === module) {
 }
 
 module.exports = {
-  OUT_DIR, OUTPUTS, decideLicense, licenseTexts, bundledPackages, collectComponents, renderNotices, renderSbom, shippedPrograms, buildNotices,
+  OUT_DIR, OUTPUTS, decideLicense, licenseTexts, bundledPackages, collectComponents, describePackages, renderNotices, renderSbom, shippedPrograms, buildNotices,
 };

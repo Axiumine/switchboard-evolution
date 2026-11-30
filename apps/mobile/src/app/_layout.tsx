@@ -68,6 +68,8 @@ export default function RootLayout() {
             <Stack.Screen name="compare" options={{ title: 'Compare' }} />
             {/* On a Duo the diff is the other screen of the pair: it must be there at once, not slide in over the table. */}
             <Stack.Screen name="compare-diff" options={{ title: 'Compare', ...(isDuoModel() ? { animation: 'none' as const } : {}) }} />
+            <Stack.Screen name="licenses/index" options={{ title: 'Licenses' }} />
+            <Stack.Screen name="licenses/[index]" options={{ title: 'License' }} />
             <Stack.Screen name="worktrees/new" options={{ title: 'New worktree' }} />
             <Stack.Screen name="worktrees/remove" options={{ title: 'Remove worktree' }} />
             <Stack.Screen name="worktrees/merged" options={{ title: 'Remove merged' }} />

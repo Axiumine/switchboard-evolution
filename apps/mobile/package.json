@@ -127,7 +127,8 @@
     "postinstall": "patch-package && node scripts/build-terminal-html.mjs && node scripts/build-editor-html.mjs",
     "build-terminal": "node scripts/build-terminal-html.mjs",
     "build-editor": "node scripts/build-editor-html.mjs",
-    "build-terminal-keys": "node scripts/build-terminal-keys.mjs"
+    "build-terminal-keys": "node scripts/build-terminal-keys.mjs",
+    "build-licenses": "node scripts/build-licenses.cjs"
   },
   "private": true,
   "description": "Companion mobile app for Switchboard: manage your Claude Code and Codex sessions from your phone over Tailscale.",

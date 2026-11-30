@@ -33,7 +33,7 @@ function describe(status: ReturnType<typeof useConnection.getState>['status']): 
  * Settings' Computer tab: the paired computer with its dot (green while connected),
  * the way it is reached (local network, Cloudflare, ngrok), the versions of
  * the paired Switchboard Evolution and of this app side by side, the source
- * code on GitHub, the phone's notifications, forgetting the computer, and the
+ * code on GitHub, the licences, the phone's notifications, forgetting the computer, and the
  * donation box.
  */
 export function ComputerTab() {
@@ -90,6 +90,17 @@ export function ComputerTab() {
         >
           <Text style={styles.label}>{COMPUTER.source}</Text>
           <Text style={[styles.value, styles.link]}>{COMPUTER.sourceAddress}</Text>
+        </Pressable>
+      </SettingRow>
+      <SettingRow id="licenses">
+        <Pressable
+          onPress={() => router.push('/licenses')}
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={COMPUTER.licenses}
+        >
+          <Text style={styles.label}>{COMPUTER.licenses}</Text>
+          <Text style={[styles.value, styles.link]}>{COMPUTER.licensesHelp}</Text>
         </Pressable>
       </SettingRow>
       {hello ? <Row id="device" label={COMPUTER.device} value={hello.device.name} /> : null}

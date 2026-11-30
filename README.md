@@ -113,4 +113,4 @@ gh pr create -R doctly/switchboard --head vivi7:feat/my-change
 
 ## License
 
-MIT. See [LICENSE](LICENSE): it keeps Doctly's copyright for the code that comes from Switchboard. Every desktop build carries Doctly's licence and those of the software it includes: in the app, Settings › About & licenses.
+MIT. See [LICENSE](LICENSE): it keeps Doctly's copyright for the code that comes from Switchboard. Every desktop build carries Doctly's licence and those of the software it includes: in the app, Settings › About & licenses. The phone app shows its own in Settings › Computer › Licenses.

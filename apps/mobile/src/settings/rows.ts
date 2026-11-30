@@ -19,6 +19,8 @@ export const COMPUTER = {
   mobileVersion: 'This Switchboard Mobile',
   source: 'Source code',
   sourceAddress: 'github.com/vivi7/switchboard-evolution',
+  licenses: 'Licenses',
+  licensesHelp: 'Switchboard by Doctly and the other software in this app',
   device: 'This phone on the computer',
   addresses: 'Addresses',
   paired: 'Paired',
