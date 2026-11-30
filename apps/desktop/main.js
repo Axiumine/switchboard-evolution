@@ -3634,19 +3634,24 @@ function adoptedIdIsReal(known, sessionId) {
 }
 
 /**
- * Claim a Claude session's id as soon as it is known: when the session starts,
- * and when it is picked up from herdr-core. Until the app closes, its
- * transcript is then never taken for another session's new id, even if this
+ * Claim a Claude session's id as soon as it is known: when a new session or a
+ * fork starts, and when one is picked up from herdr-core. Until the app closes,
+ * its transcript is then never taken for another session's new id, even if this
  * session has exited or changed id before the transcript is first seen. The
  * transcript of a fork of a branched session names an older ancestor, which
  * may be running and would take it.
+ * Not when a session is `resumed`. Its transcript is already there, and may be
+ * one that a running session has just made (/branch, an accepted plan) and must
+ * still change to once the resumed one has closed. An id claimed earlier stays
+ * claimed. A session picked up from herdr-core is claimed even if it had been
+ * resumed: its labels do not say so, and it may have no transcript yet.
  * Not for a fork from an older build that waits for its id: its key is a
  * temporary one. Never for Codex or OpenCode: resolvePendingLaunches gives a
  * new session of theirs its id, and refuses one that is already claimed (for
  * OpenCode, the very id it was started on). A plain terminal has no runtime.
  */
-function claimKnownClaudeId(sessionId, session) {
-  if (session.runtime !== DEFAULT_HARNESS || session.pendingLaunch) return;
+function claimKnownClaudeId(sessionId, session, { resumed = false } = {}) {
+  if (resumed || session.runtime !== DEFAULT_HARNESS || session.pendingLaunch) return;
   claimSessionId(sessionId);
 }
 
@@ -4099,7 +4104,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     mcpServer, _openedAt: Date.now(),
   };
   activeSessions.set(sessionId, session);
-  claimKnownClaudeId(sessionId, session);
+  claimKnownClaudeId(sessionId, session, { resumed: !startFresh });
   // Started from a session window: its output goes there (session-windows.js).
   sessionWindows.takeOwnership(session, _event?.sender || null);
   if (session.activity) startTerminalActivitySweep();

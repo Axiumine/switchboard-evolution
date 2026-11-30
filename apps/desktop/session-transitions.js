@@ -9,9 +9,9 @@ const { emit } = require('./broadcast');
 
 let PROJECTS_DIR, activeSessions, log, rekeyMcpServer, copySessionAssignment, rekeySessionLaunch;
 // The ids claimed for a session, for as long as the app runs: a Claude
-// session's when it starts or is picked up from herdr-core, and any id given to
-// a session later. A transcript goes to one session once, even if that session
-// has exited or changed id since.
+// session's when it starts fresh (not when it is resumed) or is picked up from
+// herdr-core, and any id given to a session later. A transcript whose id is
+// claimed goes to no other session, even if its own has exited or changed id.
 let claimedIds = new Set();
 
 function init(ctx) {
@@ -29,8 +29,9 @@ function init(ctx) {
 }
 
 /**
- * Remember that an id is a session's: known from its start (main.js,
- * claimKnownClaudeId), or given to it here or by resolvePendingLaunches.
+ * Remember that an id is a session's: claimed from its start or when it is
+ * picked up (main.js, claimKnownClaudeId), or given to it here or by
+ * resolvePendingLaunches.
  */
 function claimSessionId(id) {
   claimedIds.add(id);
