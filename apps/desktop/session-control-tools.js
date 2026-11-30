@@ -52,7 +52,7 @@ const TOOLS = [
       project: text('The name of the project to start it in; upper and lower case are the same.'),
       trackId: text('The id of a track of that project, or of your project if you name none. Used instead of "track" if both are given.'),
       track: text('The name of a track of that project, or of your project if you name none; upper and lower case are the same.'),
-      folder: text('The absolute path of the folder to start it in. Switchboard must already know it: a folder of a project, or one that has sessions.'),
+      folder: text('The absolute path of the folder to start it in. Switchboard must already know it: a folder of a project, or one that has sessions. If you also choose a project or a track, it must be in that project.'),
       cli: choice('The CLI to run. Yours if left out.', ['claude', 'codex', 'opencode']),
       name: text('A name for the session, not used by another one of your squad: lowercase letters, digits and dashes, up to 24 characters. If left out, the CLI and a number, such as claude-1.', { pattern: '^[a-z][a-z0-9-]{0,23}$' }),
       model: text('The model, as the CLI names it. If left out, the one in the folder\'s settings. Claude and Codex only.', { minLength: 1, maxLength: 200 }),

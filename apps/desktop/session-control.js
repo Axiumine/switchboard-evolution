@@ -97,6 +97,8 @@ function launchOptions(cli, settings, { model, effort }) {
 const isOpenProject = project => project.status !== 'done';
 
 const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+// Either may be missing: a session's folder, or a project's or track's own.
+const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
 
 /**
  * The control core. Everything it needs from the app:
@@ -104,7 +106,9 @@ const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
  *   db                      from db.js: getMeta, getCachedSession, setSessionLaunch,
  *                           countLaunchedBy, squadMembers
  *   projects                from db.js: listProjects, listProjectFolders, listTracks;
- *                           from projects.js: resolveScheduleContext, isInside; and
+ *                           from projects.js: resolveScheduleContext, isInside and
+ *                           projectForCwd(folder, rows), the first of these projects
+ *                           whose root has the folder, or null; and
  *     listProjectSessions(projectId)  the rows of a project's sessions (those of
  *                           its node and of its tracks in projects.buildProjectTree)
  *     hasSessions(folder)   whether Switchboard lists a session in exactly that
@@ -162,23 +166,33 @@ function createSessionControl({
   // --- Where a new session starts ---
 
   /**
-   * The project and the track a session is in. Its row says it, because moving
-   * a running session changes only the row; the live state keeps the old place.
+   * The project and the track a session that runs, or ran, in `folder` is in.
+   * Its row says it, because moving a running session changes only the row; the
+   * live state keeps the old place. A session that is in no project this way is
+   * in the one whose root has its folder, as in the project's Sessions tab.
    */
-  function placeOf(id) {
+  function placeOf(id, folder) {
     const { projectId, trackId } = db.getMeta(id) ?? liveState(id) ?? {};
-    const project = projects.listProjects().find(row => row.id === projectId) || null;
+    const rows = projects.listProjects();
+    const project = rows.find(row => row.id === projectId) || projects.projectForCwd(folder, rows);
     const track = project && projects.listTracks(project.id).find(row => row.id === trackId);
     return { project, trackId: track?.id ?? null };
   }
 
+  /** A project's root and its attached folders. */
   function attachedFolders(project) {
     return [project.root, ...projects.listProjectFolders(project.id).map(folder => folder.path)];
   }
 
-  /** Is it one of the project's folders, or inside one? projects.js has the same rule for where sessions start. */
-  function belongsTo(folder, project) {
-    return attachedFolders(project).some(parent => projects.isInside(path.resolve(folder), path.resolve(parent)));
+  /** The default folder of a project and the folders of its tracks, null for those that are not set. */
+  function startFolders(project) {
+    return [project.defaultCwd, ...projects.listTracks(project.id).map(track => track.cwd)];
+  }
+
+  /** Is it the project's root or an attached folder, inside one of them, or exactly one where its sessions start? */
+  function hasFolder(project, folder) {
+    return attachedFolders(project).some(parent => projects.isInside(path.resolve(folder), path.resolve(parent)))
+      || startFolders(project).some(start => sameFolder(start, folder));
   }
 
   /**
@@ -188,10 +202,8 @@ function createSessionControl({
   function knownFolder(given) {
     if (!path.isAbsolute(given)) refuse('"folder" must be an absolute path.');
     const wanted = path.resolve(given);
-    const ofProjects = projects.listProjects().flatMap(project => [
-      ...attachedFolders(project), project.defaultCwd, ...projects.listTracks(project.id).map(track => track.cwd),
-    ]);
-    const known = ofProjects.find(folder => folder && path.resolve(folder) === wanted);
+    const ofProjects = projects.listProjects().flatMap(project => [...attachedFolders(project), ...startFolders(project)]);
+    const known = ofProjects.find(folder => sameFolder(folder, wanted));
     if (known) return known;
     const openThere = liveStates().some(session => session.type === 'cli' && session.projectPath === wanted);
     if (!openThere && !projects.hasSessions(wanted)) refuse(`Switchboard does not know the folder ${given}.`);
@@ -215,20 +227,30 @@ function createSessionControl({
     return found?.id ?? refuse(`No track named "${trackId ?? name}" in ${project ? project.name : 'this project'}.`);
   }
 
-  /** Where a new session goes, from what the agent named and where its caller is: { project, trackId, folder }. */
+  /**
+   * Where a new session goes, from what the agent named and where its caller is:
+   * { project, trackId, folder }. A project's sessions also get its other
+   * folders and its environment files (open-terminal), but the permissions come
+   * from the folder they start in, so that must be a folder of the project.
+   */
   function destination(callerId, callerFolder, args) {
-    const own = placeOf(callerId);
+    const own = placeOf(callerId, callerFolder);
     const folder = args.folder === undefined ? null : knownFolder(args.folder);
+    // The one rule, with or without a project named. A caller may have been
+    // filed in a project from anywhere: its own folder is in its project too.
+    const belongsTo = project => hasFolder(project, folder)
+      || (project.id === own.project?.id && sameFolder(folder, callerFolder));
     if ([args.projectId, args.project, args.trackId, args.track].some(value => value !== undefined)) {
       const project = chooseProject(args, own.project);
       const trackId = chooseTrackId(args, project);
+      if (folder && !belongsTo(project)) refuse(`The folder ${args.folder} is not in ${project.name}.`);
       const { target, error } = projects.resolveScheduleContext({ projectId: project.id, trackId });
       if (error) refuse(error);
       return { project, trackId, folder: folder ?? target.projectPath };
     }
     if (!folder) return { ...own, folder: callerFolder };
-    if (own.project && (folder === callerFolder || belongsTo(folder, own.project))) return { ...own, folder };
-    const owners = projects.listProjects().filter(project => isOpenProject(project) && belongsTo(folder, project));
+    if (own.project && belongsTo(own.project)) return { ...own, folder };
+    const owners = projects.listProjects().filter(project => isOpenProject(project) && belongsTo(project));
     return { project: owners.length === 1 ? owners[0] : null, trackId: null, folder };
   }
 
@@ -350,12 +372,12 @@ function createSessionControl({
 
   function listSessions(caller, { scope }) {
     if (scope === 'project') {
-      const { project } = placeOf(caller.id);
+      const { project } = placeOf(caller.id, rowOf(caller.id).projectPath);
       return project ? listProjectSessions(project) : [];
     }
     const squadId = db.getMeta(caller.id)?.squadId;
     const ids = squadId ? db.squadMembers(squadId).map(member => member.sessionId) : [caller.id];
-    return ids.map(id => listed(rowOf(id), placeOf(id).project));
+    return ids.map(rowOf).map(row => listed(row, placeOf(row.sessionId, row.projectPath).project));
   }
 
   /** The running ones first, then the most recent. Plain terminals are not sessions of an agent. */

@@ -27,7 +27,7 @@ const { createSessionControl, lastMessages } = require('../session-control');
 const SETTINGS = {
   agentSessions: true, agentSessionsMaxChildren: 6, agentSessionsMaxDepth: 2, agentSessionsMaxRunning: 10,
   permissionMode: 'acceptEdits', dangerouslySkipPermissions: false, allowedTools: 'Read', customArgs: '--verbose',
-  preLaunchCmd: 'nice', addDirs: '/Users/demo/docs', model: 'opus', effort: 'high',
+  preLaunchCmd: 'nice', addDirs: '/Users/demo/docs', model: 'opus', effort: 'high', worktree: true, worktreeName: '',
   codexSandbox: 'workspace-write', codexApproval: 'on-request', codexModel: 'gpt-demo', codexEffort: 'low',
 };
 
@@ -139,7 +139,14 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     },
   };
 
-  async function launch(spec, trusted) {
+  /** A function of the real projects.js, over this app's projects. */
+  const realProject = name => (...args) => {
+    realProjects.init({ db: projectDb });
+    return realProjects[name](...args);
+  };
+  app.launchContext = realProject('launchContext');
+
+  app.launch = async (spec, trusted) => {
     app.launches.push({ spec, trusted });
     await app.beforeOpen(spec);
     const error = app.launchFails(spec);
@@ -154,10 +161,10 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     setRow(id, { projectId: spec.projectId || null, trackId: spec.trackId || null, ...trusted.launch });
     await app.afterOpen(id);
     return { sessionId: id };
-  }
+  };
 
   app.control = createSessionControl({
-    launcher: { launch },
+    launcher: { launch: (...args) => app.launch(...args) },
     db: {
       getMeta: id => (rows.has(id) ? { ...rows.get(id) } : null),
       getCachedSession: id => cached.get(id) || null,
@@ -174,10 +181,8 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
       listProjects: projectDb.listProjects,
       listProjectFolders: projectDb.listProjectFolders,
       listTracks: projectDb.listTracks,
-      resolveScheduleContext(row) {
-        realProjects.init({ db: projectDb });
-        return realProjects.resolveScheduleContext(row);
-      },
+      resolveScheduleContext: realProject('resolveScheduleContext'),
+      projectForCwd: realProject('projectForCwd'),
       isInside: realProjects.isInside,
       listProjectSessions: id => app.projectSessions[id] || [],
       hasSessions: folder => app.sessionFolders.has(folder),
@@ -251,20 +256,53 @@ test('a caller without a project starts sessions without one', async () => {
   assert.deepEqual([app.launches[0].spec.projectId, app.launches[0].spec.trackId], [null, null]);
 });
 
-test('a running caller moved to another project is in that one, and a deleted project or track does not count', async () => {
-  const app = createApp();
-  app.row('lead', { projectId: 'p2', trackId: 't3' });
-  await app.start();
-  app.row('lead', { projectId: null, trackId: null });
-  await app.start();
-  app.row('lead', { projectId: 'p1', trackId: 'deleted' });
-  await app.start();
-  app.row('lead', { projectId: 'deleted', trackId: 't1' });
-  await app.start();
-  assert.deepEqual(app.launches.map(({ spec }) => [spec.projectId, spec.trackId, spec.projectPath]), [
-    ['p2', 't3', '/Users/demo/app'], [null, null, '/Users/demo/app'],
-    ['p1', null, '/Users/demo/app'], [null, null, '/Users/demo/app'],
-  ]);
+test("the caller's project is its row's, else that of its live state, else the one whose root has its folder", async () => {
+  // [row or null, live state, where a session with nothing chosen starts]
+  const cases = [
+    [{ projectId: 'p2', trackId: 't3' }, { projectId: 'p1', trackId: 't1' }, ['p2', 't3', '/Users/demo/app']], // moved while running
+    [{ projectId: 'p1', trackId: 'deleted' }, {}, ['p1', null, '/Users/demo/app']],
+    [{}, { projectId: 'p2', trackId: 't3' }, ['p1', null, '/Users/demo/app']], // taken out of p2 while running
+    [{ projectId: 'deleted', trackId: 't1' }, {}, ['p1', 't1', '/Users/demo/app']],
+    [null, { projectId: 'p2', trackId: 't3' }, ['p2', 't3', '/Users/demo/app']],
+    [null, { projectId: 'deleted' }, ['p1', null, '/Users/demo/app']],
+    [null, {}, ['p1', null, '/Users/demo/app']],
+    [null, { projectPath: '/Users/demo/app/packages/ui' }, ['p1', null, '/Users/demo/app/packages/ui']],
+    [null, { projectPath: '/Users/demo/finished/docs' }, ['p4', null, '/Users/demo/finished/docs']], // as in the app, archived too
+    // Not in a root: an attached folder, another folder with a similar name, and none of them.
+    [null, { projectPath: '/Users/demo/app-api' }, [null, null, '/Users/demo/app-api']],
+    [null, { projectPath: '/Users/demo/app-two' }, [null, null, '/Users/demo/app-two']],
+    [{}, { projectPath: '/Users/demo/loose' }, [null, null, '/Users/demo/loose']],
+  ];
+  for (const [row, state, expected] of cases) {
+    const app = createApp();
+    app.open('caller', state);
+    if (row) app.row('caller', row);
+    assert.deepEqual(await placeFor({}, app, 'caller'), expected, JSON.stringify([row, state]));
+  }
+});
+
+test("the caller's project by its folder counts for tracks, names, folders and lists", async () => {
+  const unfiled = () => {
+    const app = createApp();
+    app.open('unfiled', { projectPath: '/Users/demo/app/docs' });
+    return app;
+  };
+  assert.deepEqual(await placeFor({ track: 'api' }, unfiled(), 'unfiled'), ['p1', 't2', '/Users/demo/app-api']);
+  assert.deepEqual(await placeFor({ folder: '/Users/demo/shared' }, unfiled(), 'unfiled'), ['p1', null, '/Users/demo/shared']);
+  assert.deepEqual(await placeFor({ folder: '/Users/demo/third' }, unfiled(), 'unfiled'), ['p3', null, '/Users/demo/third']);
+  assert.equal(await unfiled().refused({ track: 'Docs' }, 'unfiled'), 'No track named "Docs" in App.');
+
+  const projectRows = [{ ...PROJECTS[2], id: 'first', name: 'app' }, ...PROJECTS];
+  const app = createApp({ projectRows });
+  app.open('unfiled', { projectPath: '/Users/demo/app/docs' });
+  assert.equal((await placeFor({ project: 'APP' }, app, 'unfiled'))[0], 'p1', 'of two with one name, the caller\'s');
+
+  const listing = unfiled();
+  listing.projectSessions.p1 = [{ sessionId: 'unfiled', modified: '2026-01-01T00:00:00.000Z', runtime: 'claude', projectPath: '/Users/demo/app/docs' }];
+  const project = (await listing.call('unfiled', 'list_sessions', { scope: 'project' })).value;
+  assert.deepEqual(project.map(s => [s.sessionId, s.projectId, s.projectName]), [['unfiled', 'p1', 'App']]);
+  const squad = (await listing.call('unfiled', 'list_sessions')).value;
+  assert.deepEqual(squad.map(s => [s.sessionId, s.projectId, s.projectName]), [['unfiled', 'p1', 'App']]);
 });
 
 test('only a CLI session running in this app can start others', async () => {
@@ -327,7 +365,7 @@ test('a track that is not in the project is refused, with its name', async () =>
   assert.equal(await app.refused({ track: 'Docs' }), 'No track named "Docs" in App.');
   assert.equal(await app.refused({ trackId: 't3' }), 'No track named "t3" in App.');
   assert.equal(await app.refused({ project: 'OTHER', trackId: 't1', track: 'Web' }), 'No track named "t1" in other.');
-  app.open('loose');
+  app.open('loose', { projectPath: '/Users/demo/loose' });
   assert.equal(await app.refused({ track: 'Web' }, 'loose'), 'No track named "Web" in this project.');
   assert.equal(await app.refused({ trackId: 't1' }, 'loose'), 'No track named "t1" in this project.');
 });
@@ -340,9 +378,124 @@ test('a caller in an archived project still starts sessions there', async () => 
   assert.deepEqual(await placeFor({ folder: '/Users/demo/finished' }, app, 'late'), ['p4', null, '/Users/demo/finished']);
 });
 
-test('with a project or a track, a folder changes only the folder', async () => {
-  assert.deepEqual(await placeFor({ project: 'other', folder: '/Users/demo/app' }), ['p2', null, '/Users/demo/app']);
-  assert.deepEqual(await placeFor({ track: 'Api', folder: '/Users/demo/third' }), ['p1', 't2', '/Users/demo/third']);
+test('with a project or a track, a folder of that project changes only the folder', async () => {
+  assert.deepEqual(await placeFor({ project: 'other', folder: '/Users/demo/other-wt' }), ['p2', null, '/Users/demo/other-wt']);
+  assert.deepEqual(await placeFor({ projectId: 'p2', trackId: 't3', folder: '/Users/demo/other' }), ['p2', 't3', '/Users/demo/other']);
+  assert.deepEqual(await placeFor({ track: 'Api', folder: '/Users/demo/shared' }), ['p1', 't2', '/Users/demo/shared'],
+    'another project may have it too');
+  for (const folder of ['/Users/demo/app/packages/ui', '/Users/demo/app-api/src']) {
+    const app = createApp();
+    app.sessionFolders.add(folder);
+    assert.deepEqual(await placeFor({ project: 'App', folder }, app), ['p1', null, folder], 'inside its root or an attached folder');
+  }
+});
+
+test('with a project or a track, a known folder outside that project is refused', async () => {
+  const app = createApp();
+  app.sessionFolders.add('/Users/demo/app-two');
+  const outside = [
+    [{ project: 'OTHER', folder: '/Users/demo/app' }, 'The folder /Users/demo/app is not in other.'], // even the caller's own
+    [{ projectId: 'p2', trackId: 't3', folder: '/Users/demo/app-api' }, 'The folder /Users/demo/app-api is not in other.'],
+    [{ track: 'Api', folder: '/Users/demo/third' }, 'The folder /Users/demo/third is not in App.'],
+    [{ trackId: 't1', folder: '/Users/demo/other' }, 'The folder /Users/demo/other is not in App.'],
+    [{ project: 'app', folder: '/Users/demo/app-two' }, 'The folder /Users/demo/app-two is not in App.'],
+    [{ project: 'App', folder: '/Users/demo/app/../third' }, 'The folder /Users/demo/app/../third is not in App.'],
+  ];
+  for (const [args, error] of outside) assert.equal(await app.refused(args), error);
+  assert.deepEqual(app.link('lead'), { launchedBy: null, squadId: null, squadName: null });
+  // Its own sentence comes first, whatever the project.
+  for (const args of [{ project: 'other' }, { track: 'Api' }, { project: 'nope' }]) {
+    assert.equal(await app.refused({ ...args, folder: '/Users/demo/elsewhere' }), 'Switchboard does not know the folder /Users/demo/elsewhere.');
+  }
+});
+
+test("a project's default folder and its tracks' folders are in it wherever they are, but not what is inside them", async () => {
+  const projectRows = [...PROJECTS, {
+    id: 'p5', name: 'Apart', root: '/Users/demo/apart', status: 'active', defaultCwd: '/Users/demo/default', folders: [],
+    tracks: [{ id: 't5', name: 'Docs', cwd: '/Users/demo/track' }],
+  }];
+  for (const folder of ['/Users/demo/default', '/Users/demo/track']) {
+    assert.deepEqual(await placeFor({ project: 'apart', folder }, createApp({ projectRows })), ['p5', null, folder]);
+    assert.deepEqual(await placeFor({ folder }, createApp({ projectRows })), ['p5', null, folder], 'the same rule for a folder alone');
+    const inside = createApp({ projectRows });
+    inside.sessionFolders.add(`${folder}/src`);
+    assert.equal(await inside.refused({ project: 'Apart', folder: `${folder}/src` }), `The folder ${folder}/src is not in Apart.`);
+    assert.deepEqual(await placeFor({ folder: `${folder}/src` }, inside), [null, null, `${folder}/src`]);
+  }
+});
+
+test("the caller's own folder is in its project, wherever it is, and in no other", async () => {
+  const filed = () => {
+    const app = createApp();
+    app.open('filed', { projectPath: '/Users/demo/elsewhere' });
+    app.row('filed', { projectId: 'p1', trackId: 't1' });
+    return app;
+  };
+  const folder = '/Users/demo/elsewhere';
+  assert.deepEqual(await placeFor({ folder }, filed(), 'filed'), ['p1', 't1', folder]);
+  assert.deepEqual(await placeFor({ project: 'App', folder }, filed(), 'filed'), ['p1', null, folder]);
+  assert.deepEqual(await placeFor({ track: 'Api', folder }, filed(), 'filed'), ['p1', 't2', folder]);
+  assert.equal(await filed().refused({ project: 'other', folder }, 'filed'), 'The folder /Users/demo/elsewhere is not in other.');
+  // The folder of another session is known, but it is not the caller's.
+  assert.equal(await filed().refused({ project: 'App', folder }), 'The folder /Users/demo/elsewhere is not in App.');
+  const nowhere = filed();
+  nowhere.live.get('filed').projectPath = null;
+  assert.equal(await nowhere.refused({ project: 'App', folder: '/Users/demo/third' }, 'filed'), 'The folder /Users/demo/third is not in App.');
+  const inside = filed();
+  inside.sessionFolders.add(`${folder}/src`);
+  assert.equal(await inside.refused({ project: 'App', folder: `${folder}/src` }, 'filed'), 'The folder /Users/demo/elsewhere/src is not in App.');
+});
+
+/**
+ * Start through the real launcher, with what open-terminal adds for a project
+ * (launchContext) and the harness's real arguments: the list of those arguments.
+ */
+function useRealLaunch(app, harness) {
+  const launched = [];
+  const launcher = createSessionLauncher({
+    openTerminal: async (sessionId, folder, isNew, options) => {
+      const context = app.launchContext(options.projectId, folder);
+      const addDirs = realProjects.mergeAddDirs(options.addDirs, context.addDirs);
+      launched.push(harness.buildLaunchArgs({ sessionId, isNew, options: { ...options, addDirs } }));
+      return { ok: true };
+    },
+    effectiveSettings: () => SETTINGS, sessionConfig, getCachedSession: () => null, activeSessions: new Map(),
+  });
+  app.launch = launcher.launch;
+  return launched;
+}
+
+const STRICT = { codexSandbox: 'read-only', codexApproval: 'on-request', permissionMode: 'plan' };
+const LESS_STRICT = { codexSandbox: 'workspace-write', codexApproval: 'never', permissionMode: 'acceptEdits' };
+
+test('through the real launch code, a strict project\'s folders never come with a less strict folder', async () => {
+  for (const [cli, harness] of Object.entries({ codex, claude })) {
+    const app = createApp({ folders: { '/Users/demo/other-code': { ...STRICT, agentSessions: false }, '/Users/demo/app': LESS_STRICT } });
+    const launched = useRealLaunch(app, harness);
+    const start = args => app.call('lead', 'start_session', { prompt: 'Do the work', cli, ...args });
+    assert.deepEqual(await start({ project: 'Other' }), { ok: false, error: TURNED_OFF });
+    const result = await start({ project: 'Other', folder: '/Users/demo/app' });
+    assert.deepEqual(launched, [], cli);
+    assert.deepEqual(result, { ok: false, error: 'The folder /Users/demo/app is not in other.' });
+    assert.deepEqual(app.saved, []);
+  }
+});
+
+test('through the real launch code, nor do those of the caller\'s own project, with a track', async () => {
+  for (const [cli, harness] of Object.entries({ codex, claude })) {
+    const app = createApp({ folders: { '/Users/demo/app': STRICT, '/Users/demo/app-api': STRICT, '/Users/demo/third': LESS_STRICT } });
+    const launched = useRealLaunch(app, harness);
+    const start = args => app.call('lead', 'start_session', { prompt: 'Do the work', cli, ...args });
+    const result = await start({ track: 'Api', folder: '/Users/demo/third' });
+    assert.deepEqual(launched, [], cli);
+    assert.deepEqual(result, { ok: false, error: 'The folder /Users/demo/third is not in App.' });
+    assert.deepEqual(app.saved, []);
+
+    // The same code does start one in a folder of the project, with the project's others.
+    assert.equal((await start({ track: 'Api', folder: '/Users/demo/shared' })).ok, true);
+    assert.equal(launched.length, 1);
+    assert.ok(launched[0].includes('/Users/demo/app-api'));
+  }
 });
 
 test('a folder alone keeps the caller\'s project and track if it belongs to them', async () => {
@@ -351,18 +504,14 @@ test('a folder alone keeps the caller\'s project and track if it belongs to them
   const app = createApp();
   app.sessionFolders.add('/Users/demo/app/packages/ui');
   assert.deepEqual(await placeFor({ folder: '/Users/demo/app/packages/ui' }, app), ['p1', 't1', '/Users/demo/app/packages/ui']);
-  app.open('filed', { projectPath: '/Users/demo/elsewhere' });
-  app.row('filed', { projectId: 'p1', trackId: 't2' });
-  assert.deepEqual(await placeFor({ folder: '/Users/demo/elsewhere' }, app, 'filed'), ['p1', 't2', '/Users/demo/elsewhere'],
-    'its own folder is as good as none');
 });
 
 test('a folder alone uses the only other project it belongs to, without a track', async () => {
   assert.deepEqual(await placeFor({ folder: '/Users/demo/other-wt' }), ['p2', null, '/Users/demo/other-wt']);
   assert.deepEqual(await placeFor({ folder: '/Users/demo/third' }), ['p3', null, '/Users/demo/third'], 'an archived project does not count');
   const app = createApp();
-  app.open('loose', { projectPath: '/Users/demo/other' });
-  assert.deepEqual(await placeFor({ folder: '/Users/demo/other' }, app, 'loose'), ['p2', null, '/Users/demo/other']);
+  app.open('loose', { projectPath: '/Users/demo/other-wt' });
+  assert.deepEqual(await placeFor({ folder: '/Users/demo/other-wt' }, app, 'loose'), ['p2', null, '/Users/demo/other-wt']);
 });
 
 test('a folder alone that belongs to no project, or to several, uses none', async () => {
@@ -513,6 +662,33 @@ test('a blank prompt, or one with a NUL character, is refused', async () => {
   }
 });
 
+// The options that take a value, or may take one (--worktree, --resume), and
+// those that take every value after them.
+const TAKE_VALUES = {
+  claude: {
+    one: ['--worktree', '--resume', '--session-id', '--permission-mode', '--model', '--effort', '--append-system-prompt'],
+    many: ['--allowedTools', '--mcp-config', '--add-dir'],
+  },
+  codex: { one: ['-c', '--sandbox', '--ask-for-approval', '--model', '--add-dir'], many: [] },
+  opencode: { one: ['--session', '--prompt'], many: [] },
+};
+
+/** Which argument takes each value: [option or null, value]. A value is whatever does not start with a dash. */
+function valuesOf(cli, argv) {
+  const { one, many } = TAKE_VALUES[cli];
+  const values = [];
+  let option = null;
+  for (const arg of argv) {
+    if (arg.startsWith('-')) {
+      option = one.includes(arg) || many.includes(arg) ? arg : null;
+    } else {
+      values.push([option, arg]);
+      if (!many.includes(option)) option = null;
+    }
+  }
+  return values;
+}
+
 test('through the real launcher, each CLI gets the prompt as a prompt', async () => {
   const harnesses = { claude, codex, opencode };
   for (const [cli, harness] of Object.entries(harnesses)) {
@@ -531,7 +707,10 @@ test('through the real launcher, each CLI gets the prompt as a prompt', async ()
       const argv = harness.buildLaunchArgs({ sessionId, isNew, options });
       assert.equal(argv.filter(arg => arg === sent).length, 1, `${cli} ${JSON.stringify(prompt)}`);
       assert.ok(!argv.includes('--dangerously-skip-permissions'), 'neither the agent nor the launcher\'s own defaults');
-      if (cli !== 'opencode') assert.equal(argv.at(-1), sent);
+      assert.equal(argv.includes('--worktree'), cli === 'claude');
+      // OpenCode takes its prompt with an option; for the others no option may take it.
+      assert.deepEqual(valuesOf(cli, argv).filter(([option, value]) => option === null || value === sent),
+        [[cli === 'opencode' ? '--prompt' : null, sent]], JSON.stringify(argv));
     }
   }
 });
@@ -1173,9 +1352,9 @@ test('list_sessions: the squad, with its ended sessions', async () => {
   const expected = [
     { sessionId: 'lead', name: 'lead', title: 'My work', cli: 'claude', projectId: 'p1', projectName: 'App', folder: '/Users/demo/app', launchedBy: null, state: 'working' },
     { sessionId: 'child', name: 'dev', title: null, cli: 'codex', projectId: 'p2', projectName: 'other', folder: '/Users/demo/other', launchedBy: 'lead', state: 'starting' },
-    { sessionId: 'ended', name: 'reviewer', title: 'Review it', cli: 'opencode', projectId: null, projectName: null, folder: '/Users/demo/third', launchedBy: 'child', state: 'closed' },
+    { sessionId: 'ended', name: 'reviewer', title: 'Review it', cli: 'opencode', projectId: 'p3', projectName: 'third', folder: '/Users/demo/third', launchedBy: 'child', state: 'closed' },
     { sessionId: 'blank', name: 'blank', title: null, cli: null, projectId: null, projectName: null, folder: null, launchedBy: 'lead', state: 'closed' },
-    { sessionId: 'early', name: 'early', title: 'Early', cli: 'claude', projectId: null, projectName: null, folder: '/Users/demo/app', launchedBy: 'lead', state: 'closed' },
+    { sessionId: 'early', name: 'early', title: 'Early', cli: 'claude', projectId: 'p1', projectName: 'App', folder: '/Users/demo/app', launchedBy: 'lead', state: 'closed' },
   ];
   assert.deepEqual(await app.call('lead', 'list_sessions'), { ok: true, value: expected });
   assert.deepEqual(await app.call('child', 'list_sessions', { scope: 'squad' }), { ok: true, value: expected }, 'the same for every member');
@@ -1228,7 +1407,7 @@ test('list_sessions: at most 50 of the project, and none without a project', asy
   const { value } = await app.call('lead', 'list_sessions', { scope: 'project' });
   assert.equal(value.length, 50);
   assert.deepEqual([value[0].sessionId, value[1].sessionId, value[49].sessionId], ['s0', 's59', 's11']);
-  app.open('loose');
+  app.open('loose', { projectPath: '/Users/demo/loose' });
   assert.deepEqual(await app.call('loose', 'list_sessions', { scope: 'project' }), { ok: true, value: [] });
 });
 
