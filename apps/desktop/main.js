@@ -349,6 +349,7 @@ function createWindow() {
     for (const [id, session] of activeSessions) {
       if (session.pty?.detach) continue;
       if (!session.exited) {
+        stoppedSessions.add(session);
         try { session.pty.kill(); } catch {}
       }
       activeSessions.delete(id);
@@ -3441,6 +3442,21 @@ function endTools(tools) {
   }
 }
 
+// What the closing of the last window stopped, until its exit comes. These
+// sessions have left activeSessions, and the app may quit before their exits.
+const stoppedSessions = new Set();
+
+/**
+ * End a session's tools, at its exit or at the quit, whichever comes first. Only
+ * once: after that, another process may have a file with the same name.
+ */
+function endSessionTools(session) {
+  stoppedSessions.delete(session);
+  const { tools } = session;
+  session.tools = null;
+  endTools(tools);
+}
+
 const remoteAuth = createRemoteAuth({ nacl, getSetting, setSetting });
 const remoteServer = createRemoteServer({
   protocol: createRemoteProtocol(nacl),
@@ -3743,7 +3759,7 @@ function wireSessionPty(sessionId, session, harness) {
   ptyProcess.onExit(({ exitCode, signal, lost }) => {
     session.exited = true;
     // A `lost` one may still be running in herdr-core, and need them (hc-engine.js).
-    if (!lost) endTools(session.tools);
+    if (!lost) endSessionTools(session);
     // Clean up MCP server
     closeMcpServer(session.mcpServer);
     session.mcpServer = null;
@@ -5156,8 +5172,9 @@ app.on('before-quit', (event) => {
     if (session.exited) continue;
     if (session.pty?.detach) continue;
     try { session.pty.kill(); } catch {}
-    endTools(session.tools); // the app may be gone before its exit
+    endSessionTools(session); // the app may be gone before its exit
   }
+  for (const session of stoppedSessions) endSessionTools(session);
   if (hcEngine) { try { hcEngine.close(); } catch {} }
 });
 

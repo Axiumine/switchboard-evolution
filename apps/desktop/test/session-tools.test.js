@@ -73,7 +73,7 @@ function createWorld(root, base, coreCode) {
     cut('const sessionLauncher = createSessionLauncher({', 'const remoteAuth = createRemoteAuth('),
     cut('// Session transitions → session-transitions.js', "// --- fs.watch on each non-Claude harness's sessions directory ---"),
     cut('  app.whenReady().then(() => {', '} // end gotSingleInstanceLock'),
-    cut("app.on('before-quit'", '// Close SQLite after all windows are closed'),
+    cut("app.on('window-all-closed'", '// Close SQLite after all windows are closed'),
     `function listenToWindow() {\n${cut("  mainWindow.on('closed', () => {", '\n}\n\n/** The explicit way out')}\n}`,
   ].join('\n');
 
@@ -220,9 +220,12 @@ printf '%s\\0' "$@"
    * Start the app. `engine` is 'inside', 'hc' or 'missing' (herdr-core is not
    * there). `onCall` is the fake core's. `inherited` is in the environment the
    * app starts with. `hold` keeps the sessions herdr-core kept from being listed
-   * until app.release(). `ready: false` does not wait for the start.
+   * until app.release(). `ready: false` does not wait for the start. `platform`
+   * is what the app's own code sees, and not its modules.
    */
-  async function start({ engine = 'inside', onCall = () => false, inherited = {}, shell = '/bin/sh', hold = false, ready = true } = {}) {
+  async function start({
+    engine = 'inside', onCall = () => false, inherited = {}, shell = '/bin/sh', hold = false, ready = true, platform = process.platform,
+  } = {}) {
     const handlers = {};
     const listeners = {};
     const removers = [];
@@ -293,7 +296,7 @@ printf '%s\\0' "$@"
     }));
     const context = vm.createContext({
       require: name => (name.startsWith('./') ? load(name) : require(name)),
-      path, os, process, console: { log: quiet, error: quiet }, log,
+      path, os, process: Object.create(process, { platform: { value: platform } }), console: { log: quiet, error: quiet }, log,
       fs: { ...fs, watch: (_dir, _options, listener) => { folderChanged = listener; return { on: quiet, close: quiet }; } },
       setTimeout: (fn, ms) => { if (ms === 500) flush = fn; return { unref: quiet }; },
       clearTimeout: quiet,
@@ -302,6 +305,7 @@ printf '%s\\0' "$@"
       app: {
         getVersion: () => '1.2.3', getPath: name => at(name === 'userData' ? 'user data' : name),
         whenReady: () => ({ then: (fn) => { whenReady = fn; } }), on: (name, fn) => { listeners[name] = fn; },
+        quit: () => app.beginQuit(),
       },
       ...db, dbModule: db, buildProjectsFromCache: sessionCache.buildProjectsFromCache,
       projects: { ...projects, envFilesFor: async (...args) => { await app.hooks.envFiles?.(); return projects.envFilesFor(...args); } },
@@ -368,7 +372,7 @@ printf '%s\\0' "$@"
       buildMenu: quiet, initializeHiddenProjectTimestamps: quiet, startHarnessWatchers: quiet, scanSchedules: () => [],
       startScheduleTicker: quiet, remoteAccessSettings: () => ({ enabled: false }), searchFtsRecreated: false, autoUpdater: null,
       discardUnkeptDrafts: false, drafts: { failed: () => [] }, appIsQuitting: false,
-      remoteTunnels: { stop: quiet }, remoteServer: { stop: quiet }, cbmClient: { stop: quiet }, lspManager: { stopAll: quiet },
+      remoteTunnels: { stop: quiet }, remoteServer: { stop() { app.hooks.quitting?.(); } }, cbmClient: { stop: quiet }, lspManager: { stopAll: quiet },
       taskManager: { shutdown: quiet }, sessionsReady: Promise.resolve(),
     });
     vm.runInContext(code, context);
@@ -434,6 +438,18 @@ printf '%s\\0' "$@"
         assert.equal(app.activeSessions.has(newId) && !app.activeSessions.has(id), true, `${id} → ${newId}`);
       },
       closeWindow() { listeners['window closed'](); },
+      /** As Electron does it: the window is closed, then the app hears that none is left. `between` comes between them. */
+      closeLastWindow(between = () => {}) {
+        listeners['window closed']();
+        between();
+        listeners['window-all-closed']();
+      },
+      quits: 0, // how often a quit began
+      /** A quit begins: what the app does before anything else of it. */
+      beginQuit() {
+        app.quits += 1;
+        listeners['before-quit']({ preventDefault() {} });
+      },
       reopenWindow() { context.createWindow(); },
       /** What the app shows, returns, writes in its log, or gives to herdr-core as a name. Not what only the CLI gets. */
       shown: () => inspect([
@@ -442,7 +458,7 @@ printf '%s\\0' "$@"
         sessionCache.buildProjectsFromCache(true),
       ], { depth: 12, maxArrayLength: null, maxStringLength: null }),
       async quit() {
-        listeners['before-quit']({ preventDefault() {} });
+        app.beginQuit();
         await app.crash();
       },
       /** The app is gone, without a word. What runs in herdr-core goes on. */
@@ -1416,6 +1432,103 @@ inApp('a file or a token that cannot be removed does not keep a session from end
   assert.equal((await world.use(cli, 'list_projects')).length, 1);
   await app.exit('claude');
   assert.deepEqual(world.files(), ['claude.json']);
+});
+
+inApp('what was stopped with the last window is cleaned up by the quit, whenever its exit comes', async (world) => {
+  const { db } = world;
+  const kinds = [{}, { runtime: 'codex' }, { mcpEmulation: false }];
+  const left = () => [world.files(), world.hashes(), world.locks()];
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    for (const count of [1, 3]) {
+      for (const when of ['before the quit', 'during the quit', 'after the quit', 'never']) {
+        // Without herdr-core, no later start would remove what stays.
+        for (const round of [1, 2, 3]) {
+          const label = `${platform}, ${count}, its exit ${when}, round ${round}`;
+          const app = await world.start({ engine: 'missing', platform });
+          const ids = Array.from({ length: count }, (_, i) => `s${i}`);
+          for (const [i, id] of ids.entries()) assert.equal((await app.open(id, kinds[i])).ok, true, label);
+          const tokens = ids.map((id, i) => app.started[i].env.SWITCHBOARD_MCP_TOKEN ?? world.fileToken(`${id}.json`));
+          assert.deepEqual(tokens.map(token => app.tokens.resolve(token)), ids, label);
+          const ptys = ids.map(id => app.ptyOf(id));
+          const exit = () => { for (const pty of ptys) pty.exit({ exitCode: 0, signal: 1 }); };
+
+          if (when === 'during the quit') app.hooks = { quitting: exit };
+          app.closeLastWindow(when === 'before the quit' ? exit : undefined);
+          assert.deepEqual(ptys.map(pty => pty.kills), ids.map(() => 1), label);
+          assert.equal(app.quits, platform === 'darwin' ? 0 : 1, label);
+          // On macOS the app stays. The user quits it, or an update closes the window and then quits.
+          if (platform === 'darwin') app.beginQuit();
+          assert.deepEqual(left(), [[], 0, []], label);
+          assert.deepEqual(tokens.map(token => app.tokens.resolve(token)), ids.map(() => null), label);
+
+          // By now the database is closed, and another program may have put a file there.
+          if (when === 'after the quit') {
+            const { clearControlTokenHash } = db;
+            let clears = 0;
+            db.clearControlTokenHash = () => { clears += 1; throw new TypeError('The database connection is not open'); };
+            world.fs.writeFileSync(world.path.join(world.mcpDir, 's0.json'), 'a newer one');
+            exit();
+            db.clearControlTokenHash = clearControlTokenHash;
+            assert.deepEqual([clears, world.files()], [0, ['s0.json']], `${label}: nothing is cleaned up twice`);
+            world.fs.rmSync(world.path.join(world.mcpDir, 's0.json'));
+          }
+          assert.deepEqual(app.errors, [], label);
+          await app.crash();
+          assert.deepEqual(left(), [[], 0, []], label);
+        }
+      }
+    }
+  }
+});
+
+inApp('a session started again before its first exit, and then a quit: both are cleaned up, each once', async (world) => {
+  const { db, fs, path, mcpDir } = world;
+  for (const runtime of ['claude', 'codex']) {
+    const id = `one-${runtime}`; // the index keeps the CLI of each
+    for (const when of ['before the quit', 'during the quit', 'after the quit', 'never']) {
+      for (const closedAgain of [false, true]) {
+        const label = [runtime, when, closedAgain ? 'the window closed again' : 'the window open'].join(', ');
+        const app = await world.start({ engine: 'missing', platform: 'darwin' });
+        const first = await app.cli(id, { runtime });
+        const firstPty = app.ptyOf(id);
+        const waiting = () => app.read('stoppedSessions.size');
+        app.activeSessions.set('ended', { exited: true, pty: {} });
+        app.closeLastWindow();
+        assert.deepEqual([waiting(), app.activeSessions.size], [1, 0], `${label}: the one whose exit is still to come`);
+        app.reopenWindow();
+        world.index(id, runtime);
+        const again = await app.cli(id, { isNew: false });
+        const againPty = app.ptyOf(id);
+        assert.equal(await world.ask(first, 'tools/list'), 401, label);
+        assert.equal((await world.use(again, 'list_projects')).length, 1, label);
+        assert.equal(world.files().length, runtime === 'claude' ? 2 : 0, label);
+
+        const exit = () => firstPty.exit({ exitCode: 0, signal: 1 });
+        if (when === 'before the quit') {
+          exit();
+          assert.equal(waiting(), 0, label);
+          // The exit is the first one's: the other still works.
+          assert.equal((await world.use(again, 'list_projects')).length, 1, label);
+          assert.deepEqual([world.files().length, world.hashes()], [runtime === 'claude' ? 1 : 0, 1], label);
+        }
+        if (when === 'during the quit') app.hooks = { quitting: exit };
+        if (closedAgain) app.closeLastWindow();
+        app.beginQuit();
+        assert.deepEqual([world.files(), world.hashes(), world.locks(), waiting()], [[], 0, [], 0], label);
+
+        // Later exits find nothing to do, also where another process has their names and tokens by now.
+        if (runtime === 'claude') for (const name of [`${id}.json`, 'other.json']) fs.writeFileSync(path.join(mcpDir, name), name);
+        db.setControlTokenHash(id, 'a newer one');
+        if (when === 'after the quit') exit();
+        againPty.exit({ exitCode: 0, signal: 1 });
+        assert.deepEqual([world.files(), world.hashOf(id)], [runtime === 'claude' ? [`${id}.json`, 'other.json'] : [], 'a newer one'], label);
+        db.setControlTokenHash(id, null);
+        fs.rmSync(mcpDir, { recursive: true, force: true });
+        assert.deepEqual(app.errors, [], label);
+        await app.crash();
+      }
+    }
+  }
 });
 
 // --- The clean-up at the start ---

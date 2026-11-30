@@ -28,11 +28,11 @@ function createChecks(world) {
     exits: app => checks.events(app, ['process-exited']).map(([, ...args]) => args),
     lockOf: session => `${session.mcpServer.port}.lock`,
 
-    /** Open a session, with an IDE server if it is Claude's: { id, session, pty, cli, ide }. */
+    /** Open a session, with an IDE server if it is Claude's: { id, session, pty, cli, ide, tools }. */
     async open(app, id, options) {
       const cli = await app.cli(id, options);
       const session = app.sessionOf(id);
-      return { id, session, pty: session.pty, cli, ide: session.mcpServer };
+      return { id, session, pty: session.pty, cli, ide: session.mcpServer, tools: session.tools };
     },
 
     /** A session that was opened again still has everything. Returns nothing until its own exit. */
@@ -53,14 +53,14 @@ function createChecks(world) {
     },
 
     /** A process is over, and everything of its own went with it, whoever has its id. */
-    async isOver(app, { session, ide }, label) {
+    async isOver(app, { session, ide, tools }, label) {
       assert.equal(session.exited, true, label);
       assert.equal([...app.activeSessions.values()].includes(session), false, `${label}: it left the list`);
       if (ide) {
         assert.equal(world.locks().includes(`${ide.port}.lock`), false, `${label}: its lock file is gone`);
         assert.equal(await world.knock(ide.port), 'ECONNREFUSED', `${label}: its IDE server is closed`);
       }
-      if (session.tools?.launchId) assert.equal(world.files().includes(`${session.tools.launchId}.json`), false, label);
+      if (tools?.launchId) assert.equal(world.files().includes(`${tools.launchId}.json`), false, label);
     },
 
     /** A process ends, and the app hears of it. */
@@ -256,7 +256,10 @@ withEachEngine('a session started again beside its first process: the end of the
     app.activeSessions.delete('twice');
     if (failedStart) await world.until(() => held.length === 1, 'the first start is held');
     await app.open('twice');
-    const [first, second] = sessions.map(session => ({ id: 'twice', session, pty: session.pty, ide: session.mcpServer }));
+    const [first, second] = sessions.map(session => ({
+      id: 'twice', session, pty: session.pty, ide: session.mcpServer, tools: session.tools,
+    }));
+    assert.ok(first.tools.launchId && second.tools.launchId);
     assert.equal(sessions.length === 2 && app.sessionOf('twice') === second.session && first.ide.port !== second.ide.port, true);
     second.cli = world.runCli(app.started.at(-1));
     if (!failedStart && engine === 'hc') await world.until(() => first.pty.channel !== null, 'the first one is attached');
