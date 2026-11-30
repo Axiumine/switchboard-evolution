@@ -216,6 +216,45 @@ jobs:
             echo "$gh"
           done
 
+      # scripts/after-pack-licenses.js puts the licences in every app, or stops
+      # the build. On a Mac Electron's are with the others; elsewhere
+      # electron-builder leaves them beside the program.
+      - name: The licences are in the app
+        run: |
+          shopt -s nullglob
+          apps=(dist/mac*/*.app/Contents/Resources dist/linux*-unpacked/resources dist/win*-unpacked/resources)
+          [ ${#apps[@]} -gt 0 ] || { echo "::error::No packed app found in dist."; exit 1; }
+          status=0
+          for resources in "${apps[@]}"; do
+            files=(licenses/LICENSE.txt licenses/SWITCHBOARD-DOCTLY.txt licenses/THIRD-PARTY-NOTICES.txt)
+            case "$resources" in
+              dist/mac*) files+=(licenses/electron/LICENSE licenses/electron/LICENSES.chromium.html) ;;
+              *) files+=(../LICENSE.electron.txt ../LICENSES.chromium.html) ;;
+            esac
+            case "$resources" in
+              dist/win*) ;;
+              *) files+=(licenses/herdr-core/LICENSE licenses/herdr-core/THIRD-PARTY-NOTICES) ;;
+            esac
+            for file in "${files[@]}"; do
+              if [ ! -s "$resources/$file" ]; then
+                echo "::error::$resources/$file is missing."
+                status=1
+              fi
+            done
+            if [ "$(git hash-object --no-filters "$resources/licenses/SWITCHBOARD-DOCTLY.txt")" != "$(git rev-parse HEAD:apps/desktop/LICENSE)" ]; then
+              echo "::error::$resources/licenses/SWITCHBOARD-DOCTLY.txt is not Doctly's licence, word for word."
+              status=1
+            fi
+            echo "$resources/licenses"
+          done
+          exit $status
+
+      # What the app of this system is made of (scripts/third-party-notices.js).
+      - name: SBOM
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: cp build/licenses/sbom.cdx.json "dist/Switchboard-Evolution-$VERSION-$RUNNER_OS.cdx.json"
+
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.name }}
@@ -226,6 +265,7 @@ jobs:
             apps/desktop/dist/*.AppImage
             apps/desktop/dist/*.deb
             apps/desktop/dist/*.pacman
+            apps/desktop/dist/*.cdx.json
           if-no-files-found: error
 
   android:
@@ -320,6 +360,7 @@ jobs:
           - **Windows**: the installer for x64 or arm64. It is not signed: on the SmartScreen warning choose More info › Run anyway.
           - **Linux**: the AppImage, the deb or the pacman package.
           - **Android**: install the APK on the phone (allow installs from this source when asked). It installs over an APK built on your computer with the same key.
+          - The \`.cdx.json\` files list what each system's desktop app is made of (a CycloneDX SBOM); the licences are in the app, in Settings › About & licenses.
           NOTES
           gh release create "$TAG" --repo "$REPO" --draft --verify-tag \
             --title "Switchboard Evolution $VERSION" --notes-file notes.md dist/*

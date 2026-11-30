@@ -8,6 +8,8 @@ name: Upstream sync
 #   by itself.
 # - Conflicts: an issue lists the conflicted files and the commands to do the
 #   merge by hand.
+# - Another LICENSE upstream, or none: nothing is merged, `main` stays where it
+#   is and an issue asks to read it first.
 # Needs "Allow GitHub Actions to create and approve pull requests" in the
 # repository's Actions settings.
 
@@ -53,12 +55,13 @@ jobs:
           code=$?
           set -e
           if [ "$code" = 2 ]; then git merge --abort; exit 0; fi
+          if [ "$code" = 3 ]; then exit 0; fi
           exit "$code"
 
       # The workflow token cannot push changes to files in .github/workflows, so
       # when upstream changed its workflows, main has to be pushed by hand.
       - name: Move main to upstream
-        if: env.UPSTREAM_REF == 'main'
+        if: env.UPSTREAM_REF == 'main' && steps.merge.outputs.status != 'license-changed'
         env:
           SHA: ${{ steps.merge.outputs.upstream_sha }}
         run: |
@@ -86,7 +89,7 @@ jobs:
             echo
             git log --no-merges --format='- [`%h`](https://github.com/doctly/switchboard/commit/%H) %s (%an)' HEAD^1..HEAD^2
             echo
-            echo "Check the app before merging: run the tests and start it once."
+            echo "Check the app before merging: run the tests and start it once. Look for code or icons copied from other projects too: they go in \`apps/desktop/scripts/third-party-extra.js\`."
           } > body.md
           number="$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
@@ -115,6 +118,25 @@ jobs:
             echo "scripts/upstream-sync.sh --ref $UPSTREAM_REF   # stops at the conflicts"
             echo "# fix the files, then: git add <files> && git commit"
             echo '```'
+          } > body.md
+          number="$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --title "$title" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md --label "$LABEL"
+          fi
+
+      - name: Open or update the issue about the licence
+        if: steps.merge.outputs.status == 'license-changed'
+        env:
+          SHORT: ${{ steps.merge.outputs.upstream_short }}
+          SHA: ${{ steps.merge.outputs.upstream_sha }}
+        run: |
+          title="Upstream Switchboard changed its licence ($SHORT)"
+          {
+            echo "The \`LICENSE\` of [doctly/switchboard](https://github.com/doctly/switchboard/tree/$SHA) at $SHORT is not the one in \`apps/desktop/LICENSE\`, or is gone. Nothing was merged, and \`main\` was not moved."
+            echo
+            echo "Read the new licence before any of the new code comes in. If it is accepted, follow the steps at the top of \`scripts/upstream-sync.sh\`. What is already merged keeps the licence it came with."
           } > body.md
           number="$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then

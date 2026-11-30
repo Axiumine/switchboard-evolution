@@ -7,14 +7,22 @@
 # Run it on master. The local `main` branch, an exact copy of upstream main, is
 # moved forward to the fetched commit as well (fast-forward only).
 #
+# Upstream's LICENSE has to be the one in apps/desktop/LICENSE, its exact copy.
+# When it is another one, or gone, nothing is merged and main stays where it is:
+# the new code may no longer be ours to use. To go on once the new licence has
+# been read and accepted, commit it as apps/desktop/LICENSE, with its blob in
+# DOCTLY_LICENSE_BLOB (apps/desktop/scripts/after-pack-licenses.js), and run
+# this again.
+#
 #   scripts/upstream-sync.sh                 merge upstream main into the current branch
 #   scripts/upstream-sync.sh --ref <ref>     another upstream branch, tag or commit
 #   scripts/upstream-sync.sh --url <url>     another upstream repository (for tests)
 #
 # Exit status: 0 when up to date or merged, 2 when the merge has conflicts (the
 # merge is left in progress: fix, `git add`, `git commit`, or `git merge --abort`),
-# 1 on any other error. With GITHUB_OUTPUT set (GitHub Actions), it also writes
-# status, upstream_sha, upstream_short and conflicts there.
+# 3 when upstream's licence is not the known one, 1 on any other error. With
+# GITHUB_OUTPUT set (GitHub Actions), it also writes status, upstream_sha,
+# upstream_short and conflicts there.
 set -euo pipefail
 
 url="https://github.com/doctly/switchboard.git"
@@ -25,7 +33,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --ref) ref="$2"; shift 2 ;;
     --url) url="$2"; shift 2 ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -57,6 +65,17 @@ sha="$(git rev-parse FETCH_HEAD)"
 short="$(git rev-parse --short FETCH_HEAD)"
 output upstream_sha "$sha"
 output upstream_short "$short"
+
+# Before main moves: the copy of upstream is public too.
+if ! git merge-base --is-ancestor "$sha" HEAD; then
+  theirs="$(git rev-parse --verify --quiet "$sha:LICENSE" || true)"
+  known="$(git rev-parse --verify --quiet "HEAD:$prefix/LICENSE" || true)"
+  if [ -z "$theirs" ] || [ "$theirs" != "$known" ]; then
+    echo "Upstream's LICENSE at $short (${theirs:-missing}) is not the one in $prefix/LICENSE (${known:-missing}): nothing was merged. Read it first (see the top of this script)." >&2
+    output status license-changed
+    exit 3
+  fi
+fi
 
 if [ "$ref" = main ] && git show-ref --verify --quiet refs/heads/main; then
   if git merge-base --is-ancestor refs/heads/main "$sha"; then
