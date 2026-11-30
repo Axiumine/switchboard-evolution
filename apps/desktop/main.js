@@ -3696,7 +3696,29 @@ function effectiveShellProfileId(projectPath) {
   return profileId;
 }
 
+/**
+ * `launch` in a session's options says which session started it
+ * (session-control.js). Only the session launcher (remote-launch.js) may set
+ * it, and it is the one caller of open-terminal without an event; a window's
+ * call carries one. Drops the window's value from a copy, before anything
+ * reads the options.
+ */
+function withoutWindowLaunch(event, sessionOptions) {
+  if (!event || !sessionOptions || !Object.hasOwn(sessionOptions, 'launch')) return sessionOptions;
+  const { launch: _dropped, ...rest } = sessionOptions;
+  return rest;
+}
+
+/** Record who launched a new session. Needs no project; a failure is logged and the session still starts. */
+function recordLaunchLink(sessionId, { startFresh, isPlainTerminal, sessionOptions }) {
+  if (!startFresh || isPlainTerminal || !sessionOptions?.launch) return;
+  try { projects.recordSessionLaunch(sessionId, sessionOptions.launch); } catch (err) {
+    log.error('[session-control] could not record the launch', err);
+  }
+}
+
 ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, sessionOptions) => {
+  sessionOptions = withoutWindowLaunch(_event, sessionOptions);
   if (!mainWindow) return { ok: false, error: 'no window' };
   await sessionsReady;
 
@@ -4071,14 +4093,8 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       log.error('[schedule] could not record the run', err);
     }
   }
-  // Started by another session: which one, and its squad. Only code in this
-  // process sets `launch` (remote-launch.js drops a client's). No project is
-  // needed: a session in a plain folder can be launched too.
-  if (startFresh && !isPlainTerminal && sessionOptions?.launch) {
-    try { projects.recordSessionLaunch(sessionId, sessionOptions.launch); } catch (err) {
-      log.error('[session-control] could not record the launch', err);
-    }
-  }
+  // Started by another session: which one, and its squad.
+  recordLaunchLink(sessionId, { startFresh, isPlainTerminal, sessionOptions });
   // A resumed project session is a project session too, for the plan watcher.
   if (!isPlainTerminal && !session.projectId) {
     const meta = getMeta(session.realSessionId || sessionId);

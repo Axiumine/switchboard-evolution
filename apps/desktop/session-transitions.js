@@ -83,6 +83,37 @@ function readOldSessionTail(filePath) {
   }
 }
 
+/**
+ * Does another live session already have this id, as its key or as the real id
+ * it adopted? Then the transcript is that session's, not a new id for the one
+ * being checked. Without this, a live source whose fork was already claimed
+ * would take the fork's id, and its launch data with it.
+ */
+function belongsToAnotherSession(session, id) {
+  for (const [key, other] of activeSessions) {
+    if (other === session || other.exited) continue;
+    if (key === id || other.realSessionId === id) return true;
+  }
+  return false;
+}
+
+/**
+ * Is another fork still waiting for its transcript, and could this be it?
+ * A waiting fork is told apart by its pendingLaunch (a fork taken back from
+ * herdr-core with its id already known has none, and must not block anyone).
+ * Its own source is not blocked: it looks for its transcript itself.
+ */
+function anotherForkIsWaiting(session, signals) {
+  if (session.pendingLaunch) return false;
+  const sources = [signals.forkedFrom, signals.parentSessionId].filter(Boolean);
+  for (const other of activeSessions.values()) {
+    if (other === session || other.exited || !other.pendingLaunch || other.realSessionId || !other.forkFrom) continue;
+    // A transcript with only snapshots names no source: any waiting fork may own it.
+    if (sources.length === 0 || sources.includes(other.forkFrom)) return true;
+  }
+  return false;
+}
+
 /** Detect fork or plan-accept transitions for active PTY sessions in a folder */
 function detectSessionTransitions(folder) {
   const folderPath = path.join(PROJECTS_DIR, folder);
@@ -113,6 +144,9 @@ function detectSessionTransitions(folder) {
     for (const newFile of newFiles) {
       const newFilePath = path.join(folderPath, newFile);
       const newId = path.basename(newFile, '.jsonl');
+      // Another live session's own transcript: nothing to do now or later, so
+      // it counts as known.
+      if (belongsToAnotherSession(session, newId)) continue;
       const signals = readNewSessionSignals(newFilePath);
 
       // File exists but has no parseable content yet — skip and retry next cycle
@@ -161,6 +195,15 @@ function detectSessionTransitions(folder) {
 
       if (session.forkFrom && !matched) {
         log.info(`[detect] session=${sessionId} NO MATCH for newFile=${newId} forkFrom=${session.forkFrom} parentSessionId=${signals.parentSessionId||'null'} forkedFrom=${signals.forkedFrom||'null'}`);
+      }
+
+      // A fork that is still waiting for its transcript may own this one. Look
+      // again next time (as for an empty file): it may take another transcript
+      // or exit. Not for an accepted plan, which no fork waits for.
+      if (matched && anotherForkIsWaiting(session, signals)) {
+        log.info(`[detect] session=${sessionId} leaves newFile=${newId} to a fork that is still waiting`);
+        emptyFiles.add(newFile);
+        continue;
       }
 
       // Plan-accept: shared slug + planContent + old session has ExitPlanMode
