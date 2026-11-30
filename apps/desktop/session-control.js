@@ -388,11 +388,21 @@ function createSessionControl({
     return ids.map(rowOf).map(row => listed(row, placeOf(row.sessionId, row.projectPath).project));
   }
 
-  /** The running ones first, then the most recent. Plain terminals are not sessions of an agent. */
+  /**
+   * The running ones first, then the most recent. Plain terminals are not
+   * sessions of an agent. The app's rows follow links, so a root or a folder
+   * replaced by one brings in sessions of other places. Each row is placed
+   * again in the app's order, without following them: by the project it names,
+   * if there is one, or else by its folder as it is written. This is not
+   * placeOf, which takes what is saved before the live state: a session that
+   * was moved before it had a transcript would be in no list.
+   */
   function listProjectSessions(project) {
+    const known = projects.listProjects();
+    const projectOf = row => known.find(({ id }) => id === row.projectId) || projectByFolder(known, row.projectPath);
     const running = new Set(liveStates().filter(session => !session.exited).map(session => session.sessionId));
     return projects.listProjectSessions(project.id)
-      .filter(row => !row.archived && row.type !== 'terminal')
+      .filter(row => !row.archived && row.type !== 'terminal' && projectOf(row)?.id === project.id)
       .sort((a, b) => running.has(b.sessionId) - running.has(a.sessionId) || new Date(b.modified || 0) - new Date(a.modified || 0))
       .slice(0, MAX_PROJECT_SESSIONS)
       .map(row => listed(row, project));

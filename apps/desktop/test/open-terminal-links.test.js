@@ -98,7 +98,7 @@ function startApp(t, { temp = fs.realpathSync(os.tmpdir()), engine = null } = {}
   const app = {
     base, at, folder, rows, activeSessions, folderSettings, projectRows,
     started: [], // what the terminal was started with
-    claimed: [], ideServers: [], others: [], errors: [], projectSessions: {}, knownFolders: new Set([at('work', 'sub')]),
+    claimed: [], ideServers: [], others: [], errors: [], knownFolders: new Set([at('work', 'sub')]),
     beforeCheck: () => {},
     goesThroughLink: null, // instead of the real one
     link(target, ...parts) {
@@ -115,7 +115,7 @@ function startApp(t, { temp = fs.realpathSync(os.tmpdir()), engine = null } = {}
     open(id, folderPath, runtime = 'codex') {
       activeSessions.set(id, { runtime, projectPath: folderPath, _openedAt: 1 });
     },
-    call: (caller, args = {}, tool = 'start_session') => app.control.call(caller, tool, { ...(tool === 'start_session' && { prompt: 'Do the work' }), ...args }),
+    call: (caller, args = {}) => app.control.call(caller, 'start_session', { prompt: 'Do the work', ...args }),
     /** Everything a launch could leave behind. */
     traces: () => JSON.stringify([[...rows], [...activeSessions.keys()], app.started, app.claimed, app.ideServers, app.others]),
     /** open-terminal, from a window (with an event) or from the main process. */
@@ -162,7 +162,7 @@ function startApp(t, { temp = fs.realpathSync(os.tmpdir()), engine = null } = {}
     projects: {
       ...projects,
       listProjects: db.listProjects, listProjectFolders: db.listProjectFolders, listTracks: db.listTracks,
-      listProjectSessions: id => app.projectSessions[id] || [],
+      listProjectSessions: () => [], // session-control-project-list.test.js has the real rows
       hasSessions: folderPath => app.knownFolders.has(folderPath),
     },
     liveStates: () => sessionStates(activeSessions),
@@ -242,16 +242,6 @@ test('a link that is gone before the check does not choose the project, its fold
       assert.ok(!started.command.includes(`/${name}`), `${cli}: ${started.command}`);
     }
   }
-});
-
-test('list_sessions does not list the sessions of a project that a folder is a link to', needsLinks, async (t) => {
-  const app = startApp(t);
-  app.open('caller', app.at('work', 'sub'));
-  app.projectSessions.p2 = [{ sessionId: 'theirs', runtime: 'codex', projectPath: app.at('p2'), modified: '2026-01-01T00:00:00.000Z' }];
-  app.link(app.at('p2'), 'work', 'sub');
-  assert.deepEqual(await app.call('caller', { scope: 'project' }, 'list_sessions'), { ok: true, value: [] });
-  const [self] = (await app.call('caller', {}, 'list_sessions')).value;
-  assert.deepEqual([self.sessionId, self.projectId, self.projectName], ['caller', null, null]);
 });
 
 // --- Every place a link can be ---
