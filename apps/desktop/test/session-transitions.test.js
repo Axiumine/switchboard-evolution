@@ -709,7 +709,8 @@ test('with the real database, a live session and a new fork of a session branche
  * session exits, the adoption from herdr-core, the start of the detector, the
  * pass over a changed folder and resolvePendingLaunches. The detector and the
  * harnesses are the real ones; what is around them is a stub, and an error the
- * app would only log is thrown. Nothing here claims an id but that code.
+ * app would only log is thrown, unless the test collects them. Nothing here
+ * claims an id but that code.
  * It uses nothing outside itself, so that the real-database test can run it
  * under Electron too. `root` is apps/desktop; `db` is the real database, or none.
  */
@@ -755,6 +756,7 @@ function startApp(root, db = null) {
   const newPty = () => ({ onData() {}, onExit(fn) { this.exit = () => fn({ exitCode: 0 }); }, relabel() {} });
   const handlers = {};
   let spawnFails = false;
+  let onError = (...args) => { throw new Error(args.map(String).join(' ')); };
   let folderChanged = null;
   let flush = null;
 
@@ -763,7 +765,7 @@ function startApp(root, db = null) {
     path, os, process, console,
     fs: { ...fs, watch: (_dir, _options, listener) => { folderChanged = listener; return { on() {} }; } },
     setTimeout: (fn) => { flush = fn; return 1; }, clearTimeout() {},
-    log: { info() {}, debug() {}, warn() {}, error: (...args) => { throw new Error(args.map(String).join(' ')); } },
+    log: { info() {}, debug() {}, warn() {}, error: (...args) => onError(...args) },
     PROJECTS_DIR: projectsDir, DEFAULT_HARNESS, activeSessions, emit, encodeProjectPath,
     readHead: require(path.join(root, 'jsonl-scan')).readHead,
     ...require(path.join(root, 'session-launch')),
@@ -797,14 +799,23 @@ function startApp(root, db = null) {
     open: (id, options = {}, isNew = true) => handlers['open-terminal'](null, id, projectPath, isNew, options),
     resume: (id, runtime = 'claude') => { cached.set(id, runtime); return app.open(id, {}, false); },
     /** Pick up what herdr-core kept running: one set of labels for each session. */
-    async adopt(...kept) {
+    adopt: (...kept) => app.adoptRecords(kept.map(app.record)),
+    record: labels => ({ cwd: projectPath, labels: { kind: 'cli', projectPath, ...labels } }),
+    /** The same, from whole records. `during[sid]` runs while that session's adoption waits for herdr-core; if it throws, the adoption fails. */
+    async adoptRecords(records, during = {}) {
       context.hcEngine = {
-        list: async () => kept.map(labels => ({ cwd: projectPath, labels: { kind: 'cli', projectPath, ...labels } })),
-        adopt: async () => newPty(),
+        list: async () => records,
+        async adopt(record) {
+          await null;
+          during[record.labels.sid]?.();
+          return newPty();
+        },
       };
       await context.adoptHcSessions();
       context.hcEngine = null;
     },
+    /** From now on, the errors the app logs go in the list returned here. */
+    collectErrors() { const errors = []; onError = (...args) => errors.push(args); return errors; },
     failToSpawn: (fails) => { spawnFails = fails; },
     exit: id => activeSessions.get(id).pty.exit(),
     write(name, ...entries) {
@@ -932,6 +943,135 @@ for (const then of ['exits', 'branches']) {
     }
   });
 }
+
+// The sessions herdr-core kept running are adopted one at a time, and the folder
+// is already watched: a pass can run while a session waits for its turn. Here B
+// is again a fork of a session branched from G, with no transcript yet.
+const KEPT = { G: { sid: 'G', runtime: 'claude' }, B: { sid: 'B', runtime: 'claude', forkFrom: 'Z' } };
+
+for (const order of [['G', 'B'], ['B', 'G']]) {
+  test(`a kept fork of a branched session that writes its transcript while it waits to be adopted keeps it (${order})`, async () => {
+    const app = startApp(DESKTOP);
+    try {
+      let live = null; // the sessions already adopted while B waits
+      await app.adoptRecords(order.map(id => app.record(KEPT[id])), {
+        B: () => {
+          live = [...app.activeSessions];
+          app.write('B', ...forkOfBranched('B', 'G'));
+          app.pass();
+        },
+      });
+      assert.deepEqual(live.map(([id]) => id), order[0] === 'G' ? ['G'] : []);
+      assert.deepEqual(app.rekeyed, [], 'nothing moved while B waited');
+      for (const look of ['first', 'second']) {
+        app.pass();
+        assert.deepEqual(app.rekeyed, [], `${look} pass after the adoptions`);
+        assert.deepEqual(app.changes, []);
+        assert.deepEqual([...app.activeSessions.keys()], order);
+        for (const [id, session] of live) assert.equal(app.activeSessions.get(id), session, `${id} keeps its place`);
+        assert.equal(app.activeSessions.get('G').forkFrom, null);
+        assert.equal(app.activeSessions.get('B').forkFrom, 'Z');
+        for (const s of app.activeSessions.values()) assert.equal(s.realSessionId, undefined);
+      }
+    } finally { app.close(); }
+  });
+
+  test(`with the real database, a kept fork that writes its transcript while it waits to be adopted and its older ancestor keep their own launch data (${order})`, () => {
+    runOnRealDatabase(String(order), `
+      const kept = ${JSON.stringify(KEPT)};
+      const launches = {
+        G: { launchedBy: 'g-parent', squadId: 'sq-g', squadName: 'claude-1' },
+        B: { launchedBy: 'b-parent', squadId: 'sq-b', squadName: 'claude-2' },
+      };
+      for (const id of ['G', 'B']) {
+        db.setSessionLaunch(id, launches[id]);
+        db.setControlTokenHash(id, 'hash-' + id);
+        db.setSessionLaunch('child-of-' + id, { launchedBy: id });
+      }
+      await app.adoptRecords(${JSON.stringify(order)}.map(id => app.record(kept[id])), {
+        B: () => { app.write('B', ...${JSON.stringify(forkOfBranched('B', 'G'))}); app.pass(); },
+      });
+      app.pass();
+      assert.deepEqual(app.rekeyed, []);
+      assert.deepEqual([...app.activeSessions.keys()], ${JSON.stringify(order)});
+      for (const id of ['G', 'B']) {
+        assert.equal(db.sessionIdForTokenHash('hash-' + id), id);
+        assert.deepEqual(launchOf(id), Object.values(launches[id]));
+        assert.deepEqual(db.squadMembers(launches[id].squadId).map(m => m.sessionId), [id]);
+        assert.equal(db.getMeta('child-of-' + id).launchedBy, id);
+      }
+    `);
+  });
+
+  test(`a kept fork of a branched session that could not be adopted, and is still running, keeps its transcript (${order})`, async () => {
+    const app = startApp(DESKTOP);
+    try {
+      const errors = app.collectErrors();
+      await app.adoptRecords(order.map(id => app.record(KEPT[id])), { B: () => { throw new Error('hc is gone'); } });
+      assert.equal(errors.length, 1);
+      const g = app.activeSessions.get('G');
+      assert.deepEqual([...app.activeSessions], [['G', g]]);
+      app.write('B', ...forkOfBranched('B', 'G'));
+      for (const look of ['first', 'second']) {
+        app.pass();
+        assert.deepEqual(app.rekeyed, [], `${look} pass`);
+        assert.deepEqual(app.changes, []);
+        assert.deepEqual([...app.activeSessions], [['G', g]]);
+        assert.equal(g.realSessionId, undefined);
+      }
+      assert.equal(errors.length, 1);
+    } finally { app.close(); }
+  });
+}
+
+test('every known Claude id is claimed before the first kept session is adopted, and no other', async () => {
+  const app = startApp(DESKTOP);
+  try {
+    app.write('old-labels', ...appFork('old-labels')); // its labels say it waits, but its id is real
+    const kept = [
+      { sid: 'terminal', kind: 'terminal' },
+      { sid: 'terminal-with-runtime', kind: 'terminal', runtime: 'claude' },
+      { sid: 'claude', runtime: 'claude' },
+      { sid: 'claude-fork', runtime: 'claude', forkFrom: 'Z' },
+      { sid: 'default-runtime' },
+      { sid: 'default-runtime-and-kind', kind: undefined },
+      { sid: 'codex', runtime: 'codex' },
+      { sid: 'ses_opencode', runtime: 'opencode' },
+      { sid: 'waiting-fork', runtime: 'claude', forkFrom: 'Z', pendingSpawnedAt: '4000' },
+      { sid: 'old-labels', runtime: 'claude', forkFrom: 'Z', pendingSpawnedAt: '4000' },
+      { sid: 'codex-waiting', runtime: 'codex', pendingTag: 'switchboard_waiting', pendingSpawnedAt: '4000' },
+      { sid: 'opencode-waiting', runtime: 'opencode', pendingTag: 'ses_waiting', pendingSpawnedAt: '4000' },
+    ];
+    const ids = [...kept.map(labels => labels.sid), 'switchboard_waiting', 'ses_waiting', undefined, ''];
+    let before = null;
+    // Two records have no sid, and one has no labels.
+    await app.adoptRecords([...kept, { runtime: 'claude' }, { sid: '', runtime: 'claude' }].map(app.record).concat({ cwd: app.projectPath }),
+      { terminal: () => { before = ids.filter(app.claimed); } });
+    const known = ['claude', 'claude-fork', 'default-runtime', 'default-runtime-and-kind'];
+    assert.deepEqual(before, known);
+    assert.deepEqual([...app.activeSessions.keys()], kept.map(labels => labels.sid));
+    assert.deepEqual(ids.filter(app.claimed), [...known, 'old-labels'], 'its own adoption claims the one whose id is real');
+  } finally { app.close(); }
+});
+
+test('a kept record that cannot be read, or an adoption that fails, does not stop the others', async () => {
+  const app = startApp(DESKTOP);
+  try {
+    const errors = app.collectErrors();
+    const unreadable = { get labels() { throw new Error('unreadable'); } };
+    const ids = ['first', 'fails', 'last'];
+    const [first, fails, last] = ids.map(sid => app.record({ sid, runtime: 'claude' }));
+    let before = null;
+    await app.adoptRecords([null, first, unreadable, fails, last], {
+      first: () => { before = ids.filter(app.claimed); },
+      fails: () => { throw new Error('hc is gone'); },
+    });
+    assert.deepEqual(before, ids, 'all claimed before the first adoption');
+    assert.deepEqual([...app.activeSessions.keys()], ['first', 'last']);
+    assert.equal(app.claimed('fails'), true, 'it is still running: its claim stays');
+    assert.equal(errors.length, 3, 'each is logged once');
+  } finally { app.close(); }
+});
 
 test('the id of a Claude session is claimed when it starts fresh or is picked up from herdr-core, not when it is resumed', async () => {
   const app = startApp(DESKTOP);
@@ -1128,6 +1268,40 @@ for (const [what, start, files] of [
   });
 }
 
+// S came from a session that runs again as O (/branch, a plan, or a fork), and
+// both are kept. N is S's new transcript, written while the second one waits to
+// be adopted: S's id and O's are claimed by then, but N's is not.
+for (const [what, labels, files] of [
+  ...Object.entries(CHANGES_OF_ID).map(([change, rows]) => [change, {}, rows]),
+  ['a waiting fork from an older build', { forkFrom: 'O', pendingSpawnedAt: '4000' }, { N: appFork('N') }],
+]) {
+  for (const order of [['S', 'O'], ['O', 'S']]) {
+    test(`a kept session still changes id while the others are being adopted: ${what} (${order})`, async () => {
+      const app = startApp(DESKTOP);
+      try {
+        if (!labels.pendingSpawnedAt) app.write('S', ...branchOf('S', 'O'));
+        const kept = { S: { sid: 'S', runtime: 'claude', ...labels }, O: { sid: 'O', runtime: 'claude' } };
+        let s = null;
+        await app.adoptRecords(order.map(id => app.record(kept[id])), {
+          [order[1]]: () => {
+            s = app.activeSessions.get('S');
+            writeAll(app, files);
+            app.pass();
+          },
+        });
+        s = s || app.activeSessions.get('S');
+        app.pass();
+        assert.deepEqual(app.rekeyed, [['S', 'N']]);
+        assert.deepEqual(app.changes, [['session-forked', 'S', 'N']]);
+        assert.equal(s.realSessionId, 'N');
+        assert.equal(app.activeSessions.get('N'), s);
+        assert.deepEqual([...app.activeSessions.keys()].sort(), ['N', 'O']);
+        assert.equal(app.activeSessions.get('O').realSessionId, undefined);
+      } finally { app.close(); }
+    });
+  }
+}
+
 test('a fork from an older build that is waiting still gets its id, beside its source', async () => {
   for (const order of [['A', 'temp-w'], ['temp-w', 'A']]) {
     const app = startApp(DESKTOP);
@@ -1165,6 +1339,11 @@ test('an id is claimed in the same step that adds its session to the list, and t
     assert.doesNotMatch(body.slice(started + start.length, claim), /\bawait\b/, `${where}: nothing can run in between`);
   }
   assert.equal(main.split('activeSessions.set(sessionId, session);').length, 3, 'a session is added only there');
+  const adoption = between('async function adoptHcSessions(', "ipcMain.handle('get-terminal-engine'");
+  assert.match(adoption, /\n  const records = await hcEngine\.list\(\);\n  claimKeptClaudeIds\(records\);\n  for \(const record of records\) \{\n/,
+    'the known ids are claimed from the same list, before anything else is waited for');
+  assert.equal(main.split('hcEngine.list()').length, 2, 'the list is asked for once');
+  assert.match(main, /\nfunction claimKeptClaudeIds\(records\) \{\n/, 'it waits for nothing: not async');
   assert.equal(main.split('sessionTransitions.init(').length, 2);
   assert.ok(main.includes('\nsessionTransitions.init('), 'while main.js loads, before any session is added');
 });

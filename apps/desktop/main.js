@@ -3644,7 +3644,9 @@ function adoptedIdIsReal(known, sessionId) {
  * one that a running session has just made (/branch, an accepted plan) and must
  * still change to once the resumed one has closed. An id claimed earlier stays
  * claimed. A session picked up from herdr-core is claimed even if it had been
- * resumed: its labels do not say so, and it may have no transcript yet.
+ * resumed: its labels do not say so, and it may have no transcript yet. Most
+ * are claimed before this (claimKeptClaudeIds); here it adds the ones whose
+ * labels say they wait although their id is real.
  * Not for a fork from an older build that waits for its id: its key is a
  * temporary one. Never for Codex or OpenCode: resolvePendingLaunches gives a
  * new session of theirs its id, and refuses one that is already claimed (for
@@ -3656,16 +3658,39 @@ function claimKnownClaudeId(sessionId, session, { resumed = false } = {}) {
 }
 
 /**
+ * Claim the known ids of the Claude sessions herdr-core kept running, before
+ * the first is adopted. They are adopted one at a time while the project
+ * folders are already watched, so one already adopted could take the
+ * transcript of one still to come (see claimKnownClaudeId). Claude's sessions
+ * are told apart as in adoptHcSessions. With pendingSpawnedAt the id may be
+ * temporary: its own adoption decides. A claim stays if the adoption fails, as
+ * the session may still be running.
+ * Limit: if it has ended, an older build's fork waiting for that id can get it only at the next start.
+ */
+function claimKeptClaudeIds(records) {
+  for (const record of records) {
+    try {
+      const { sid, kind, runtime, pendingSpawnedAt } = record.labels || {};
+      const isClaude = kind !== 'terminal' && (runtime || DEFAULT_HARNESS) === DEFAULT_HARNESS;
+      if (sid && isClaude && !pendingSpawnedAt) claimSessionId(sid);
+    } catch {} // adoptHcSessions logs a record that cannot be read
+  }
+}
+
+/**
  * The sessions herdr-core kept running while Switchboard was closed: each is
  * rebuilt from its labels and attached again, its screen and history first,
  * so the list shows it running and opening it shows where it is.
  */
 async function adoptHcSessions() {
-  for (const record of await hcEngine.list()) {
-    const labels = record.labels || {};
-    const sessionId = labels.sid;
-    if (!sessionId || activeSessions.has(sessionId)) continue;
+  const records = await hcEngine.list();
+  claimKeptClaudeIds(records);
+  for (const record of records) {
+    let sessionId;
     try {
+      const labels = record.labels || {};
+      sessionId = labels.sid;
+      if (!sessionId || activeSessions.has(sessionId)) continue;
       const isPlainTerminal = labels.kind === 'terminal';
       const runtimeId = isPlainTerminal ? null : (labels.runtime || DEFAULT_HARNESS);
       const harness = runtimeId ? getHarness(runtimeId) : null;
@@ -3712,7 +3737,7 @@ async function adoptHcSessions() {
       wireSessionPty(sessionId, session, harness);
       log.info(`[hc] picked up ${sessionId} (${labels.kind || 'cli'}) running in ${record.address}`);
     } catch (err) {
-      log.error(`[hc] could not pick up ${sessionId}`, err);
+      log.error(`[hc] could not pick up ${sessionId || 'a session'}`, err);
     }
   }
 }

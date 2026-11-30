@@ -12,7 +12,7 @@ const code = between('/** The .jsonl files of a Claude project folder', "ipcMain
 async function adopt(records, { active = new Map(), meta = {} } = {}) {
   const wired = [];
   const adopted = [];
-  const claimed = [];
+  const claimed = new Set(); // as in the app, where claiming an id again changes nothing
   const context = vm.createContext({
     path, fs, process: { platform: 'darwin' },
     PROJECTS_DIR: '/nonexistent', DEFAULT_HARNESS: 'claude',
@@ -24,7 +24,7 @@ async function adopt(records, { active = new Map(), meta = {} } = {}) {
     createTerminalActivity: opts => ({ opts }),
     startTerminalActivitySweep: () => {},
     activeSessions: active,
-    claimSessionId: id => claimed.push(id),
+    claimSessionId: id => claimed.add(id),
     wireSessionPty: (id, session, harness) => wired.push({ id, harness: harness?.id || null }),
     log: { info() {}, error() {} },
     hcEngine: {
@@ -34,7 +34,7 @@ async function adopt(records, { active = new Map(), meta = {} } = {}) {
   });
   vm.runInContext(code, context);
   await context.adoptHcSessions();
-  return { active, wired, adopted, claimed };
+  return { active, wired, adopted, claimed: [...claimed] };
 }
 
 test('a kept CLI session is rebuilt from its labels and wired like a new one', async () => {
