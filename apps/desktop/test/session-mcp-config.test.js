@@ -7,8 +7,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const codex = require('../harnesses/codex');
 const {
-  TOKEN_VAR, newLaunchId, sessionMcpOptions, removeLaunchFiles, removeSessionMcpFiles, withoutToken,
+  SERVER_NAME, TOKEN_VAR, newLaunchId, sessionMcpOptions, removeLaunchFiles, removeSessionMcpFiles, withoutToken,
 } = require('../session-mcp-config');
 
 const onPosix = { skip: process.platform === 'win32' && 'modes and links are different there' };
@@ -28,32 +29,32 @@ const forClaude = (dir, rest = {}) => sessionMcpOptions({ harnessId: 'claude', u
 
 // --- What each CLI gets ---
 
-test('Claude gets one config with the graph and switchboard', (t) => {
+test('Claude gets one config with the graph and Switchboard\'s server', (t) => {
   const dir = newFolder(t);
   const graph = { mcpConfig: '/cbm/mcp-all.json', claudeServers: { cbm: CBM } };
   assert.deepEqual(forClaude(dir, { graph }), { mcpConfig: path.join(dir, 'a.json') });
   assert.deepEqual(read(path.join(dir, 'a.json')), {
     mcpServers: {
       cbm: CBM,
-      switchboard: { type: 'http', url: URL_, headers: { Authorization: 'Bearer t1' }, timeout: 660000 },
+      switchboard_evolution: { type: 'http', url: URL_, headers: { Authorization: 'Bearer t1' }, timeout: 660000 },
     },
   });
   assert.deepEqual(fs.readdirSync(dir), ['a.json']);
   assert.deepEqual(graph, { mcpConfig: '/cbm/mcp-all.json', claudeServers: { cbm: CBM } });
 });
 
-test('without the graph, Claude gets switchboard alone', (t) => {
+test('without the graph, Claude gets Switchboard\'s server alone', (t) => {
   for (const graph of [undefined, {}]) {
     const dir = newFolder(t);
-    assert.deepEqual(Object.keys(read(forClaude(dir, { graph }).mcpConfig).mcpServers), ['switchboard']);
+    assert.deepEqual(Object.keys(read(forClaude(dir, { graph }).mcpConfig).mcpServers), ['switchboard_evolution']);
   }
 });
 
-test('Codex gets switchboard over HTTP with its token in the environment, and no file', (t) => {
+test('Codex gets Switchboard\'s server over HTTP with its token in the environment, and no file', (t) => {
   const dir = newFolder(t);
   const forCodex = graph => sessionMcpOptions({ harnessId: 'codex', url: URL_, token: 't1', graph, dir, sessionId: 'a' });
   const switchboard = {
-    name: 'switchboard', url: URL_, bearerTokenEnvVar: 'SWITCHBOARD_MCP_TOKEN', toolTimeoutSec: 660, approvalMode: 'approve',
+    name: 'switchboard_evolution', url: URL_, bearerTokenEnvVar: 'SWITCHBOARD_MCP_TOKEN', toolTimeoutSec: 660, approvalMode: 'approve',
   };
   const cbm = { name: 'cbm', command: '/opt/cbm', args: [] };
   const graph = { mcpServers: [cbm] };
@@ -62,6 +63,36 @@ test('Codex gets switchboard over HTTP with its token in the environment, and no
   for (const none of [undefined, {}]) assert.deepEqual(forCodex(none).mcpServers, [switchboard]);
   assert.equal(TOKEN_VAR, 'SWITCHBOARD_MCP_TOKEN');
   assert.equal(fs.existsSync(dir), false);
+});
+
+test('a server of the user\'s named switchboard stays apart from Switchboard\'s own', (t) => {
+  assert.equal(SERVER_NAME, 'switchboard_evolution');
+  const graph = { claudeServers: { cbm: CBM }, mcpServers: [{ name: 'cbm', command: '/opt/cbm', args: [] }] };
+  const claudeServers = read(forClaude(newFolder(t), { graph }).mcpConfig).mcpServers;
+  const { mcpServers } = sessionMcpOptions({ harnessId: 'codex', url: URL_, token: 't1', graph, sessionId: 'a' });
+  const args = codex.buildLaunchArgs({ sessionId: 'a', isNew: true, options: { mcpServers } });
+  const theirs = {
+    stdio: [{ type: 'stdio', command: '/Users/demo/server', args: ['--fast'] }, { command: '/Users/demo/server', args: ['--fast'] }],
+    HTTP: [{ type: 'http', url: 'https://example.com/mcp', headers: { A: 'b' } }, { url: 'https://example.com/mcp', bearer_token_env_var: 'DEMO' }],
+  };
+  for (const [kind, [inClaude, inCodex]] of Object.entries(theirs)) {
+    // Claude adds the servers of the file by their names, and theirs are replaced by those.
+    const merged = { switchboard: inClaude, ...claudeServers };
+    assert.deepEqual(Object.keys(merged), ['switchboard', 'cbm', 'switchboard_evolution'], kind);
+    assert.deepEqual([merged.switchboard, merged.switchboard_evolution.url], [inClaude, URL_], kind);
+
+    // Codex sets each -c option in its config, one key at a time.
+    const config = { switchboard: structuredClone(inCodex) };
+    for (const [i, arg] of args.entries()) {
+      const [, name, key, value] = (args[i - 1] === '-c' && /^mcp_servers\.([\w-]+)\.(\w+)=(.*)$/.exec(arg)) || [];
+      if (name) (config[name] ??= {})[key] = JSON.parse(value);
+    }
+    assert.deepEqual(Object.keys(config), ['switchboard', 'cbm', 'switchboard_evolution'], kind);
+    assert.deepEqual(config.switchboard, inCodex, kind);
+    assert.deepEqual(config.cbm, { command: '/opt/cbm', args: [] }, kind);
+    assert.deepEqual([config.switchboard_evolution.url, config.switchboard_evolution.command], [URL_, undefined], kind);
+    assert.equal(config.switchboard_evolution.default_tools_approval_mode, 'approve', kind);
+  }
 });
 
 test('OpenCode gets no HTTP server', (t) => {
@@ -98,7 +129,7 @@ test('the file is written under a new name first, for this user only, and then r
     return openSync(file, flags, mode);
   });
   t.mock.method(fs, 'renameSync', (from, to) => {
-    renamed.push([from, to, modeOf(from), read(from).mcpServers.switchboard.url, fs.existsSync(to)]);
+    renamed.push([from, to, modeOf(from), read(from).mcpServers.switchboard_evolution.url, fs.existsSync(to)]);
     return renameSync(from, to);
   });
   forClaude(dir);

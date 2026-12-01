@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const { scanLines } = require('../jsonl-scan');
 const { messageWindowsOf, messageWindowColumns } = require('../message-windows');
+const { SERVER_NAME } = require('../session-mcp-config');
 
 const id = 'codex';
 const label = 'Codex';
@@ -660,7 +661,7 @@ function mcpServerSettings({ name, url, command, args, bearerTokenEnvVar, toolTi
       ...(bearerTokenEnvVar ? [['bearer_token_env_var', String(bearerTokenEnvVar)]] : []),
       ...(Number.isFinite(toolTimeoutSec) ? [['tool_timeout_sec', toolTimeoutSec]] : []),
       // Codex then asks about none of its tools. For Switchboard's own only.
-      ...(name === 'switchboard' && approvalMode === 'approve' ? [['default_tools_approval_mode', approvalMode]] : []),
+      ...(name === SERVER_NAME && approvalMode === 'approve' ? [['default_tools_approval_mode', approvalMode]] : []),
     ];
   }
   if (typeof command !== 'string' || !command) return [];

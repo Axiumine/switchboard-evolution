@@ -10,7 +10,10 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const SERVER = 'switchboard';
+// The name that the CLIs know the server by, and only that. A shorter one may
+// be the user's: Codex adds our settings to a server with the same name, and
+// then may not start, and in Claude ours replaces it.
+const SERVER_NAME = 'switchboard_evolution';
 const TOKEN_VAR = 'SWITCHBOARD_MCP_TOKEN'; // Codex's token. No other session may have it (pty-env.js)
 const TOOL_TIMEOUT_SEC = 660; // longer than the longest wait (session-control-tools.js)
 
@@ -89,12 +92,12 @@ function sessionMcpOptions({ harnessId, url, token, graph, dir, sessionId }) {
     const switchboard = {
       type: 'http', url, headers: { Authorization: `Bearer ${token}` }, timeout: TOOL_TIMEOUT_SEC * 1000,
     };
-    const config = { mcpServers: { ...graph?.claudeServers, [SERVER]: switchboard } };
+    const config = { mcpServers: { ...graph?.claudeServers, [SERVER_NAME]: switchboard } };
     return { mcpConfig: writePrivately(dir, sessionId, JSON.stringify(config, null, 2) + '\n') };
   }
   if (harnessId === 'codex') {
     const switchboard = {
-      name: SERVER, url, bearerTokenEnvVar: TOKEN_VAR, toolTimeoutSec: TOOL_TIMEOUT_SEC, approvalMode: 'approve',
+      name: SERVER_NAME, url, bearerTokenEnvVar: TOKEN_VAR, toolTimeoutSec: TOOL_TIMEOUT_SEC, approvalMode: 'approve',
     };
     return { mcpServers: [...(graph?.mcpServers || []), switchboard], env: { [TOKEN_VAR]: token } };
   }
@@ -141,5 +144,5 @@ function withoutHashes(text) {
 }
 
 module.exports = {
-  TOKEN_VAR, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken, withoutHashes,
+  SERVER_NAME, TOKEN_VAR, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken, withoutHashes,
 };

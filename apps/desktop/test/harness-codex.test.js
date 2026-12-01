@@ -852,14 +852,14 @@ test('an MCP server with a URL gets its address, the variable with its token, it
   const overridesOf = (mcpServers, rest = {}) => codexHarness.buildLaunchArgs({ sessionId: 'x', isNew: true, options: { mcpServers }, ...rest })
     .filter((a, i, args) => args[i - 1] === '-c' && a.startsWith('mcp_servers.'));
   const switchboard = {
-    name: 'switchboard', url: 'http://127.0.0.1:47000/mcp', bearerTokenEnvVar: 'SWITCHBOARD_MCP_TOKEN', toolTimeoutSec: 660, approvalMode: 'approve',
+    name: 'switchboard_evolution', url: 'http://127.0.0.1:47000/mcp', bearerTokenEnvVar: 'SWITCHBOARD_MCP_TOKEN', toolTimeoutSec: 660, approvalMode: 'approve',
   };
   const graph = { name: 'codebase-memory-mcp', command: '/opt/cbm/codebase-memory-mcp', args: [] };
   const expected = [
-    'mcp_servers.switchboard.url="http://127.0.0.1:47000/mcp"',
-    'mcp_servers.switchboard.bearer_token_env_var="SWITCHBOARD_MCP_TOKEN"',
-    'mcp_servers.switchboard.tool_timeout_sec=660',
-    'mcp_servers.switchboard.default_tools_approval_mode="approve"',
+    'mcp_servers.switchboard_evolution.url="http://127.0.0.1:47000/mcp"',
+    'mcp_servers.switchboard_evolution.bearer_token_env_var="SWITCHBOARD_MCP_TOKEN"',
+    'mcp_servers.switchboard_evolution.tool_timeout_sec=660',
+    'mcp_servers.switchboard_evolution.default_tools_approval_mode="approve"',
   ];
   assert.deepEqual(overridesOf([graph, switchboard]), [
     'mcp_servers.codebase-memory-mcp.command="/opt/cbm/codebase-memory-mcp"',
@@ -872,7 +872,10 @@ test('an MCP server with a URL gets its address, the variable with its token, it
     { ...switchboard, name: 'bad name]' }, { ...switchboard, url: '' }, { ...switchboard, url: 7 }, { name: 'nothing' },
   ]), [], 'odd names and servers without an address are left out');
   // Pre-approved tools are for switchboard alone.
-  assert.ok(!overridesOf([{ ...graph, approvalMode: 'approve' }, { ...switchboard, name: 'other' }]).some(a => a.includes('approval')));
+  // Not the graph's, nor one of the user's, whatever it is called.
+  for (const name of ['other', 'switchboard', 'switchboard-evolution', 'Switchboard_Evolution', 'switchboard_evolution2']) {
+    assert.ok(!overridesOf([{ ...graph, approvalMode: 'approve' }, { ...switchboard, name }]).some(a => a.includes('approval')), name);
+  }
   for (const approvalMode of ['auto', 'never', true, undefined]) {
     assert.deepEqual(overridesOf([{ ...switchboard, approvalMode }]), expected.slice(0, 3), String(approvalMode));
   }

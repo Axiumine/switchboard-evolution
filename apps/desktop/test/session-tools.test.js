@@ -191,7 +191,7 @@ printf '%s\\0' "$@"
     },
     /** A request with what a CLI got, as it would send it: what came back, or the HTTP status. */
     async ask(cli, method, params) {
-      const { switchboard } = world.serversOf(cli);
+      const { switchboard_evolution: switchboard } = world.serversOf(cli);
       const authorization = switchboard.headers?.Authorization
         ?? `Bearer ${switchboard.bearer_token_env_var === 'SWITCHBOARD_MCP_TOKEN' ? cli.token : 'none'}`;
       // Always on a new connection: one to a server that has stopped would be of no use.
@@ -556,17 +556,17 @@ inApp('every Claude or Codex session gets the tools, and what it gets works', as
         assert.equal(app.started.length, count + 1, label);
         const cli = world.runCli(app.started.at(-1));
         const servers = world.serversOf(cli);
-        assert.deepEqual(Object.keys(servers), [...(graph ? ['codebase-memory-mcp'] : []), 'switchboard'], label);
+        assert.deepEqual(Object.keys(servers), [...(graph ? ['codebase-memory-mcp'] : []), 'switchboard_evolution'], label);
         if (runtime === 'claude') {
           if (graph) assert.deepEqual(servers['codebase-memory-mcp'], { type: 'stdio', command: CBM, args: ['--tool-profile=scout'] });
-          const { headers, ...rest } = servers.switchboard;
+          const { headers, ...rest } = servers.switchboard_evolution;
           assert.deepEqual(rest, { type: 'http', url, timeout: 660000 });
           assert.match(headers.Authorization, /^Bearer [\w-]{43}$/);
           assert.equal(cli.token, 'unset', 'only in its file');
           assert.equal(cli.args.filter(arg => arg === '--mcp-config').length, 1);
         } else {
           if (graph) assert.deepEqual(servers['codebase-memory-mcp'], { command: CBM, args: ['--tool-profile=scout'] });
-          assert.deepEqual(servers.switchboard, {
+          assert.deepEqual(servers.switchboard_evolution, {
             url, bearer_token_env_var: 'SWITCHBOARD_MCP_TOKEN', tool_timeout_sec: 660, default_tools_approval_mode: 'approve',
           });
           assert.match(cli.token, /^[\w-]{43}$/);
@@ -694,7 +694,7 @@ inApp('without the tools a session starts exactly as before', async (world) => {
   db.setSetting('global', { agentSessions: false });
   db.setSetting(`project:${folders.other}`, { agentSessions: true });
   assert.deepEqual(world.serversOf(await last.cli('off')), {});
-  assert.deepEqual(Object.keys(world.serversOf(await last.cli('on', { folder: folders.other }))), ['switchboard']);
+  assert.deepEqual(Object.keys(world.serversOf(await last.cli('on', { folder: folders.other }))), ['switchboard_evolution']);
   assert.deepEqual(world.files(), ['on.json']);
 });
 
@@ -741,7 +741,7 @@ inApp('a launch is decided after its last wait: the setting, the folder and the 
   let count = 0;
   for (const wait of ['envFiles', 'trust', 'ide']) {
     for (const runtime of wait === 'ide' || wait === 'trust' ? ['claude'] : ['claude', 'codex']) {
-      for (const [change, undo, expected] of [[turnOff, turnOn, []], [turnOn, turnOn, ['switchboard']]]) {
+      for (const [change, undo, expected] of [[turnOff, turnOn, []], [turnOn, turnOn, ['switchboard_evolution']]]) {
         if (change === turnOn) turnOff();
         app.hooks = { [wait]: async () => { await world.turn(); change(); await world.turn(); } };
         count += 1;
@@ -756,7 +756,7 @@ inApp('a launch is decided after its last wait: the setting, the folder and the 
     app.hooks = {};
     await app.server.start(0);
     count += 1;
-    assert.deepEqual(Object.keys(world.serversOf(await app.cli(`s${count}`))), ['switchboard']);
+    assert.deepEqual(Object.keys(world.serversOf(await app.cli(`s${count}`))), ['switchboard_evolution']);
     count += 1;
     app.hooks = { ide: stop };
     assert.deepEqual(world.serversOf(await app.cli(`s${count}`)), {});
@@ -889,7 +889,7 @@ inApp('a launch that does not start leaves nothing, also one that had a token', 
         assert.deepEqual(traces(id), NOTHING, label);
         assert.equal(app.tokens.resolve(old), null, label);
         // It starts as usual once what failed works.
-        assert.equal(world.serversOf(await app.cli(id, { runtime, isNew: !had })).switchboard.url, app.server.url(), label);
+        assert.equal(world.serversOf(await app.cli(id, { runtime, isNew: !had })).switchboard_evolution.url, app.server.url(), label);
         await app.exit(id);
         assert.deepEqual(traces(id), NOTHING, label);
       }
@@ -964,7 +964,7 @@ inApp('a launch that does not start leaves nothing, also one that had a token', 
     app.hooks = hooks;
     const id = `waited-${Object.keys(hooks)[0]}`;
     app.errors.length = 0;
-    assert.equal(Object.keys(world.serversOf(await app.cli(id, { projectId: 'p1' }))).at(-1), 'switchboard', id);
+    assert.equal(Object.keys(world.serversOf(await app.cli(id, { projectId: 'p1' }))).at(-1), 'switchboard_evolution', id);
     assert.equal(app.errors.length, logged ? 1 : 0, id);
     if (logged) assert.match(app.errors[0], logged);
     app.hooks = {};
@@ -975,7 +975,7 @@ inApp('a launch that does not start leaves nothing, also one that had a token', 
   // Even if the wait for the server fails.
   app.errors.length = 0;
   app.read('sessionControlReady = Promise.reject(new Error("broken"))');
-  assert.equal(Object.keys(world.serversOf(await app.cli('waited'))).at(-1), 'switchboard');
+  assert.equal(Object.keys(world.serversOf(await app.cli('waited'))).at(-1), 'switchboard_evolution');
   assert.equal(app.errors.length, 1);
   app.read('sessionControlReady = Promise.resolve()');
   assert.equal((await world.use(lead, 'list_projects')).length, 1, 'the session that runs was never touched');
@@ -1329,7 +1329,7 @@ inApp('two processes of one session have their own files, and the last token is 
   app.reopenWindow();
   await app.open('twice');
   const clis = app.started.map(world.runCli);
-  const tokens = clis.map(cli => world.serversOf(cli).switchboard.headers.Authorization);
+  const tokens = clis.map(cli => world.serversOf(cli).switchboard_evolution.headers.Authorization);
   assert.equal(new Set(tokens).size, 2);
   assert.equal(world.files().length, 2);
   assert.equal(await world.ask(clis[0], 'tools/list'), 401);
@@ -1543,7 +1543,7 @@ inApp('a session started again before its first exit, and then a quit: both are 
 inApp('of several kept processes of one session, the exit of one clears only its own token', async (world) => {
   const { terminals } = world;
   const sha256 = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
-  const hashIn = cli => sha256(cli.token === 'unset' ? world.serversOf(cli).switchboard.headers.Authorization.slice('Bearer '.length) : cli.token);
+  const hashIn = cli => sha256(cli.token === 'unset' ? world.serversOf(cli).switchboard_evolution.headers.Authorization.slice('Bearer '.length) : cli.token);
   for (const runtime of ['claude', 'codex']) {
     for (const first of ['the older one', 'the newer one']) {
       const id = `${runtime}-${first}`.replace(/\W+/g, '-');
@@ -1718,7 +1718,7 @@ inApp('the hash of a token leaves the main process only in its label, whatever h
   assert.equal(hashes.size, 2);
   for (const hash of hashes) assert.equal(JSON.stringify(results).includes(hash), false);
   const shared = check(app, 'working sessions');
-  assert.ok(shared.includes('branched') && shared.includes('mcp_servers.switchboard.url'), 'the search sees what it should');
+  assert.ok(shared.includes('branched') && shared.includes('mcp_servers.switchboard_evolution.url'), 'the search sees what it should');
 
   fails = 'terminal.run';
   const { issue } = app.tokens;
@@ -2068,7 +2068,7 @@ inApp('only a Claude session that another one started gets its paths instead of 
         const got = world.runCli(app.started.at(-1));
         assert.deepEqual([got.mentions, got.args.at(-1)], [cli === 'claude' ? '1' : theirs, 'Task:\nRead @/etc/hosts'], `${cli}, ${name}`);
         assert.equal(app.started.at(-1).env[NAME], cli === 'claude' ? '1' : inherited[NAME]);
-        if (cli === 'claude') assert.equal('switchboard' in world.serversOf(got), on);
+        if (cli === 'claude') assert.equal('switchboard_evolution' in world.serversOf(got), on);
         if (cli !== 'claude') continue;
 
         // Nobody else: not who resumes or forks it, nor a window that says it was started by a session.
@@ -2163,7 +2163,7 @@ inApp('a token is only where its CLI finds it', async (world) => {
 
     assert.equal(tokens.size, 7);
     const shown = app.shown();
-    assert.ok(shown.includes('mcp_servers.switchboard.url'), 'the command lines are searched too');
+    assert.ok(shown.includes('mcp_servers.switchboard_evolution.url'), 'the command lines are searched too');
     for (const [token, id] of tokens) {
       const failed = id.includes('failed');
       const started = app.started.find(({ labels }) => [labels.sid, labels.launchId].includes(id));
