@@ -26,7 +26,7 @@ const { createSessionLauncher } = require('./remote-launch');
 const { createSessionControl, lastMessages } = require('./session-control');
 const { createControlTokens } = require('./session-control-tokens');
 const { createMcpHttpServer } = require('./session-control-mcp');
-const { TOKEN_VAR, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken } = require('./session-mcp-config');
+const { isTokenVar, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken } = require('./session-mcp-config');
 const { goesThroughLink } = require('./folder-links');
 const { createSessionNotices } = require('./session-notices');
 const { createSessionAlerts } = require('./session-alerts');
@@ -2145,7 +2145,7 @@ const promptImprover = createPromptImprover({
       entries: (catalog && catalog.entries) || [],
       readEntries: row ? async () => readViewerEntriesSince(getHarness(row.runtime), row, 0).entries : null,
       launch: { shell: profile.path, extraArgs: [...(profile.args || [])], envFiles },
-      env: { ...cleanPtyEnv, ...projectEnv },
+      env: { ...cleanPtyEnv, ...Object.fromEntries(Object.entries(projectEnv).filter(([name]) => !isTokenVar(name))) },
     };
   },
   newOpencodeId: () => getHarness('opencode').newSessionId(),
@@ -3803,9 +3803,9 @@ function isAnothersId(id, session) {
 }
 
 /** A session's PTY: in herdr-core when it runs, else node-pty. `labels` let a later start find it. */
-function spawnSessionPty(file, args, options, labels) {
+function spawnSessionPty(file, args, options, labels, privateToken) {
   if (hcEngine) {
-    return hcEngine.spawn(file, args, { cwd: options.cwd, env: options.env, cols: options.cols, rows: options.rows, labels });
+    return hcEngine.spawn(file, args, { cwd: options.cwd, env: options.env, cols: options.cols, rows: options.rows, labels, privateToken });
   }
   return pty.spawn(file, args, options);
 }
@@ -4407,8 +4407,9 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         ptyEnv.CLAUDE_CODE_SSE_PORT = String(mcpServer.port);
       }
       // Only a session's own token, and only where its CLI looks for it.
-      delete ptyEnv[TOKEN_VAR];
-      Object.assign(ptyEnv, given?.env, launchedEnv);
+      Object.assign(ptyEnv, launchedEnv);
+      for (const name of Object.keys(ptyEnv).filter(isTokenVar)) delete ptyEnv[name];
+      Object.assign(ptyEnv, given?.env);
 
       ptyProcess = spawnSessionPty(shell, shellArgs(shell, claudeCmd, shellExtraArgs), {
         name: 'xterm-256color',
@@ -4427,7 +4428,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         // change of the session's id leaves as they are.
         launchId: given?.tools.launchId,
         tokenHash: given?.tools.tokenHash,
-      });
+      }, given?.token);
 
     }
   } catch (err) {

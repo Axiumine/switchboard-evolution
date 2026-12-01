@@ -17,7 +17,7 @@
 //    else — collation, dates, and number formatting stay on the system
 //    default rather than being forced to some guessed region.
 
-const { TOKEN_VAR } = require('./session-mcp-config');
+const { isTokenVar } = require('./session-mcp-config');
 
 const LOCALE_VARS = ['LC_ALL', 'LC_CTYPE', 'LANG'];
 
@@ -44,10 +44,10 @@ const INHERITED_CLAUDE_SESSION_VARS = new Set([
 ]);
 
 // 4. Forget the token of a session that Switchboard may have been started
-//    from in the same way. It is that session's alone: whoever has it can use
+//    from in the same way, whatever the rest of its variable's name is
+//    (isTokenVar). It is that session's alone: whoever has it can use
 //    Switchboard's tools as that session. A session that has its own gets it
-//    when it starts (main.js). In any case, as Windows reads the names.
-const isSessionToken = name => name.toUpperCase() === TOKEN_VAR;
+//    when it starts (main.js).
 
 function buildPtyEnv(sourceEnv) {
   const env = Object.fromEntries(
@@ -57,7 +57,7 @@ function buildPtyEnv(sourceEnv) {
       k !== 'NODE_OPTIONS' &&
       k !== 'ORIGINAL_XDG_CURRENT_DESKTOP' &&
       k !== 'WT_SESSION' &&
-      !isSessionToken(k) &&
+      !isTokenVar(k) &&
       !INHERITED_CLAUDE_SESSION_VARS.has(k)
     )
   );

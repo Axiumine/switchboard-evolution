@@ -4,7 +4,9 @@
 // Claude reads them from a file of its own, the only place on disk with the
 // session's token. Its process has that path as an argument until it ends, so
 // the file is named after the launch and not after the session, whose id may
-// change. Codex has the token in its environment, and no file.
+// change. Codex has the token in its environment, and no file. A project's
+// config can make Codex send any variable to any server, without asking. So
+// the variable has a new random name at each launch, which is kept nowhere.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -14,12 +16,27 @@ const path = require('path');
 // be the user's: Codex adds our settings to a server with the same name, and
 // then may not start, and in Claude ours replaces it.
 const SERVER_NAME = 'switchboard_evolution';
-const TOKEN_VAR = 'SWITCHBOARD_MCP_TOKEN'; // Codex's token. No other session may have it (pty-env.js)
+const TOKEN_VAR = 'SWITCHBOARD_MCP_TOKEN'; // how the name of every variable with a token starts
 const TOOL_TIMEOUT_SEC = 660; // longer than the longest wait (session-control-tools.js)
 
 const LAUNCH_ID = /^[A-Za-z0-9_-]+$/;
 // <launch id>.json, or <launch id>.<anything>.json for what else the launch has here.
 const LAUNCH_FILE = /^([A-Za-z0-9_-]+)\.(?:.+\.)?json$/;
+
+/** A name for the variable with a token. Nothing else leads to it: not the session, its token or the time. */
+function newTokenVar() {
+  return `${TOKEN_VAR}_${crypto.randomBytes(16).toString('hex')}`;
+}
+
+/** Does a variable with this name have a token? No other session may have it. In any case, as Windows reads the names. */
+function isTokenVar(name) {
+  return name.toUpperCase().startsWith(TOKEN_VAR);
+}
+
+/** The tokens in an environment. */
+function tokensIn(env) {
+  return Object.entries(env || {}).filter(([name, value]) => isTokenVar(name) && value).map(([, value]) => String(value));
+}
 
 /** What is there, without following a link, or null. */
 function lookAt(file) {
@@ -96,10 +113,11 @@ function sessionMcpOptions({ harnessId, url, token, graph, dir, sessionId }) {
     return { mcpConfig: writePrivately(dir, sessionId, JSON.stringify(config, null, 2) + '\n') };
   }
   if (harnessId === 'codex') {
+    const tokenVar = newTokenVar();
     const switchboard = {
-      name: SERVER_NAME, url, bearerTokenEnvVar: TOKEN_VAR, toolTimeoutSec: TOOL_TIMEOUT_SEC, approvalMode: 'approve',
+      name: SERVER_NAME, url, bearerTokenEnvVar: tokenVar, toolTimeoutSec: TOOL_TIMEOUT_SEC, approvalMode: 'approve',
     };
-    return { mcpServers: [...(graph?.mcpServers || []), switchboard], env: { [TOKEN_VAR]: token } };
+    return { mcpServers: [...(graph?.mcpServers || []), switchboard], env: { [tokenVar]: token } };
   }
   return {};
 }
@@ -133,16 +151,31 @@ function removeLaunchFiles(dir, launchId) {
   removeFiles(dir, id => id === launchId);
 }
 
-/** A text that may have a session's token in it, such as an error's, as it can be shown or logged. */
+/**
+ * A text that may have a session's token in it, such as an error's, as it can
+ * be shown or logged. The random name of the token's variable is not in it either.
+ */
 function withoutToken(text, token) {
-  return token ? String(text).replaceAll(token, '[token]') : String(text);
+  const shown = token ? String(text).replaceAll(token, '[token]') : String(text);
+  return shown.replace(/(SWITCHBOARD_MCP_TOKEN_)[0-9a-f]{32}/gi, '$1[name]');
 }
 
-/** A text without the hash of any token (session-control-tokens.js), as it can be shown or logged. */
-function withoutHashes(text) {
-  return String(text).replace(/[0-9a-f]{64}/gi, '[hash]');
+/**
+ * What herdr-core says, as it can be shown or logged: without `tokens`, the
+ * names of their variables, or the hash of any token (session-control-tokens.js).
+ * The tokens go first, because the end of one next to a hash could be taken for
+ * a part of it. After a restart the app does not know the older ones, so
+ * anything that looks like one goes too.
+ */
+function withoutSecrets(text, tokens = []) {
+  // The longest first: one could be a part of another.
+  const known = [...tokens].sort((a, b) => b.length - a.length);
+  return known.reduce((shown, token) => withoutToken(shown, token), withoutToken(text))
+    .replace(/(?<![\w-])[\w-]{43}(?![\w-])/g, '[token]')
+    .replace(/[0-9a-f]{64}/gi, '[hash]');
 }
 
 module.exports = {
-  SERVER_NAME, TOKEN_VAR, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken, withoutHashes,
+  SERVER_NAME, isTokenVar, tokensIn, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken,
+  withoutSecrets,
 };

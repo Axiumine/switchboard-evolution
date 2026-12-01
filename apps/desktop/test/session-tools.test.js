@@ -91,7 +91,7 @@ function createWorld(root, base, coreCode) {
   // In place of every CLI: it says what it got, and ends.
   const fakeCli = at('fake-cli');
   fs.writeFileSync(fakeCli, `#!/bin/sh
-printf 'FAKE CLI\\0%s\\0%s\\0%s\\0' "\${SWITCHBOARD_MCP_TOKEN-unset}" "\${CLAUDE_CODE_DISABLE_FILE_MENTIONS-unset}" "$#"
+printf 'FAKE CLI\\0%s\\0%s\\0%s\\0' "$(env | grep -i '^SWITCHBOARD_MCP_TOKEN')" "\${CLAUDE_CODE_DISABLE_FILE_MENTIONS-unset}" "$#"
 printf '%s\\0' "$@"
 `, { mode: 0o755 });
 
@@ -170,13 +170,16 @@ printf '%s\\0' "$@"
         .filter(entry => entry.isFile() && fs.readFileSync(path.join(entry.parentPath, entry.name), 'latin1').includes(text))
         .map(entry => entry.name).sort();
     },
+    /** The names in an environment that start like the variable of a token, in any case. */
+    tokenVars: env => Object.keys(env).filter(name => /^switchboard_mcp_token/i.test(name)),
     /** What a CLI gets: the shell that the terminal was started with runs its command. */
     runCli({ file, args, cwd, env }) {
       const run = spawnSync(file, args, { cwd, env, input: '', encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
       const said = run.stdout?.split('FAKE CLI\0')[1];
       if (!said) return { failed: `${run.error || ''}${run.stderr}` };
-      const [token, mentions, count, ...rest] = said.split('\0');
-      return { token, mentions, args: rest.slice(0, Number(count)) };
+      const [vars, mentions, count, ...rest] = said.split('\0');
+      const tokenVars = Object.fromEntries(vars.split('\n').filter(Boolean).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+      return { token: Object.values(tokenVars)[0] ?? 'unset', tokenVars, mentions, args: rest.slice(0, Number(count)) };
     },
     /** The MCP servers a CLI finds in what it got, as it would read them: { name: its settings }. */
     serversOf(cli) {
@@ -193,7 +196,7 @@ printf '%s\\0' "$@"
     async ask(cli, method, params) {
       const { switchboard_evolution: switchboard } = world.serversOf(cli);
       const authorization = switchboard.headers?.Authorization
-        ?? `Bearer ${switchboard.bearer_token_env_var === 'SWITCHBOARD_MCP_TOKEN' ? cli.token : 'none'}`;
+        ?? `Bearer ${cli.tokenVars[switchboard.bearer_token_env_var] ?? 'none'}`;
       // Always on a new connection: one to a server that has stopped would be of no use.
       const request = http.request(switchboard.url, {
         method: 'POST', agent: false, signal: AbortSignal.timeout(LIMIT),
@@ -567,8 +570,10 @@ inApp('every Claude or Codex session gets the tools, and what it gets works', as
         } else {
           if (graph) assert.deepEqual(servers['codebase-memory-mcp'], { command: CBM, args: ['--tool-profile=scout'] });
           assert.deepEqual(servers.switchboard_evolution, {
-            url, bearer_token_env_var: 'SWITCHBOARD_MCP_TOKEN', tool_timeout_sec: 660, default_tools_approval_mode: 'approve',
+            url, bearer_token_env_var: Object.keys(cli.tokenVars)[0], tool_timeout_sec: 660, default_tools_approval_mode: 'approve',
           });
+          assert.equal(Object.keys(cli.tokenVars).length, 1);
+          assert.match(Object.keys(cli.tokenVars)[0], /^SWITCHBOARD_MCP_TOKEN_[0-9a-f]{32}$/);
           assert.match(cli.token, /^[\w-]{43}$/);
         }
         assert.equal((await world.ask(cli, 'tools/list')).tools.length, 6, label);
@@ -667,7 +672,7 @@ inApp('without the tools a session starts exactly as before', async (world) => {
     for (const open of [...app.activeSessions.keys()]) await app.exit(open);
   }
 
-  const app = await world.start({ inherited: { SWITCHBOARD_MCP_TOKEN: 'inherited' } });
+  const app = await world.start({ inherited: { SWITCHBOARD_MCP_TOKEN: 'inherited', [`SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`]: 'inherited' } });
   db.setSetting('global', { agentSessions: false });
   await check(app, 'off');
   db.setSetting('global', { agentSessions: true });
@@ -701,7 +706,7 @@ inApp('without the tools a session starts exactly as before', async (world) => {
 inApp('plain terminals, OpenCode and a session that is already open get nothing', async (world) => {
   const { folders, db } = world;
   world.setGraph(true);
-  const app = await world.start({ inherited: { SWITCHBOARD_MCP_TOKEN: 'inherited' } });
+  const app = await world.start({ inherited: { SWITCHBOARD_MCP_TOKEN: 'inherited', [`SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`]: 'inherited' } });
   let waited = 0;
   app.context.countWait = () => { waited += 1; };
   app.read('sessionControlReady = { then(done) { countWait(); done(); } }');
@@ -712,7 +717,7 @@ inApp('plain terminals, OpenCode and a session that is already open get nothing'
   assert.equal(app.inputs.length, 1, "only OpenCode's arguments are made");
   assert.deepEqual(app.inputs[0].options, { runtime: 'opencode', projectId: 'p1', addDirs: folders['app-api'] });
   for (const { env, labels } of app.started) {
-    assert.equal('SWITCHBOARD_MCP_TOKEN' in env || 'launchId' in labels, false);
+    assert.equal(world.tokenVars(env).length > 0 || 'launchId' in labels, false);
   }
   assert.deepEqual([world.files(), world.hashes()], [[], 0]);
 
@@ -862,7 +867,7 @@ inApp('a launch that does not start leaves nothing, also one that had a token', 
     'the process': [{ spawn: fail }, 'Error spawning PTY: it broke'],
     'an error that quotes the environment and the file': [{
       spawn(_file, _args, { env }) {
-        const own = [env.SWITCHBOARD_MCP_TOKEN, ...world.files().filter(name => name !== 'lead.json').map(world.fileToken)].filter(Boolean);
+        const own = [...world.tokenVars(env).map(name => env[name]), ...world.files().filter(name => name !== 'lead.json').map(world.fileToken)].filter(Boolean);
         assert.equal(own.length, 1);
         throw new Error(`no ${own[0]}, and ${own[0]}`);
       },
@@ -1042,7 +1047,7 @@ inApp('when the token or the file cannot be made, the session starts without the
           const cli = world.runCli(app.started.at(-1));
           assert.deepEqual(Object.keys(world.serversOf(cli)), graph ? ['codebase-memory-mcp'] : [], label);
           if (graph && runtime === 'claude') assert.equal(cli.args[cli.args.indexOf('--mcp-config') + 1], graphFile, label);
-          assert.deepEqual([cli.token, 'SWITCHBOARD_MCP_TOKEN' in env, 'launchId' in labels && labels.launchId !== undefined], ['unset', false, false], label);
+          assert.deepEqual([cli.token, world.tokenVars(env).length > 0, 'launchId' in labels && labels.launchId !== undefined], ['unset', false, false], label);
           assert.deepEqual(world.files(), [], label);
           const beforeToken = ['the settings', 'the address'].includes(what);
           assert.equal(world.hashOf(id) !== null, had && beforeToken, label);
@@ -1454,7 +1459,7 @@ inApp('what was stopped with the last window is cleaned up by the quit, whenever
           const app = await world.start({ engine: 'missing', platform });
           const ids = Array.from({ length: count }, (_, i) => `s${i}`);
           for (const [i, id] of ids.entries()) assert.equal((await app.open(id, kinds[i])).ok, true, label);
-          const tokens = ids.map((id, i) => app.started[i].env.SWITCHBOARD_MCP_TOKEN ?? world.fileToken(`${id}.json`));
+          const tokens = ids.map((id, i) => app.started[i].env[world.tokenVars(app.started[i].env)[0]] ?? world.fileToken(`${id}.json`));
           assert.deepEqual(tokens.map(token => app.tokens.resolve(token)), ids, label);
           const ptys = ids.map(id => app.ptyOf(id));
           const exit = () => { for (const pty of ptys) pty.exit({ exitCode: 0, signal: 1 }); };
@@ -1737,7 +1742,7 @@ inApp('the hash of a token leaves the main process only in its label, whatever h
     fails = method;
     app = await world.start({ engine: 'hc', onCall });
     check(app, method);
-    assert.ok(app.errors.length > 0 && app.errors.every(text => logged.test(text) && text.includes('[hash]')), app.errors.join('\n').slice(0, 500));
+    assert.ok(app.errors.length > 0 && app.errors.every(text => logged.test(text) && text.includes('diagnostic withheld')), app.errors.join('\n').slice(0, 500));
     assert.deepEqual([...app.activeSessions.keys()], []);
     app.errors.length = 0;
     await app.crash();
@@ -2015,14 +2020,19 @@ inApp('the clean-up comes before any call or launch, and an error in it stops no
 inApp("no session gets another one's token, whoever set it, and a session's own wins", async (world) => {
   const { db } = world;
   const theirs = 'T'.repeat(43);
-  const app = await world.start({ inherited: { SWITCHBOARD_MCP_TOKEN: theirs, Switchboard_Mcp_Token: theirs, USER_VALUE: 'kept' } });
+  // The old name, random ones, and others that start the same, in any case.
+  const set = (digit) => {
+    const random = `SWITCHBOARD_MCP_TOKEN_${digit.repeat(32)}`;
+    return Object.fromEntries(['SWITCHBOARD_MCP_TOKEN', 'Switchboard_Mcp_Token', random, random.toLowerCase(), `switchboard_mcp_token${digit}`].map(name => [name, theirs]));
+  };
+  const app = await world.start({ inherited: { ...set('1'), USER_VALUE: 'kept' } });
   const { launchContext } = app.context.projects;
   app.context.projects.launchContext = (...args) => {
     const found = launchContext(...args);
-    return found && { ...found, env: { ...found.env, SWITCHBOARD_MCP_TOKEN: theirs, PROJECT_VALUE: 'kept' } };
+    return found && { ...found, env: { ...found.env, ...set('2'), PROJECT_VALUE: 'kept' } };
   };
   const { getHarness } = app.context;
-  app.context.getHarness = id => ({ ...getHarness(id), launchEnv: () => ({ SWITCHBOARD_MCP_TOKEN: theirs, HARNESS_VALUE: 'kept' }) });
+  app.context.getHarness = id => ({ ...getHarness(id), launchEnv: () => ({ ...set('3'), HARNESS_VALUE: 'kept' }) });
 
   for (const on of [true, false]) {
     db.setSetting('global', { agentSessions: on });
@@ -2033,14 +2043,132 @@ inApp("no session gets another one's token, whoever set it, and a session's own 
       assert.equal((await app.open(label.replace(/\W+/g, '-'), { projectId: 'p1', ...options })).ok, true, label);
       const { env } = app.started.at(-1);
       assert.equal(JSON.stringify(app.started.at(-1)).includes(theirs), false, label);
-      const names = Object.keys(env).filter(name => /^switchboard_mcp_token$/i.test(name));
-      assert.deepEqual(names, kind === 'codex' && on ? ['SWITCHBOARD_MCP_TOKEN'] : [], label);
-      if (names.length) assert.equal(app.tokens.resolve(env.SWITCHBOARD_MCP_TOKEN), label.replace(/\W+/g, '-'));
+      const names = world.tokenVars(env);
+      assert.equal(names.length, kind === 'codex' && on ? 1 : 0, label);
+      if (names.length) {
+        assert.match(names[0], /^SWITCHBOARD_MCP_TOKEN_[0-9a-f]{32}$/);
+        assert.equal(app.tokens.resolve(env[names[0]]), label.replace(/\W+/g, '-'));
+        assert.equal(world.serversOf(world.runCli(app.started.at(-1))).switchboard_evolution.bearer_token_env_var, names[0]);
+      }
       assert.equal(env.USER_VALUE, 'kept', label);
       if (kind !== 'terminal') assert.deepEqual([env.PROJECT_VALUE, env.HARNESS_VALUE], ['kept', 'kept'], label);
     }
   }
   assert.deepEqual(app.errors, []);
+});
+
+inApp('each Codex launch has its token in a variable with a new name, which is kept nowhere', async (world) => {
+  const { db } = world;
+  const names = [];
+  for (const engine of ['inside', 'hc']) {
+    const app = await world.start({ engine });
+    const launch = async (id, options = {}) => {
+      const cli = await app.cli(id, { runtime: 'codex', ...options });
+      const { env } = app.started.at(-1);
+      const [name, ...more] = world.tokenVars(env);
+      assert.deepEqual([more, cli.tokenVars], [[], { [name]: env[name] }]);
+      assert.match(name, /^SWITCHBOARD_MCP_TOKEN_[0-9a-f]{32}$/);
+      assert.equal(app.tokens.resolve(env[name]), id);
+      assert.equal(world.serversOf(cli).switchboard_evolution.bearer_token_env_var, name);
+      assert.deepEqual(cli.args.filter(arg => /switchboard_mcp_token/i.test(arg)), [`mcp_servers.switchboard_evolution.bearer_token_env_var="${name}"`]);
+      assert.equal((await world.use(cli, 'list_projects')).length, 1);
+      names.push(name);
+    };
+    await launch(`${engine}-one`);
+    await launch(`${engine}-two`);
+    const resumed = `${engine}-resumed`;
+    world.index(resumed, 'codex');
+    for (let i = 0; i < 2; i += 1) {
+      await launch(resumed, { isNew: false });
+      await app.exit(resumed);
+    }
+    await launch(`${engine}-fork`, { forkFrom: resumed });
+    // A failed start quotes it, in the app's own error too.
+    app.hooks = { spawn(_file, args, options) { throw new Error(JSON.stringify([args, options])); } };
+    const failed = await app.open(`${engine}-failed`, { runtime: 'codex' });
+    app.hooks = {};
+    assert.match(failed.error, /SWITCHBOARD_MCP_TOKEN_\[name\]/);
+    assert.doesNotMatch(failed.error, /SWITCHBOARD_MCP_TOKEN_[0-9a-f]{32}/i);
+
+    const kept = JSON.stringify([app.events, app.logged, app.results, app.sent, world.terminals, [...db.getAllMeta()], db.getAllCached?.()]);
+    for (const name of names) {
+      assert.equal(kept.includes(name), false, name);
+      assert.deepEqual(world.filesWith(name), [], name);
+      if (engine === 'hc') assert.ok(app.core.calls.filter(call => JSON.stringify(call).includes(name)).every(call => call.method === 'terminal.run'));
+    }
+    for (const id of [...app.activeSessions.keys()]) await app.exit(id);
+    await app.crash();
+    world.terminals.length = 0;
+  }
+  assert.deepEqual([names.length, new Set(names).size], [10, 10]);
+});
+
+inApp('whatever herdr-core says, at the start or later, no token or its variable is shown or logged', async (world) => {
+  const { terminals } = world;
+  const requests = []; // as they came, with their environment
+  const secrets = new Set();
+  let fails = null;
+  const onCall = (msg, { core }) => {
+    if (msg.method === 'terminal.run') {
+      requests.push(structuredClone(msg.params));
+      for (const name of world.tokenVars(msg.params.env)) secrets.add(name).add(msg.params.env[name]);
+      if (msg.params.labels.launchId) secrets.add(world.fileToken(`${msg.params.labels.launchId}.json`));
+    }
+    if (msg.method !== fails) return false;
+    // Everything it knows: as objects and as text. While the app knows a token, also right before a hash.
+    const own = [...secrets].filter(value => !value.toUpperCase().startsWith('SWITCHBOARD_MCP_TOKEN'));
+    const said = fails === 'terminal.run' ? own.map(token => `\u001b${token}${'d4'.repeat(32)}`) : [...secrets];
+    core.toEngine.write(world.frame({ jsonrpc: '2.0', id: msg.id, error: {
+      code: -32000, message: `refused: ${JSON.stringify({ requests, terminals })} ${[...secrets].map(secret => `"${secret}"`).join(' ')}`,
+      data: { kind: 'broken', requests, said },
+    } }));
+    return true;
+  };
+  const { inspect } = require('node:util');
+  const check = (app, what, count) => {
+    const shown = inspect([app.events, app.logged, app.errors, app.results, app.sent], { depth: null, maxArrayLength: null, maxStringLength: null });
+    assert.equal(secrets.size, count, what);
+    for (const secret of secrets) assert.equal(shown.includes(secret) || shown.includes(secret.slice(0, 38)), false, `${what}: a secret is shown`);
+    return shown;
+  };
+  // Claude's token is one secret, and Codex's are two: with its variable's name.
+  let app = await world.start({ engine: 'hc', onCall });
+  for (const runtime of ['claude', 'codex']) await app.open(`kept-${runtime}`, { runtime });
+  check(app, 'started', 3);
+
+  let count = 3;
+  for (const method of ['terminal.run', 'terminal.attach']) {
+    fails = method;
+    await app.open(`failed-${method}`, { runtime: 'codex' });
+    await world.until(() => !app.activeSessions.has(`failed-${method}`), 'it fails');
+    count += 2;
+    const shown = check(app, method, count);
+    assert.ok(shown.includes('could not start this terminal in herdr-core: refused: ') && shown.includes('SWITCHBOARD_MCP_TOKEN_[name]') && shown.includes('[token]'), method);
+  }
+  // Later, in the same app: errors of calls that the app makes, or that are only passed on.
+  for (const method of ['terminal.label', 'terminal.kill', 'terminal.list']) {
+    fails = method;
+    const error = await world.within(app.engine._call(method, { terminal: 't1', labels: {} }), method).then(() => null, err => err);
+    const text = inspect(error, { depth: null, showHidden: true });
+    for (const secret of secrets) assert.equal(text.includes(secret), false, method);
+    assert.match(text, /\[token\]/);
+  }
+  fails = null;
+  await app.crash();
+
+  // After a restart the app knows no token's value. It logs these errors.
+  for (const [method, logged] of [['terminal.list', /could not list kept sessions/], ['terminal.attach', /could not pick up/]]) {
+    fails = method;
+    app = await world.start({ engine: 'hc', onCall });
+    const shown = check(app, `${method} after a restart`, count);
+    assert.ok(app.errors.length > 0 && app.errors.every(text => logged.test(text)), app.errors.join('\n').slice(0, 300));
+    assert.match(shown, /diagnostic withheld/);
+    app.errors.length = 0;
+    await app.crash();
+  }
+  fails = null;
+  app = await world.start({ engine: 'hc', onCall });
+  assert.ok(app.activeSessions.has('kept-codex') && app.activeSessions.has('kept-claude'));
 });
 
 inApp('only a Claude session that another one started gets its paths instead of the files it mentions', async (world) => {
@@ -2172,7 +2300,7 @@ inApp('a token is only where its CLI finds it', async (world) => {
       assert.equal(shown.includes(token), false, id);
       assert.deepEqual(world.filesWith(token), runtime === 'claude' ? [`${id}.json`] : [], id);
       assert.deepEqual(app.started.filter(one => JSON.stringify(one).includes(token)).map(one => one.labels.sid), runtime === 'codex' ? [id] : [], id);
-      if (runtime === 'codex') assert.deepEqual(Object.entries(started.env).filter(([, value]) => value.includes(token)), [['SWITCHBOARD_MCP_TOKEN', token]]);
+      if (runtime === 'codex') assert.deepEqual(Object.entries(started.env).filter(([, value]) => value.includes(token)), [[world.tokenVars(started.env)[0], token]]);
     }
     // herdr-core gets the environment in its request to start a terminal, and nowhere else.
     if (engine === 'hc') {

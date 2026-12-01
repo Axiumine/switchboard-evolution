@@ -54,4 +54,8 @@ test("a session's token for Switchboard's tools is not passed on", () => {
   // Switchboard may have been started from a Codex session that has one.
   const env = buildPtyEnv({ LANG: 'en_US.UTF-8', SWITCHBOARD_MCP_TOKEN: 'another', Switchboard_Mcp_Token: 'on Windows', SWITCHBOARD_DATA_DIR: '/data' });
   assert.deepEqual(env, { LANG: 'en_US.UTF-8', SWITCHBOARD_DATA_DIR: '/data' });
+  // Each launch has its token in a variable with a name of its own.
+  const random = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;
+  const others = { LANG: 'en_US.UTF-8', MY_SWITCHBOARD_MCP_TOKEN: 'the user\'s', SWITCHBOARD_MCP: 'kept' };
+  assert.deepEqual(buildPtyEnv({ ...others, [random]: 'a', [random.toLowerCase()]: 'b', SWITCHBOARD_MCP_TOKEN_: 'c', switchboard_mcp_tokenX: 'd' }), others);
 });

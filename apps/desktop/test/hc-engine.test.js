@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
+const { inspect } = require('node:util');
 
 const { createHcEngine, locateHc, hcSessionName, versionAtLeast, parseVersion, frameBytes, KIND } = require('../hc-engine');
 
@@ -340,7 +341,7 @@ for (const count of [1, 3]) {
     ptys[0].resize(90, 33); // while there is no connection
     await w.fireTimer();
     await w.reconnected();
-    assert.deepEqual(w.callsOn(1), [...ptys.map(pty => `attach ${pty.address}`), 'probe']);
+    assert.deepEqual(w.callsOn(1), ['list', ...ptys.map(pty => `attach ${pty.address}`), 'probe']);
     const attached = w.connections[1].calls.filter(c => c.method === 'terminal.attach').map(c => c.params);
     assert.deepEqual(attached[0], { terminal: 't1', cols: 90, rows: 33, history: 0, resumed: true });
     ptys.forEach((pty, i) => { assert.equal(pty.channel, w.connections[1].channelOf(pty.address)); pty.write(`keys ${i}`); });
@@ -361,7 +362,7 @@ test('with no terminal open, the reconnection is as it always was', async (t) =>
   assert.equal(w.connections.length, 1, 'it waits');
   await w.fireTimer();
   await soon(() => pty.channel !== null, 'the new terminal is attached');
-  assert.deepEqual(w.callsOn(1), ['run new', 'attach t1']);
+  assert.deepEqual(w.callsOn(1), ['list', 'run new', 'attach t1']);
   assert.deepEqual([w.delays, w.timers, w.connections.length], [[500], [], 2]);
   w.engine.close();
 });
@@ -377,16 +378,16 @@ test('requests made during a reconnection are sent once, in order, after the ter
   const listed = follow(w.engine.list(), 'the list');
   const launched = w.engine.spawn('/bin/sh', ['-c', 'claude'], { cwd: '/', labels: { sid: 'new' } });
   await w.fireTimer();
-  assert.deepEqual(w.callsOn(1), ['attach t1'], 'nothing else is sent while it attaches');
+  assert.deepEqual(w.callsOn(1), ['list', 'attach t1'], 'nothing else is sent while it attaches');
   a.relabel({ late: 'x' });
   held[0]();
   await soon(() => held.length === 2, 'the second terminal is attached');
-  assert.deepEqual(w.callsOn(1), ['attach t1', 'attach t2']);
+  assert.deepEqual(w.callsOn(1), ['list', 'attach t1', 'attach t2']);
   held[1]();
   assert.ok((await listed()).value);
   await soon(() => launched.channel !== null, 'the launched terminal is attached');
   // In the order they were made. A launch takes one more step before it asks, so the list comes first.
-  assert.deepEqual(w.callsOn(1), ['attach t1', 'attach t2', 'label t1', 'kill t2', 'list', 'run new', 'label t1', 'attach t3']);
+  assert.deepEqual(w.callsOn(1), ['list', 'attach t1', 'attach t2', 'label t1', 'kill t2', 'list', 'run new', 'label t1', 'attach t3']);
   w.engine.close();
 });
 
@@ -489,7 +490,7 @@ test('a second drop while the terminals are attached again starts over, and noth
   await w.fireTimer();
   await soon(() => held.length === 1, 'the second terminal is attached');
   await w.drop();
-  assert.deepEqual(w.callsOn(1), ['attach t1', 'attach t2']);
+  assert.deepEqual(w.callsOn(1), ['list', 'attach t1', 'attach t2']);
   assert.deepEqual(w.logged, [], 'it has not reconnected');
   const during = follow(w.engine._call('probe'), 'a request made after the second drop');
   await turns();
@@ -498,7 +499,7 @@ test('a second drop while the terminals are attached again starts over, and noth
   assert.ok((await listed()).value);
   assert.equal((await during()).error, undefined);
   await soon(() => launched.channel !== null, 'the launched terminal is attached');
-  assert.deepEqual(w.callsOn(2), ['attach t1', 'attach t2', 'attach t3', 'list', 'run new', 'probe', 'attach t4']);
+  assert.deepEqual(w.callsOn(2), ['list', 'attach t1', 'attach t2', 'attach t3', 'list', 'run new', 'probe', 'attach t4']);
   ptys.forEach(pty => assert.equal(pty.channel, w.connections[2].channelOf(pty.address)));
   assert.deepEqual([w.delays, w.timers, w.connections.length], [[500, 500], [], 3]);
   assert.deepEqual(ptys.flatMap(pty => pty.exits), []);
@@ -512,7 +513,7 @@ test('a drop after a complete reconnection is followed by another', async (t) =>
     await w.drop();
     await w.fireTimer();
     await w.reconnected();
-    assert.deepEqual(w.callsOn(n), ['attach t1', 'probe']);
+    assert.deepEqual(w.callsOn(n), ['list', 'attach t1', 'probe']);
     assert.equal(pty.channel, w.connections[n].channelOf('t1'));
   }
   assert.deepEqual([w.delays, w.timers, w.connections.length], [[500, 500], [], 3]);
@@ -527,7 +528,7 @@ test('a connection that fails is one failed try: one reconnection goes on, and a
   await w.reconnected();
   assert.deepEqual(w.delays, [500, 1000, 2000, 5000]);
   assert.deepEqual([w.timers, w.connections.length], [[], 5]);
-  assert.deepEqual(w.callsOn(4), ['attach t1', 'attach t2', 'probe']);
+  assert.deepEqual(w.callsOn(4), ['list', 'attach t1', 'attach t2', 'probe']);
   assert.deepEqual(ptys.flatMap(pty => pty.exits), []);
   w.engine.close();
 });
@@ -552,14 +553,14 @@ test('a terminal picked up during a reconnection is attached once, with its hist
   const adopted = follow(w.engine.adopt(w.terminals[1], { history: 300 }), 'picking up the terminal');
   await w.fireTimer();
   const { value: pty } = await adopted();
-  assert.deepEqual(w.callsOn(1), ['attach t1', 'attach kept']);
+  assert.deepEqual(w.callsOn(1), ['list', 'attach t1', 'attach kept']);
   assert.deepEqual(w.connections[1].calls.at(-1).params, { terminal: 'kept', cols: 120, rows: 30, history: 300, resumed: false });
   assert.equal(pty.channel, w.connections[1].channelOf('kept'));
   // From then on it is attached again like the others.
   await w.drop();
   await w.fireTimer();
   await w.reconnected();
-  assert.deepEqual(w.callsOn(2), ['attach t1', 'attach kept', 'probe']);
+  assert.deepEqual(w.callsOn(2), ['list', 'attach t1', 'attach kept', 'probe']);
   w.engine.close();
 });
 
@@ -686,13 +687,24 @@ test('a start that fails says whether its program may be running', async (t) => 
 
 test("the token of Switchboard's tools is not in the error of a start, nor in the log", async () => {
   const token = 'Ab-_'.repeat(10) + 'xyz';
-  for (const env of [{ SWITCHBOARD_MCP_TOKEN: token }, { OTHER: 'value' }]) {
+  const random = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;
+  // [its environment, what is shown of it]
+  const cases = [
+    [{ SWITCHBOARD_MCP_TOKEN: token }, '"SWITCHBOARD_MCP_TOKEN":"[token]"'],
+    [{ [random]: token }, '"SWITCHBOARD_MCP_TOKEN_[name]":"[token]"'],
+    [{ [random.toLowerCase()]: token }, '"switchboard_mcp_token_[name]":"[token]"'],
+    [{ [random]: token, SWITCHBOARD_MCP_TOKEN: 'short', Switchboard_Mcp_Token_2: 'shorter' },
+      '"SWITCHBOARD_MCP_TOKEN_[name]":"[token]","SWITCHBOARD_MCP_TOKEN":"[token]","Switchboard_Mcp_Token_2":"[token]"'],
+    [{ OTHER: 'value' }, '"OTHER":"value"'],
+  ];
+  for (const [env, expected] of cases) {
     // As if the core quoted the whole request.
     const core = fakeCore({
       onCall: (msg, { fail }) => { if (msg.method !== 'terminal.run') return false; fail('invalid', `bad request: ${JSON.stringify(msg.params)}`); return true; },
     });
     const logged = [];
     const engine = await createHcEngine({ connect: core.connect, log: { ...quiet, error: (...args) => logged.push(...args) } });
+    await engine.list();
     const pty = engine.spawn('/bin/sh', [], { cwd: '/', env });
     const out = [];
     const exits = [];
@@ -702,8 +714,8 @@ test("the token of Switchboard's tools is not in the error of a start, nor in th
     const shown = out.join('') + logged.map(entry => `${entry} ${entry?.stack} ${JSON.stringify(entry)}`).join('');
     assert.match(out.join(''), /could not start this terminal in herdr-core: bad request/);
     assert.ok(logged.length > 0);
-    assert.equal(shown.includes(token), false);
-    assert.equal(out.join('').includes(env.OTHER ? '"OTHER":"value"' : '"SWITCHBOARD_MCP_TOKEN":"[token]"'), true, 'the rest is as it was');
+    assert.equal(shown.includes(token) || shown.includes('0f0f'), false);
+    assert.equal(out.join('').includes(expected), true, 'the rest is as it was');
     assert.equal(core.calls.find(call => call.method === 'terminal.run').params.env, core.calls.at(-1).params.env);
     engine.close();
   }
@@ -734,7 +746,7 @@ test('the list for picking up sessions is the live terminals; what may be runnin
   assert.deepEqual(engine.mayBeRunning()[1], records[1], 'as they came');
 
   // Each list counts alone: after one that fails, or is not one, what an earlier one said is not used.
-  await assert.rejects(list('fails'), /no list/);
+  await assert.rejects(list('fails'), /diagnostic withheld/);
   assert.equal(engine.mayBeRunning(), null);
   assert.deepEqual(await list({ terminals: [] }), []);
   assert.deepEqual(engine.mayBeRunning(), []);
@@ -756,13 +768,14 @@ test('no hash of a token is in an error of herdr-core, nor in what it writes to 
   const clean = 'not a hash: ' + 'a1b2'.repeat(15) + 'a1b';
   const core = fakeCore({
     onCall(msg) {
-      if (msg.method !== 'terminal.list') return false;
+      if (msg.method !== 'terminal.list' || !core.calls.some(call => call.method === 'terminal.list' && call.id !== msg.id)) return false;
       const error = { code: -32000, message: `refused ${hash}, ${hash} and ${clean}`, data: { kind: 'broken', list: [{ tokenHash: other }, 7, null] } };
       core.toEngine.write(frameBytes(0, KIND.DATA, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error }))));
       return true;
     },
   });
   const engine = await createHcEngine({ connect: core.connect, log: quiet });
+  await engine.list(); // establish that every terminal is known
   const error = await engine.list().then(() => null, err => err);
   assert.equal(error.message, `refused [hash], [hash] and ${clean}`);
   assert.deepEqual([error.kind, error.data], ['broken', { kind: 'broken', list: [{ tokenHash: '[hash]' }, 7, null] }]);
@@ -772,14 +785,16 @@ test('no hash of a token is in an error of herdr-core, nor in what it writes to 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-stderr-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const binary = path.join(dir, 'says-something');
-  fs.writeFileSync(binary, `#!/bin/sh\necho 'labels: ${hash} ${other}' >&2\nsleep 0.2\n`, { mode: 0o755 });
+  const token = `${'Zx-_'.repeat(10)}abc`;
+  const variable = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;
+  fs.writeFileSync(binary, `#!/bin/sh\nprintf '%s' 'labels: ${hash} ${other} ${variable}=${token.slice(0, 15)}' >&2\nsleep 0.1\nprintf '%s' '${token.slice(15)}' >&2\nsleep 0.1\n`, { mode: 0o755 });
   const warned = [];
   const started = createHcEngine({ binary, env: { PATH: '/usr/bin:/bin' }, log: { ...quiet, warn: text => warned.push(text) } });
   await assert.rejects(Promise.race([
     started, new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('not in time')), 4000).unref(); }),
   ]), /connection closed/);
-  assert.ok(warned.includes('[hc] labels: [hash] [hash]'), warned.join(' | '));
-  assert.equal(warned.join().includes(hash) || warned.join().includes(other), false);
+  assert.ok(warned.includes('[hc] herdr-core diagnostic withheld'), warned.join(' | '));
+  for (const secret of [hash, other, token, variable]) assert.equal(warned.join().includes(secret), false);
 });
 
 // --- Answers with unusual text ---
@@ -807,6 +822,7 @@ async function engineWithAnswers(t, ...answers) {
   core.raw = text => core.toEngine.write(frameBytes(0, KIND.DATA, Buffer.from(text)));
   const engine = await createHcEngine({ connect: core.connect, log: quiet });
   t.after(() => engine.close());
+  await engine.list();
   return { engine, core, asked, ask: (what = 'odd') => follow(engine._call(what), what) };
 }
 
@@ -948,13 +964,33 @@ test('a start whose answer cannot be read may have started the program', async (
   }
 });
 
+test('cold diagnostics keep only the terminal classification used for recovery', async (t) => {
+  let kind = 'not_found';
+  const core = fakeCore({ onCall(msg, { fail }) {
+    if (msg.method !== 'terminal.list') return false;
+    fail(kind, 'private diagnostic text');
+    return true;
+  } });
+  const engine = await createHcEngine({ connect: core.connect, log: quiet });
+  t.after(() => engine.close());
+  for (const expected of ['not_found', undefined]) {
+    await assert.rejects(engine.list(), err => {
+      assert.equal(err.message, 'herdr-core diagnostic withheld');
+      assert.equal(err.kind, expected);
+      assert.equal(err.data, undefined);
+      return true;
+    });
+    kind = 'unrecognized private value';
+  }
+});
+
 test('the first answer, a plain line, ends its call too', async () => {
-  const answers = {
-    '\u001b[hash]': id => JSON.stringify({ id, error: { message: `\u001b${HASH}` } }),
-    "herdr-core's answer could not be read": id => `{"id":${id},"result":{"framed":true,`,
-    "herdr-core's error could not be read": id => `{"id":${id},"error":{"message":{"toString":1,"valueOf":1}}}`,
-  };
-  for (const [message, answer] of Object.entries(answers)) {
+  const answers = [
+    ['herdr-core diagnostic withheld', id => JSON.stringify({ id, error: { message: `\u001b${HASH}` } })],
+    ["herdr-core's answer could not be read", id => `{"id":${id},"result":{"framed":true,`],
+    ['herdr-core diagnostic withheld', id => `{"id":${id},"error":{"message":{"toString":1,"valueOf":1}}}`],
+  ];
+  for (const [message, answer] of answers) {
     const core = fakeCore({ onCall: msg => core.toEngine.write(`${answer(msg.id)}\n`) || true });
     const { error } = await follow(createHcEngine({ connect: core.connect, log: quiet }), 'the connection')();
     assert.equal(error.message, message);
@@ -971,4 +1007,148 @@ test('plain lines that are not messages are left out, and end nothing', async ()
   const { value: engine } = await follow(createHcEngine({ connect: core.connect, log: quiet }), 'the connection')();
   assert.equal(engine.version, '0.1.21');
   engine.close();
+});
+
+// --- Tokens, in any error ---
+
+test('the tokens of the started sessions are in no later error, however herdr-core writes them', async (t) => {
+  // Its end, next to a hash, could be a part of it: tokens are removed first.
+  const token = `${'Zx-_'.repeat(10)}abc`;
+  const name = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;
+  const { engine, core, asked, ask } = await engineWithAnswers(t);
+  const pty = engine.spawn('/bin/sh', [], { cwd: '/', env: { [name]: token } });
+  await soon(() => pty.channel !== null, 'it starts');
+  const answer = async (error) => {
+    const answered = ask();
+    await soon(() => asked.length > 0, 'the call is sent');
+    core.raw(JSON.stringify({ id: asked.shift(), error }));
+    return (await answered()).error;
+  };
+  for (const char of ['', '\u001b', '\0', '\b', '\f', '\ud83d']) {
+    const text = `${char}${token}${HASH} x${token}y ${HASH}${token} ${name}`;
+    const shown = `${char}[token][hash] x[token]y [hash][token] SWITCHBOARD_MCP_TOKEN_[name]`;
+    const error = await answer({ message: text, data: { kind: text, [text]: [{ [name]: token }] } });
+    assert.equal(error.message, shown);
+    assert.equal(error.kind, shown);
+    assert.deepEqual(error.data, { kind: shown, [shown]: [{ 'SWITCHBOARD_MCP_TOKEN_[name]': '[token]' }] });
+  }
+  // Also once its program has ended, and when its value is all there is.
+  pty.kill();
+  await turns();
+  assert.equal((await answer({ message: token })).message, '[token]');
+});
+
+test('a start that fails shows no token, whatever kind of error it is', async () => {
+  const token = `${'Zx-_'.repeat(10)}abc`;
+  const env = { [`SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`]: token };
+  for (const method of ['terminal.run', 'terminal.attach']) {
+    for (const said of [`${token}${HASH}`, `\u001b${HASH}${token}`]) {
+      const core = fakeCore({
+        onCall(msg) {
+          if (msg.method !== method) return false;
+          const error = { message: `refused ${said} ${JSON.stringify(env)}`, data: { kind: said, env } };
+          core.toEngine.write(frameBytes(0, KIND.DATA, Buffer.from(JSON.stringify({ id: msg.id, error }))));
+          return true;
+        },
+      });
+      const logged = [];
+      const engine = await createHcEngine({ connect: core.connect, log: { ...quiet, error: (...args) => logged.push(...args) } });
+      await engine.list();
+      const pty = engine.spawn('/bin/sh', [], { cwd: '/', env });
+      const out = [];
+      const exits = [];
+      pty.onData(text => out.push(text));
+      pty.onExit(info => exits.push(info));
+      await soon(() => exits.length === 1, 'the start fails');
+      engine.close();
+      const shown = inspect([out, logged], { depth: null, showHidden: true });
+      assert.match(out.join(''), /refused/);
+      assert.ok(logged.length > 0);
+      for (const secret of [token, token.slice(0, 40), '0f0f', HASH]) assert.equal(shown.includes(secret), false, `${method}: ${secret}`);
+    }
+  }
+});
+
+test('a retained terminal seen only in the subscription keeps diagnostics private', async (t) => {
+  const core = fakeCore({ onCall(msg, { core, fail }) {
+    if (msg.method === 'events.subscribe') {
+      const result = { terminals: [{ address: 'ended-before-list' }], channel: 1 };
+      core.toEngine.write(frameBytes(0, KIND.DATA, Buffer.from(JSON.stringify({ id: msg.id, result }))));
+      return true;
+    }
+    if (msg.method !== 'probe') return false;
+    fail('internal', 'private diagnostic text');
+    return true;
+  } });
+  const engine = await createHcEngine({ connect: core.connect, log: quiet });
+  t.after(() => engine.close());
+  assert.deepEqual(await engine.list(), []);
+  await assert.rejects(engine._call('probe'), /diagnostic withheld/);
+});
+
+test('each connection inventories its own terminals before revealing diagnostic details', async (t) => {
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', fn => { timers.push(fn); return fn; });
+  const unknown = [{ address: 'kept', labels: { app: 'switchboard' }, state: 'live' }];
+  const onCall = (msg, { fail }) => {
+    if (msg.method !== 'probe') return false;
+    fail('internal', 'private details');
+    return true;
+  };
+  const cores = [fakeCore({ terminals: unknown, onCall }), fakeCore({ onCall }), fakeCore({ terminals: unknown, onCall })];
+  const connections = [];
+  const logs = [];
+  const engine = await createHcEngine({
+    connect() {
+      const conn = { ...cores[connections.length].connect(), stderr: new PassThrough() };
+      connections.push(conn);
+      return conn;
+    },
+    log: { ...quiet, warn: line => logs.push(line) },
+  });
+  t.after(() => engine.close());
+  const nextConnection = async () => {
+    connections.at(-1).output.end();
+    await soon(() => timers.length, 'a reconnect is scheduled');
+    timers.shift()();
+    await soon(() => engine.isConnected(), 'reconnected');
+  };
+  await engine.list();
+  await assert.rejects(engine._call('probe'), /diagnostic withheld/);
+  await nextConnection();
+  await assert.rejects(engine._call('probe'), /private details/);
+  connections[0].stderr.end('old diagnostic');
+  connections[1].stderr.write('current diagnostic\n');
+  await turns();
+  assert.ok(logs.includes('[hc] herdr-core diagnostic withheld'));
+  assert.ok(!logs.join(' ').includes('old diagnostic'));
+  assert.ok(logs.includes('[hc] current diagnostic'));
+  await nextConnection();
+  await assert.rejects(engine._call('probe'), /diagnostic withheld/);
+});
+
+test('a reconnection that fails logs no token', async (t) => {
+  const token = `${'Zx-_'.repeat(10)}abc`;
+  const name = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;
+  const refuse = { onCall: (msg, { fail }) => { if (msg.method !== 'events.subscribe') return false; fail('broken', `${name} is ${token}${HASH}`); return true; } };
+  const cores = [fakeCore(), fakeCore(refuse), fakeCore()];
+  const connections = [];
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', (fn) => { timers.push(fn); return fn; });
+  const warned = [];
+  const engine = await createHcEngine({
+    connect: () => { const stdio = cores[connections.length].connect(); connections.push(stdio); return stdio; },
+    log: { ...quiet, warn: text => warned.push(text) },
+  });
+  await engine.list();
+  const pty = engine.spawn('/bin/sh', [], { cwd: '/', env: { [name]: token } });
+  await soon(() => pty.channel !== null, 'it starts');
+  connections[0].output.end();
+  await soon(() => timers.length === 1, 'a reconnection begins');
+  timers.shift()();
+  await soon(() => warned.some(text => text.includes('reconnect failed')), 'it fails');
+  engine.close();
+  for (const fire of timers.splice(0)) fire();
+  await turns();
+  assert.ok(warned.includes('[hc] reconnect failed: herdr-core diagnostic withheld'), warned.join(' | '));
 });

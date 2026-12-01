@@ -3,13 +3,15 @@
 // around them.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const codex = require('../harnesses/codex');
 const {
-  SERVER_NAME, TOKEN_VAR, newLaunchId, sessionMcpOptions, removeLaunchFiles, removeSessionMcpFiles, withoutToken,
+  SERVER_NAME, isTokenVar, newLaunchId, sessionMcpOptions, removeLaunchFiles, removeSessionMcpFiles, tokensIn, withoutSecrets,
+  withoutToken,
 } = require('../session-mcp-config');
 
 const onPosix = { skip: process.platform === 'win32' && 'modes and links are different there' };
@@ -54,15 +56,46 @@ test('Codex gets Switchboard\'s server over HTTP with its token in the environme
   const dir = newFolder(t);
   const forCodex = graph => sessionMcpOptions({ harnessId: 'codex', url: URL_, token: 't1', graph, dir, sessionId: 'a' });
   const switchboard = {
-    name: 'switchboard_evolution', url: URL_, bearerTokenEnvVar: 'SWITCHBOARD_MCP_TOKEN', toolTimeoutSec: 660, approvalMode: 'approve',
+    name: 'switchboard_evolution', url: URL_, toolTimeoutSec: 660, approvalMode: 'approve',
   };
   const cbm = { name: 'cbm', command: '/opt/cbm', args: [] };
   const graph = { mcpServers: [cbm] };
-  assert.deepEqual(forCodex(graph), { mcpServers: [cbm, switchboard], env: { SWITCHBOARD_MCP_TOKEN: 't1' } });
+  for (const [given, others] of [[graph, [cbm]], [undefined, []], [{}, []]]) {
+    const { mcpServers, env, ...rest } = forCodex(given);
+    const [name] = Object.keys(env);
+    assert.deepEqual([mcpServers, env, rest], [[...others, { ...switchboard, bearerTokenEnvVar: name }], { [name]: 't1' }, {}]);
+  }
   assert.deepEqual(graph, { mcpServers: [cbm] });
-  for (const none of [undefined, {}]) assert.deepEqual(forCodex(none).mcpServers, [switchboard]);
-  assert.equal(TOKEN_VAR, 'SWITCHBOARD_MCP_TOKEN');
   assert.equal(fs.existsSync(dir), false);
+});
+
+test('the variable with Codex\'s token has a new random name each time, whatever it is for', (t) => {
+  t.mock.method(Date, 'now', () => 1767261600000);
+  const bytes = t.mock.method(crypto, 'randomBytes');
+  const nameFor = (token = 't1', sessionId = 'a') => Object.keys(sessionMcpOptions({ harnessId: 'codex', url: URL_, token, sessionId }).env)[0];
+  const names = Array.from({ length: 1000 }, () => nameFor());
+  assert.equal(new Set(names).size, 1000, 'the same session, token and time');
+  for (const name of names) {
+    assert.match(name, /^SWITCHBOARD_MCP_TOKEN_[0-9a-f]{32}$/);
+    assert.ok(isTokenVar(name));
+  }
+  assert.deepEqual(bytes.mock.calls.map(call => call.arguments), names.map(() => [16]));
+  assert.deepEqual(names, bytes.mock.calls.map(call => `SWITCHBOARD_MCP_TOKEN_${call.result.toString('hex')}`), 'all of it is random');
+  // Only Codex gets one.
+  const dir = newFolder(t);
+  for (const harnessId of ['claude', 'opencode']) {
+    const given = sessionMcpOptions({ harnessId, url: URL_, token: 't1', graph: {}, dir, sessionId: harnessId });
+    assert.equal('env' in given || JSON.stringify(given).includes('TOKEN'), false);
+  }
+});
+
+test('every name that starts like the variable of a token is one, in any case', () => {
+  const random = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;
+  const names = ['SWITCHBOARD_MCP_TOKEN', random, random.toLowerCase(), 'Switchboard_Mcp_Token', 'switchboard_mcp_token_X', 'SWITCHBOARD_MCP_TOKENS'];
+  for (const name of names) assert.equal(isTokenVar(name), true, name);
+  for (const name of ['', 'SWITCHBOARD_MCP_TOKE', 'SWITCHBOARD_DATA_DIR', 'MY_SWITCHBOARD_MCP_TOKEN', ' SWITCHBOARD_MCP_TOKEN']) assert.equal(isTokenVar(name), false, name);
+  assert.deepEqual(tokensIn({ ...Object.fromEntries(names.map((name, i) => [name, `t${i}`])), OTHER: 'o', MY_SWITCHBOARD_MCP_TOKEN: 'm' }), names.map((_name, i) => `t${i}`));
+  for (const none of [{}, undefined, null, { SWITCHBOARD_MCP_TOKEN: '' }, { SWITCHBOARD_MCP_TOKEN: undefined }]) assert.deepEqual(tokensIn(none), []);
 });
 
 test('a server of the user\'s named switchboard stays apart from Switchboard\'s own', (t) => {
@@ -318,4 +351,34 @@ test('a text is shown without the token, wherever it is', () => {
   assert.equal(withoutToken('nothing here', token), 'nothing here');
   for (const none of ['', null, undefined]) assert.equal(withoutToken('as it is', none), 'as it is');
   assert.equal(withoutToken(undefined, token), 'undefined');
+});
+
+test('the random name of a variable with a token is not shown either', () => {
+  const name = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;
+  for (const token of ['abc', '', null, undefined]) {
+    assert.equal(withoutToken(`"${name}" and ${name.toLowerCase()}=1`, token), '"SWITCHBOARD_MCP_TOKEN_[name]" and switchboard_mcp_token_[name]=1');
+  }
+  assert.equal(withoutToken('SWITCHBOARD_MCP_TOKEN=x SWITCHBOARD_MCP_TOKEN_0f'), 'SWITCHBOARD_MCP_TOKEN=x SWITCHBOARD_MCP_TOKEN_0f');
+});
+
+test('what herdr-core says is shown without tokens, what looks like one, names of variables and hashes', () => {
+  const token = `${'Zx-_'.repeat(10)}abc`; // its end could be a part of a hash, and so could the start of the next one
+  const other = `abc${'Zx-_'.repeat(10)}`;
+  const hash = 'd4'.repeat(32);
+  const name = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;
+  const shown = (text, tokens = [token, other]) => withoutSecrets(text, tokens);
+  assert.equal(shown(`a ${token}${hash} b ${hash}${other} c ${hash}${token}${hash}`), 'a [token][hash] b [hash][token] c [hash][token][hash]');
+  assert.equal(shown(`x${token}y\u001b${token}\n${other}${token}`), 'x[token]y\u001b[token]\n[token][token]');
+  assert.equal(shown(`{\\"${name}\\":\\"${token}\\"}`), '{\\"SWITCHBOARD_MCP_TOKEN_[name]\\":\\"[token]\\"}');
+  // One value can be a part of another, in any order.
+  for (const tokens of [['abc', 'abcdef'], ['abcdef', 'abc']]) assert.equal(shown('abcdef abc', tokens), '[token] [token]');
+  // From before the app was started again: its value is not known any more.
+  for (const text of [`Bearer ${token}`, `${name}=${token}`, `"${token}"`, token, `\\"${token}\\"`]) {
+    assert.equal(withoutSecrets(text, []).includes(token), false, text);
+    assert.match(withoutSecrets(text), /\[token\]/);
+  }
+  const kept = `${'a'.repeat(42)} ${'b'.repeat(44)} /Users/demo/app/src.js 0f3c-11 ${'d4'.repeat(31)}d`;
+  assert.equal(shown(kept), kept);
+  assert.equal(withoutSecrets(Buffer.from(`${hash} ${token}`)), '[hash] [token]');
+  assert.equal(shown(shown(`${token} ${hash} ${name}`)), '[token] [hash] SWITCHBOARD_MCP_TOKEN_[name]', 'and again');
 });
