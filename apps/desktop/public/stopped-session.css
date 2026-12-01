@@ -1,0 +1,73 @@
+/* A stopped session's messages (stopped-session.js): the bar under them, and
+   the button that loads earlier ones, floating over the bar. */
+#stopped-session {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: #18181f;
+  border-top: 1px solid rgba(255,255,255,0.06);
+}
+#stopped-session[hidden],
+#stopped-session [hidden] { display: none; }
+
+#stopped-state { font-size: 12px; font-weight: 600; color: #9090a8; }
+#stopped-error { flex: 1; min-width: 0; font-size: 12px; color: #f07090; overflow-wrap: anywhere; }
+#stopped-session .ws-btn:disabled { opacity: 0.5; cursor: default; }
+
+#load-earlier {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 14px);
+  transform: translateX(-50%);
+  z-index: 2;
+}
+
+#load-earlier-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 17px;
+  border: 1px solid rgba(255,255,255,0.14);
+  background: #1e1e2e;
+  color: #d0d0e0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.35);
+}
+#load-earlier-btn:hover { background: #26263a; }
+#load-earlier-btn:active { border-color: var(--accent); }
+#load-earlier-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#load-earlier-btn:disabled { opacity: 0.7; cursor: default; }
+
+/* Over the pointer, which starts on the button and takes it along. */
+#load-earlier-bubble {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  height: 48px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border-radius: 24px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}

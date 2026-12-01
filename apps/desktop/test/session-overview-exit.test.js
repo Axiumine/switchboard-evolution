@@ -115,6 +115,7 @@ function harness({ selected = 'p', remembered = 'b', away = false, tab = 'sessio
     body(projects, 'function projectNavigation('),
     body(projects, 'function rememberProjectSession('),
     body(projects, 'function projectTabSession('),
+    body(projects, 'function showTabSession('),
     body(projects, 'function showRememberedProjectView('),
     body(projects, 'function showProjectHome('),
     body(terminal, 'function showSession('),

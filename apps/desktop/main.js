@@ -16,7 +16,7 @@ const webPage = require('./web-page');
 const { createRemoteTunnels } = require('./remote-tunnels');
 const { sessionStates } = require('./session-states');
 const { subagentsDirFor, subagentsRunning } = require('./subagent-activity');
-const { readViewerEntriesSince } = require('./transcript-reader');
+const { readViewerEntriesSince, conversationTail, conversationBefore } = require('./transcript-reader');
 const { createPromptImprover } = require('./prompt-improver');
 const { createPromptImproverWindows } = require('./prompt-improver-windows');
 const PromptImproverModel = require('./public/prompt-improver-model');
@@ -2452,7 +2452,7 @@ const PROJECT_WINDOW_TABS = new Set(['overview', 'plan', 'todos', 'files', 'git'
 const PROJECT_WINDOW_SPEC = { title: 'Switchboard', width: 1000, height: 760, minWidth: 520, minHeight: 360, onTop: false, webview: true };
 const NOTE_WINDOW_SPEC = { title: 'Note', width: 560, height: 640, minWidth: 340, minHeight: 260, onTop: false };
 // What a project window asks the main window to do (app.js runFromProjectWindow).
-const PROJECT_WINDOW_RUN = new Set(['openSession', 'showSession', 'launchNewSession', 'openRawTerminalSession']);
+const PROJECT_WINDOW_RUN = new Set(['openSession', 'selectSession', 'showSession', 'launchNewSession', 'openRawTerminalSession']);
 // The events a project's page lives on. Terminal output, notices and the
 // rest stay with the main window.
 const PROJECT_WINDOW_EVENTS = new Set([
@@ -2925,17 +2925,28 @@ ipcMain.handle('read-session-entries', (_event, sessionId, cursor) => {
   }
 });
 
-// The last `count` entries of a transcript, for a phone opening a long
-// conversation: all of it would take seconds to decrypt and lay out there.
-// `earlier` says how many are left out; `cursor` follows on as above.
+// The last `count` entries of a conversation, for a first look at a long one:
+// all of it would take seconds to decrypt and lay out on a phone. `earlier`
+// says how many messages are left out, `before` where the entries start (for
+// read-session-before); `cursor` follows on as above.
 ipcMain.handle('read-session-tail', (_event, sessionId, count) => {
   const row = getCachedSession(sessionId);
   if (!row) return { error: 'Session not found in cache' };
   try {
     const read = readViewerEntriesSince(getHarness(row.runtime), row, 0);
-    const entries = read.entries;
-    const kept = entries.slice(-count);
-    return { entries: kept, cursor: read.cursor, earlier: entries.length - kept.length };
+    return { ...conversationTail(read.entries, count), cursor: read.cursor };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+// The `count` messages before the place a tail, or an earlier call, started at
+// (its `before`), with the tool calls between them.
+ipcMain.handle('read-session-before', (_event, sessionId, before, count) => {
+  const row = getCachedSession(sessionId);
+  if (!row) return { error: 'Session not found in cache' };
+  try {
+    return conversationBefore(readViewerEntriesSince(getHarness(row.runtime), row, 0).entries, before, count);
   } catch (err) {
     return { error: err.message };
   }

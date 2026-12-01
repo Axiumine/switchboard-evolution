@@ -44,6 +44,7 @@ const modules = {
   'terminal-links.js': 'apps/desktop/public/terminal-links.js',
   'app-theme-data.js': 'apps/desktop/public/app-theme-data.js',
   'app-themes.js': 'apps/desktop/public/app-themes.js',
+  'earlier-messages.js': 'apps/desktop/public/earlier-messages.js',
 };
 
 const header = (file) =>

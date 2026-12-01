@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="session-overview-panel.css">
   <link rel="stylesheet" href="session-overview-closed.css">
   <link rel="stylesheet" href="tiles.css">
+  <link rel="stylesheet" href="stopped-session.css">
   <link rel="stylesheet" href="sessions-tab.css">
   <link rel="stylesheet" href="app-font.css">
   <!-- The app theme (app-theme.js): its own rules after the app's sheets, then, before the first paint, the theme. -->
@@ -161,6 +162,20 @@
         <span id="jsonl-viewer-session-id"></span>
       </div>
       <div id="jsonl-viewer-body"></div>
+      <div id="stopped-session" hidden>
+        <div id="load-earlier" hidden>
+          <span id="load-earlier-bubble" aria-hidden="true" hidden></span>
+          <button id="load-earlier-btn" type="button" title="Click to load them. Hold and slide up to load more at once (or use the up and down arrow keys).">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+            <span id="load-earlier-label" aria-live="polite"></span>
+          </button>
+        </div>
+        <span id="stopped-state"></span>
+        <span id="stopped-error" role="alert"></span>
+        <button id="stopped-resume" class="ws-btn ws-btn--primary" type="button">Resume</button>
+        <button id="stopped-options" class="ws-btn" type="button">Resume with options…</button>
+        <button id="stopped-fork" class="ws-btn" type="button">Fork</button>
+      </div>
     </div>
     <div id="terminal-area">
       <div id="terminal-header" style="display:none;">
@@ -251,7 +266,9 @@
   <script src="session-window-host.js"></script>
   <script src="stats-view.js"></script>
   <script src="message-search.js"></script>
+  <script src="earlier-messages.js"></script>
   <script src="jsonl-viewer.js"></script>
+  <script src="stopped-session.js"></script>
   <script src="dialogs.js"></script>
   <script src="search-results.js"></script>
   <script src="session-list.js"></script>

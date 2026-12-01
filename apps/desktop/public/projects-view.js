@@ -250,16 +250,23 @@ function forgetProjectSessionState(sessionId) {
 
 /**
  * The session the project's Session tab would show, or null when the tab has
- * nothing to show: no remembered session, or one whose terminal is gone.
+ * nothing to show: no remembered session, or one whose terminal is gone. A
+ * stopped session last shown by its messages (stopped-session.js) needs none.
  */
 function projectTabSession(project) {
   const state = projectNavigation(project);
   if (!state.sessionId || typeof openSessions === 'undefined') return null;
   const entry = openSessions.get(state.sessionId);
-  if (!entry) return null;
-  const session = sessionMap.get(state.sessionId) || entry.session;
+  if (!entry && !(typeof stoppedSessionShown === 'function' && stoppedSessionShown(state.sessionId))) return null;
+  const session = sessionMap.get(state.sessionId) || entry?.session;
   if (projectForSession(session)?.project?.id !== project.id) return null;
   return session;
+}
+
+/** Bring back the session projectTabSession gave, as it was last shown: its messages, or its terminal. */
+function showTabSession(session) {
+  if (typeof stoppedSessionShown === 'function' && stoppedSessionShown(session.sessionId)) showStoppedSession(session);
+  else showSession(session.sessionId);
 }
 
 const projectViewer = document.getElementById('project-viewer');
@@ -687,7 +694,7 @@ function buildSessionRow(project, session, { showTrack = true, className = 'pane
   const ram = sessionMemoryElement(id);
   row.appendChild(ram);
   paintSessionMemory(ram);
-  row.onclick = () => { if (hoverPreview) hideSessionHoverPreview(id); openSession(session); };
+  row.onclick = () => { if (hoverPreview) hideSessionHoverPreview(id); selectSession(session); };
   row.oncontextmenu = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1310,7 +1317,7 @@ function bindProjectList() {
     const project = findTreeProject(row.dataset.projectId);
     const session = project && projectSessionsAll(project).find(s => s.sessionId === row.dataset.sessionId);
     if (!session) return;
-    row.onclick = () => openSession(session);
+    row.onclick = () => selectSession(session);
     row.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); showContextMenu(sessionMenuItems(session), { x: e.clientX, y: e.clientY }); };
     const exclude = row.querySelector('.proj-search-exclude');
     if (exclude) exclude.onclick = (e) => { e.stopPropagation(); leaveOutOfSearch({ sessionId: session.sessionId }); };
@@ -1601,8 +1608,9 @@ function showRememberedProjectView() {
       showProjectCards(project);
       return;
     }
-    if (state.tab === 'session' && !gridViewActive && projectTabSession(project)) {
-      showSession(state.sessionId);
+    const session = state.tab === 'session' && !gridViewActive ? projectTabSession(project) : null;
+    if (session) {
+      showTabSession(session);
       return;
     }
     showProjectOverview();
@@ -1869,7 +1877,7 @@ function showProjectTab(project, tab) {
       if (!projectTabSession(project) && projectHasOpenSessions(project)) { showProjectSplit(project); return; }
     }
     const session = projectTabSession(project);
-    if (session) { showSession(session.sessionId); return; }
+    if (session) { showTabSession(session); return; }
     // The Session tab can stay on screen for a task log with no session behind it.
     if (projectsUi.working) return;
     tab = 'overview';
@@ -2610,11 +2618,11 @@ function linkedBadge(project, data, kind, text) {
   badge.textContent = `${linked.length} session${linked.length === 1 ? '' : 's'}`;
   badge.onclick = (e) => {
     e.stopPropagation();
-    if (linked.length === 1) { openSession(linked[0].session); return; }
+    if (linked.length === 1) { selectSession(linked[0].session); return; }
     showContextMenu([{ head: 'Sessions that worked on this' }, ...linked.map(({ session, link }) => ({
       label: sessionTitle(session), icon: cliIcon(session, 13),
       hint: `${link.kind === 'started' ? 'started' : 'ticked'} · ${formatDate(new Date(link.at))}`,
-      onClick: () => openSession(session),
+      onClick: () => selectSession(session),
     }))], { anchor: e.currentTarget });
   };
   return badge;

@@ -83,6 +83,8 @@ Turn any CLI off under **CLI Agents** in Settings. A switched-off CLI is not sca
 
 The **Sessions** tab opens the [Session Overview](#session-overview), a page with every open session's live terminal, and its sidebar holds the page's controls. The search there finds a session by its title or folder, and by what was discussed, not just when it happened. Any session can be resumed, forked from any point in its history, or read in the message viewer.
 
+Clicking a session that is stopped or archived does not start it: it shows its last messages, with **Resume** (**Unarchive & resume** for an archived one), **Resume with options…** and **Fork** under them. When there are earlier messages, scroll to the top and a button loads 10 more. Hold it and slide up to choose how many, 10 at a time up to 100, then let go.
+
 ### Launch options
 
 Each CLI exposes its own options when you start or resume a session:
@@ -215,7 +217,7 @@ The CLIs handle this differently:
 
 The Projects tab lists projects. Selecting one opens its **Overview**: the plan's progress, open todos, the newest files in the project folder, attached folders, files you've dropped in, and one card per track with its latest sessions. A file opens in the **Files** tab, which browses the whole project folder in the same viewer.
 
-Opening a session, from the Overview or from the sidebar, opens the project's **Sessions** tab, right after Overview: the page header and tabs stay on top and the session fills the rest, alone or in its [split](#split-panes). Switching to another tab leaves the session running, and the Sessions tab brings it back. The tab is there whenever the project has an open session.
+Opening a session, from the Overview or from the sidebar, opens the project's **Sessions** tab, right after Overview: the page header and tabs stay on top and the session fills the rest, alone or in its [split](#split-panes). Switching to another tab leaves the session running, and the Sessions tab brings it back. The tab is there whenever the project has an open session, or the messages of a stopped one to bring back.
 
 A bar under the tabs switches between two ways of showing the project's sessions, and the tab remembers which one for each project while the app runs:
 
