@@ -78,3 +78,87 @@ test('a CLI with its own reader is asked directly, with the cursor it gave', () 
   assert.deepEqual(readViewerEntriesSince(harness, { sessionId: 's1' }), { entries: [{ x: 1 }], cursor: 9, reset: false });
   assert.deepEqual(calls, [['s1', 4], ['s1', 0]]);
 });
+
+// --- the last entries of a conversation, and the pages before them ---
+
+const { conversationTail, conversationBefore } = require('../transcript-reader');
+
+const says = (type, text, extra = {}) => ({ type, message: { role: type, content: [{ type: 'text', text }] }, ...extra });
+const toolCall = id => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: {} }] } });
+const toolResult = id => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+const textOf = entry => entry.message.content[0].text;
+/** `count` messages, the user's and the agent's in turn: m1, m2, … */
+const messages = count => Array.from({ length: count }, (_, i) => says(i % 2 ? 'assistant' : 'user', `m${i + 1}`));
+
+test('the tail is the end of the conversation, whatever the CLI wrote for itself after it', () => {
+  const service = Array.from({ length: 600 }, () => ({ type: 'data-flow-records' }));
+  const tail = conversationTail([...messages(4), ...service], 500);
+  assert.deepEqual(tail.entries.map(textOf), ['m1', 'm2', 'm3', 'm4']);
+  assert.deepEqual([tail.before, tail.earlier], [0, 0]);
+});
+
+test('entries marked isMeta are not part of the conversation', () => {
+  const tail = conversationTail([says('user', 'm1'), says('user', 'caveat', { isMeta: true }), says('assistant', 'm2')], 2);
+  assert.deepEqual(tail.entries.map(textOf), ['m1', 'm2']);
+});
+
+test('the tail says where it starts, and how many messages come before it', () => {
+  const tail = conversationTail([says('user', 'm1'), toolCall('t1'), toolResult('t1'), says('assistant', 'm2'), says('user', 'm3')], 1);
+  assert.deepEqual(tail.entries.map(textOf), ['m3']);
+  // Four entries before it, but two messages: a tool call and its result are not messages.
+  assert.deepEqual([tail.before, tail.earlier], [4, 2]);
+});
+
+test('a page before holds as many messages as asked, with the tool calls between them', () => {
+  const entries = [says('user', 'm1'), says('assistant', 'm2'), toolCall('t1'), toolResult('t1'), says('assistant', 'm3'), says('user', 'm4')];
+  const page = conversationBefore(entries, 5, 2);
+  assert.deepEqual(page.entries, entries.slice(1, 5));
+  assert.deepEqual([page.before, page.earlier], [1, 1]);
+});
+
+test('pages follow each other up to the first message, none twice and none missing', () => {
+  const entries = messages(25).flatMap((message, i) => [{ type: 'data-flow-records' }, message, toolCall(`t${i}`), toolResult(`t${i}`)]);
+  const tail = conversationTail(entries, 6);
+  let held = tail.entries;
+  let { before, earlier } = tail;
+  const sizes = [];
+  while (earlier) {
+    const page = conversationBefore(entries, before, 10);
+    sizes.push(earlier - page.earlier);
+    held = [...page.entries, ...held];
+    ({ before, earlier } = page);
+  }
+  assert.deepEqual(sizes, [10, 10, 3]);
+  assert.equal(before, 0);
+  assert.deepEqual(held, entries.filter(e => e.type !== 'data-flow-records'));
+});
+
+test('entries written meanwhile do not move the pages before', () => {
+  const entries = messages(8);
+  const { before } = conversationTail(entries, 4);
+  const page = conversationBefore([...entries, ...messages(5)], before, 2);
+  assert.deepEqual(page.entries.map(textOf), ['m3', 'm4']);
+});
+
+test('a page asked past the end of a rewritten transcript stops at its end', () => {
+  const page = conversationBefore(messages(2), 50, 10);
+  assert.deepEqual(page.entries.map(textOf), ['m1', 'm2']);
+  assert.deepEqual([page.before, page.earlier], [0, 0]);
+});
+
+test('a message is something to read: text, a picture or a command, not what wraps it', () => {
+  const picture = { type: 'user', message: { content: [{ type: 'image', source: { type: 'base64', data: 'AA' } }] } };
+  const command = says('user', '<command-name>/compact</command-name>');
+  const plain = { type: 'user', message: { content: 'just text' } };
+  const read = [picture, command, plain];
+  const notRead = [
+    says('user', '<system-reminder>for the model</system-reminder>'),
+    says('user', '<local-command-stdout>Compacted.</local-command-stdout>'),
+    says('assistant', '  '),
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'hmm' }] } },
+    { type: 'user' },
+  ];
+  const last = says('user', 'last');
+  for (const entry of read) assert.equal(conversationTail([entry, last], 1).earlier, 1, JSON.stringify(entry));
+  for (const entry of notRead) assert.equal(conversationTail([entry, last], 1).earlier, 0, JSON.stringify(entry));
+});

@@ -156,3 +156,61 @@ test('the output of a slash command is a new item, so the list shows it', () => 
   expect(after[0]).not.toBe(command);
   expect(after[0]).toMatchObject({ kind: 'command', output: '$0.12' });
 });
+
+// --- earlier messages, put before the ones already there ---
+
+const texts = (items: any[]) => items.map((i) => i.text ?? i.name);
+
+test('earlier entries go before the items already there, which stay the same', () => {
+  const t = new Transcript();
+  const before = t.add([user('u2', 'third'), assistant('a2', [{ type: 'text', text: 'fourth' }])]);
+  const after = t.prepend([user('u1', 'first'), assistant('a1', [{ type: 'text', text: 'second' }])]);
+  expect(texts(after)).toEqual(['first', 'second', 'third', 'fourth']);
+  expect(after).not.toBe(before);
+  expect(after[2]).toBe(before[0]);
+  expect(after[3]).toBe(before[1]);
+});
+
+test('a tool call that comes with the earlier entries gets the result that was read before it', () => {
+  const t = new Transcript();
+  t.add([user('u2', [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '3 passed', is_error: true }]), user('u3', 'ok')]);
+  expect(texts(t.items)).toEqual(['ok']);
+  const items = t.prepend([user('u1', 'test it'), assistant('a1', [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} }])]);
+  expect(texts(items)).toEqual(['test it', 'Bash', 'ok']);
+  expect(items[1]).toMatchObject({ kind: 'tool', result: '3 passed', lines: 1, error: true });
+});
+
+test('a result can wait for its call through more than one page', () => {
+  const t = new Transcript();
+  t.add([user('u3', 'last')]);
+  t.prepend([user('r1', [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'done' }]), user('u2', 'middle')]);
+  const items = t.prepend([assistant('a1', [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} }])]);
+  expect(texts(items)).toEqual(['Bash', 'middle', 'last']);
+  expect(items[0]).toMatchObject({ result: 'done' });
+});
+
+test('a tool still running gets its own result after earlier entries moved it', () => {
+  const t = new Transcript();
+  t.add([assistant('a2', [{ type: 'tool_use', id: 'toolu_2', name: 'Read', input: {} }])]);
+  t.prepend([user('u1', 'first'), assistant('a1', [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} }])]);
+  const items = t.add([user('u2', [{ type: 'tool_result', tool_use_id: 'toolu_2', content: 'the file' }])]);
+  expect(items[2]).toMatchObject({ name: 'Read', result: 'the file' });
+  expect(items[1]).not.toHaveProperty('result');
+});
+
+test('entries without an id (Codex, OpenCode) never share one, whichever page they come from', () => {
+  const said = (text: string) => ({ type: 'user', message: { content: [{ type: 'text', text }] } });
+  const t = new Transcript();
+  t.add([said('e'), said('f')]);
+  t.prepend([said('c'), said('d')]);
+  t.prepend([said('a'), said('b')]);
+  const items = t.add([said('g')]);
+  expect(texts(items)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+  expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
+});
+
+test('an earlier page keeps the thinking when the chat shows it', () => {
+  const t = new Transcript({ thinking: true });
+  const items = t.prepend([assistant('a1', [{ type: 'thinking', thinking: 'hmm' }])]);
+  expect(items.map((i) => i.kind)).toEqual(['thinking']);
+});

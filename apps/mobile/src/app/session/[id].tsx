@@ -75,7 +75,7 @@ export default function SessionScreen() {
             <SessionHeader title={title} subtitle={subtitle} state={state} onMore={session ? () => setActions(session) : undefined} tab="chat" onTab={() => {}} showTabs={false} />
             <DiffBanner data={data} />
             <View style={styles.body}>
-              <ChatView items={transcript.items} error={transcript.error} state={state} loading={transcript.loading} cwd={session?.projectPath} earlier={transcript.earlier} />
+              <ChatView items={transcript.items} error={transcript.error} state={state} loading={transcript.loading} cwd={session?.projectPath} earlier={transcript.earlier} loadingEarlier={transcript.loadingEarlier} onLoadEarlier={transcript.loadEarlier} />
             </View>
             {running ? (
               <ChatComposer sessionId={sessionId} session={session} cli={session ? cliLabel(session) : 'Claude'} state={state} working={working} onOpenTerminal={() => {}} />

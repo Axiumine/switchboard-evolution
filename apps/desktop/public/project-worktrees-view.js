@@ -410,7 +410,7 @@ function wtRunningSessionItems(live) {
       label: wtSessionTitle(session),
       icon: typeof cliIcon === 'function' ? cliIcon(session, 14) : '',
       hint: wtSessionHint(session),
-      onClick: () => { if (typeof openSession === 'function') openSession(session); },
+      onClick: () => { if (typeof selectSession === 'function') selectSession(session); },
     }));
 }
 

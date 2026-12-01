@@ -94,9 +94,18 @@ function slashCommand(text: string): string | null {
   return args ? `${name} ${args}` : name;
 }
 
+type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
+/** What a tool's result adds to its item. */
+type ToolResult = Pick<ToolItem, 'result' | 'lines' | 'error' | 'images'>;
+
 export class Transcript {
   items: ChatItem[] = [];
   private toolIndex = new Map<string, number>();
+  // Results whose call has not been read: it may come with an earlier page.
+  private waiting = new Map<string, ToolResult>();
+  // Entries without an id are named by their place: in an earlier page, after this too.
+  private idPrefix = '';
+  private pages = 0;
 
   /** `thinking`: keep Claude's thinking as items of their own (the chat shows them folded). */
   constructor(private options: { thinking?: boolean } = {}) {}
@@ -111,6 +120,29 @@ export class Transcript {
     return this.items;
   }
 
+  /**
+   * Put the entries just before the first ones read, a page of earlier
+   * messages, ahead of the items; returns them as a new array. The items
+   * already there stay the same, so the chat does not draw them again.
+   */
+  prepend(entries: any[]): ChatItem[] {
+    const page = new Transcript(this.options);
+    page.idPrefix = `${this.idPrefix}before${++this.pages}-`;
+    page.add(entries);
+    for (const [id, index] of page.toolIndex) {
+      const done = this.waiting.get(id);
+      if (!done) continue;
+      page.items[index] = { ...(page.items[index] as ToolItem), ...done };
+      this.waiting.delete(id);
+    }
+    for (const [id, done] of page.waiting) this.waiting.set(id, done);
+    const tools = new Map(page.toolIndex);
+    for (const [id, index] of this.toolIndex) tools.set(id, index + page.items.length);
+    this.toolIndex = tools;
+    this.items = [...page.items, ...this.items];
+    return this.items;
+  }
+
   private push(item: ChatItem) {
     this.items.push(item);
     return true;
@@ -119,7 +151,7 @@ export class Transcript {
   private addEntry(entry: any): boolean {
     if (!entry || (entry.type !== 'user' && entry.type !== 'assistant') || entry.isMeta) return false;
     const time = entry.timestamp;
-    const baseId = entry.uuid || `${this.items.length}`;
+    const baseId = entry.uuid || `${this.idPrefix}${this.items.length}`;
     const blocks = blocksOf(entry.message?.content);
     // A message's images go with its text, shown above it in the bubble.
     let images: ChatImage[] | null = null;
@@ -152,12 +184,12 @@ export class Transcript {
         this.toolIndex.set(block.id, this.items.length);
         changed = this.push({ kind: 'tool', id: block.id || id, name: block.name || 'Tool', summary: toolSummary(block.name, block.input), input: block.input, time }) || changed;
       } else if (block?.type === 'tool_result') {
-        const index = this.toolIndex.get(block.tool_use_id);
-        if (index === undefined) return;
-        const tool = this.items[index] as Extract<ChatItem, { kind: 'tool' }>;
         const shots = imagesOf(block.content);
         const { text, lines } = resultText(block.content);
-        this.items[index] = { ...tool, result: text, lines, error: !!block.is_error, ...(shots.length ? { images: shots } : {}) };
+        const done: ToolResult = { result: text, lines, error: !!block.is_error, ...(shots.length ? { images: shots } : {}) };
+        const index = this.toolIndex.get(block.tool_use_id);
+        if (index === undefined) { this.waiting.set(block.tool_use_id, done); return; }
+        this.items[index] = { ...(this.items[index] as ToolItem), ...done };
         changed = true;
       }
     });

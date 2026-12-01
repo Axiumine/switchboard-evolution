@@ -1,10 +1,11 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Clipboard from 'expo-clipboard';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View, type ListViewToken, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 
 import { mono } from '@/components/chat/ChatMarkdown';
 import { ImageViewer } from '@/components/chat/ImageViewer';
+import { LoadEarlier } from '@/components/chat/LoadEarlier';
 import { AssistantMessage, CommandChip, CompactSummary, TimeSeparator, UserBubble } from '@/components/chat/MessageRows';
 import { OpenFileProvider } from '@/components/chat/OpenFile';
 import { PlanCard } from '@/components/chat/PlanCard';
@@ -23,6 +24,9 @@ export const CHAT_COLUMN = 760;
 const PADDING = spacing.lg;
 // Scrolled up further than this (from the newest message): offer the way back.
 const AWAY = 400;
+const JUMP_HEIGHT = 44;
+// Any of a row on screen counts (a message can be taller than the screen).
+const VIEWABILITY = { itemVisiblePercentThreshold: 1 };
 // iOS cannot show a sheet while the previous one is still sliding away.
 const AFTER_SHEET_MS = Platform.OS === 'ios' ? 450 : 0;
 
@@ -71,9 +75,15 @@ const Row = memo(function Row({ row, width, bubble, busy, active, onLongPress }:
  * groups, the time after a pause. It stays on the newest message while it
  * is in view; scrolled up, a chip leads back. A long press copies a message.
  * `loading` while the transcript is on its way: a spinner, not "No messages".
+ * `earlier` messages come before the oldest one here: once that one is in
+ * view, a button loads some (`onLoadEarlier`). The button is at the bottom,
+ * where there is room to slide up from it.
  * Files it mentions open, relative paths from the session's folder `cwd`.
  */
-export function ChatView({ items, error, state, loading = false, cwd, earlier = 0 }: { items: ChatItem[]; error: string; state: SessionState; loading?: boolean; cwd?: string; earlier?: number }) {
+export function ChatView({ items, error, state, loading = false, cwd, earlier = 0, loadingEarlier = false, onLoadEarlier }: {
+  items: ChatItem[]; error: string; state: SessionState; loading?: boolean; cwd?: string;
+  earlier?: number; loadingEarlier?: boolean; onLoadEarlier?: (count: number) => void;
+}) {
   const areaWidth = useAreaWidth();
   const width = Math.min(areaWidth, CHAT_COLUMN) - PADDING * 2;
   const bubble = Math.min(Math.round(width * 0.88), 560);
@@ -90,6 +100,18 @@ export function ChatView({ items, error, state, loading = false, cwd, earlier = 
     const next = event.nativeEvent.contentOffset.y > AWAY;
     if (next !== awayRef.current) { awayRef.current = next; setAway(next); }
   }, []);
+
+  // The oldest row's id while it is in view. Asked of the rows, not of how far
+  // the list is scrolled: it lays its rows out as they come, so its end moves.
+  const oldest = rows.length ? rows[rows.length - 1].id : null;
+  const oldestRef = useRef(oldest);
+  useEffect(() => { oldestRef.current = oldest; }, [oldest]);
+  const [oldestSeen, setOldestSeen] = useState<string | null>(null);
+  const onViewable = useCallback(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+    const id = oldestRef.current;
+    setOldestSeen(viewableItems.some((v) => v.key === id) ? id : null);
+  }, []);
+  const atOldest = oldest === null || oldestSeen === oldest;
 
   const [menu, setMenu] = useState<string | null>(null);
   const [selecting, setSelecting] = useState<string | null>(null);
@@ -115,9 +137,12 @@ export function ChatView({ items, error, state, loading = false, cwd, earlier = 
             </View>
           )}
           contentContainerStyle={styles.list}
-          ListEmptyComponent={<Text style={styles.empty}>No messages yet.</Text>}
+          // With messages before these, "none yet" would be wrong: the line above says how many.
+          ListEmptyComponent={earlier ? undefined : <Text style={styles.empty}>No messages yet.</Text>}
           // The list is upside down: its footer is the top, above the oldest message shown.
           ListFooterComponent={earlier ? <Text style={styles.earlier}>{earlier} earlier {earlier === 1 ? 'message is' : 'messages are'} not shown here.</Text> : undefined}
+          onViewableItemsChanged={onViewable}
+          viewabilityConfig={VIEWABILITY}
           onScroll={onScroll}
           scrollEventThrottle={100}
           // Stay on the newest message when one arrives, unless scrolled up to read.
@@ -126,6 +151,11 @@ export function ChatView({ items, error, state, loading = false, cwd, earlier = 
           initialNumToRender={20}
           windowSize={11}
         />}
+        {onLoadEarlier && (atOldest || loadingEarlier) && !loading ? (
+          <View style={[styles.loadEarlier, away && styles.aboveJump]} pointerEvents="box-none">
+            <LoadEarlier earlier={earlier} loading={loadingEarlier} onLoad={onLoadEarlier} />
+          </View>
+        ) : null}
         {away ? (
           <Pressable onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })} style={styles.jump} accessibilityRole="button">
             <Ionicons name="arrow-down" size={16} color={colors.text} />
@@ -166,8 +196,10 @@ const styles = StyleSheet.create({
   // way (scaleY on iOS, both axes on Android). One of our own replaced it, and on
   // Android the text came out mirrored.
   empty: { color: colors.textFaint, textAlign: 'center', padding: spacing.xl },
+  loadEarlier: { position: 'absolute', left: 0, right: 0, bottom: spacing.md, alignItems: 'center', zIndex: 1 },
+  aboveJump: { bottom: spacing.md + JUMP_HEIGHT + spacing.sm },
   jump: {
-    position: 'absolute', right: PADDING, bottom: spacing.md, height: 44, borderRadius: 22, paddingHorizontal: spacing.lg,
+    position: 'absolute', right: PADDING, bottom: spacing.md, height: JUMP_HEIGHT, borderRadius: JUMP_HEIGHT / 2, paddingHorizontal: spacing.lg,
     flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.14)',
   },
   jumpText: { color: colors.text, fontSize: 14, fontWeight: '600' },

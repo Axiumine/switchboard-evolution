@@ -26,6 +26,7 @@ Modules both apps use, written once here:
 - `terminal-links.js`: the file paths in a terminal's lines (xterm's buffer), which the desktop's terminal turns into links and the phone's terminal opens with a tap.
 - `settings-model.js`: the catalog of the app's settings and the checks of every save. It needs `session-config.js` and `app-themes.js`.
 - `app-themes.js`, `app-theme-data.js`: the app themes (below).
+- `earlier-messages.js`: the button that loads a conversation's earlier messages (how many it offers, and which number a press held and slid up is on).
 
 Each one runs as a classic browser script, a CommonJS module and an ES import, so for now the apps keep a copy:
 the desktop in `public/` (and `remote-protocol.js` at its root), the mobile app in `src/shared/vendor/` with the
