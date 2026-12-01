@@ -1167,6 +1167,35 @@ test('the plan watcher credits a tick to the running project session', async () 
   } finally { t.cleanup(); }
 });
 
+test('a project says whether its note has text, and the watcher tells the page', async () => {
+  const t = setup();
+  try {
+    const sent = [];
+    projects.initPlanWatch({ activeSessions: new Map(), send: (...args) => sent.push(args) });
+    try {
+      const { project } = await projects.createProject({ name: 'Dotted' });
+      assert.equal(project.hasNote, false, 'a new project has no note');
+      const note = path.join(project.root, 'note.md');
+      const listed = () => projects.buildProjectTree(false).projects.find(p => p.id === project.id).hasNote;
+
+      for (const [text, expected] of [['', false], [' \n\n', false], ['# Dotted note\n\n', false], ['Call the printer.\n', true], ['# Dotted note\n\nCall the printer.\n', true]]) {
+        fs.writeFileSync(note, text);
+        assert.equal(listed(), expected, JSON.stringify(text));
+      }
+
+      await new Promise(r => setTimeout(r, 700));
+      assert.deepEqual(sent.at(-1), ['project-note-changed', project.id, true]);
+      fs.rmSync(note);
+      await new Promise(r => setTimeout(r, 700));
+      assert.deepEqual(sent.at(-1), ['project-note-changed', project.id, false]);
+      assert.equal(sent.some(([channel]) => channel === 'project-plan-changed'), false, 'the note redraws nothing else');
+      assert.match(fs.readFileSync(path.join(project.root, 'CLAUDE.md'), 'utf8'), /note\.md is the user's own notes pad\. Do not write in it/);
+    } finally {
+      projects.stopPlanWatchers();
+    }
+  } finally { t.cleanup(); }
+});
+
 test('adoptPlan copies a plan-mode plan into plan.md and refuses to clobber one', async () => {
   const t = setup();
   const plans = tmpDir('switchboard-plans-');

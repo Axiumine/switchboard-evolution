@@ -1998,7 +1998,7 @@ function renderOverview() {
             <span class="ws-title-status">${state ? stateDot(state, 'proj-dot--lg') : ''}</span>
             <span class="ws-flex"></span>
             <div class="ws-actions">
-              <button type="button" class="ws-btn" id="ws-note" title="The project's notes (note.md), in a panel over the app">${PICONS.note(12)}<span>Note</span></button>
+              <button type="button" class="ws-btn" id="ws-note" title="The project's notes (note.md), in a panel over the app">${PICONS.note(12)}<span>Note</span><span class="ws-note-dot" role="img" aria-label="The note has text"${project.hasNote ? '' : ' hidden'}></span></button>
               <button type="button" class="ws-btn project-task-btn" id="ws-tasks" data-project-id="${project.id}" data-project-path="${escapeHtml(project.root)}" data-project-paths="${escapeHtml(taskPseudoProject(project).projectPaths.join('\n'))}">${PICONS.play(12)}<span>Tasks</span><span class="project-task-count ws-badge" ${running ? '' : 'style="display:none"'}>${running || ''}</span></button>
               ${scheduleButtonHtml(project, 'ws-schedules')}
               <button type="button" class="ws-btn ws-btn--primary" id="ws-new">${PICONS.plus(12)}<span>New session</span>${PICONS.chevronDown(11)}</button>
@@ -2932,6 +2932,17 @@ window.api.onProjectPlanChanged?.((projectId) => {
       else renderOverview();
     }
   });
+});
+
+// A note was written or emptied: only the dot on the Note button moves.
+window.api.onProjectNoteChanged?.((projectId, hasNote) => {
+  for (const tree of [cachedProjectTree, cachedProjectTreeAll]) {
+    const project = (tree?.projects || []).find(p => p.id === projectId);
+    if (project) project.hasNote = hasNote;
+  }
+  if (selectedProject()?.id !== projectId) return;
+  const dot = projectViewer?.querySelector('#ws-note .ws-note-dot');
+  if (dot) dot.hidden = !hasNote;
 });
 
 // --- Files tab: project-files-view.js ---

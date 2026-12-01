@@ -279,6 +279,9 @@ contextBridge.exposeInMainWorld('api', {
   onProjectPlanChanged: (callback) => {
     ipcRenderer.on('project-plan-changed', (_event, projectId) => callback(projectId));
   },
+  onProjectNoteChanged: (callback) => {
+    ipcRenderer.on('project-note-changed', (_event, projectId, hasNote) => callback(projectId, hasNote));
+  },
   listSchedules: () => ipcRenderer.invoke('list-schedules'),
   createSchedule: (spec) => ipcRenderer.invoke('create-schedule', spec),
   updateSchedule: (id, patch) => ipcRenderer.invoke('update-schedule', id, patch),
