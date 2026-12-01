@@ -417,7 +417,7 @@ test('"N running" is a button listing the sessions running in the worktree; a cl
     sessionTitle: s => s.name,
     sessionActivity: s => ({ a: 'running', b: 'attention' })[s.sessionId] || 'idle',
     cliIcon: s => `<svg data-cli="${s.runtime}"></svg>`,
-    openSession: s => opened.push(s.sessionId),
+    selectSession: s => opened.push(s.sessionId),
   });
   const live = [
     { sessionId: 'a', name: 'Fix the cart', runtime: 'claude', modified: '2026-11-19T10:00:00Z' },

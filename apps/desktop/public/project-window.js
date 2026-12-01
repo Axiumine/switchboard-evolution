@@ -29,7 +29,7 @@ const PROJECT_WINDOW = (() => {
 })();
 
 // What the main window does for this one (main.js PROJECT_WINDOW_RUN).
-const PROJECT_WINDOW_RUN = ['openSession', 'showSession', 'launchNewSession', 'openRawTerminalSession'];
+const PROJECT_WINDOW_RUN = ['openSession', 'selectSession', 'showSession', 'launchNewSession', 'openRawTerminalSession'];
 
 if (PROJECT_WINDOW) {
   document.body.classList.add('project-window');

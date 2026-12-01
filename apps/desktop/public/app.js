@@ -923,6 +923,7 @@ async function pollActiveSessions() {
     activePtyIds = new Set(ids);
     updateRunningIndicators();
     updateTerminalHeader();
+    if (typeof syncStoppedSession === 'function') syncStoppedSession();
   } catch {}
   scheduleActiveSessionsPoll();
 }
@@ -1268,7 +1269,11 @@ async function unarchiveSessionBeforeOpen(session) {
 
   const displayName = cleanDisplayName(session.name || session.aiTitle || session.summary) || 'This session';
   if (!confirm(`“${displayName}” is archived.\n\nUnarchive it and open it?`)) return false;
+  return unarchiveSession(session);
+}
 
+/** Take a session out of the archive; false when it could not be (already said). */
+async function unarchiveSession(session) {
   const result = await window.api.archiveSession(session.sessionId, 0);
   if (result?.error) {
     alert(result.error);
@@ -1279,6 +1284,11 @@ async function unarchiveSessionBeforeOpen(session) {
   return true;
 }
 
+/**
+ * Open a session's terminal, starting the session when it is not running:
+ * what a Resume button does. A click on a session goes through selectSession
+ * (stopped-session.js). Returns main's answer when it could not start.
+ */
 async function openSession(session, customOptions) {
   if (!await unarchiveSessionBeforeOpen(session)) return;
 
@@ -1322,7 +1332,7 @@ async function openSession(session, customOptions) {
   if (!result.ok) {
     entry.terminal.write(`\r\nError: ${result.error}\r\n`);
     entry.closed = true;
-    return;
+    return result;
   }
   if (typeof setSessionMcpActive === 'function') setSessionMcpActive(sessionId, !!result.mcpActive);
   if (result.ideLost) ideLostSessions.add(sessionId); else ideLostSessions.delete(sessionId);
@@ -1641,7 +1651,8 @@ loadProjects().then(async () => {
   if (!activeTaskView && gridViewActive) {
     showGridView();
   }
-  // Restore the active session after a renderer reload or full app restart.
+  // Restore the active session after a renderer reload or full app restart:
+  // its terminal if it still runs, else its messages (it is not started again).
   // Raw terminals were reopened above but deliberately left hidden until this
   // point, so an already-open entry still needs showSession().
   if (activeSessionId) {
@@ -1650,7 +1661,7 @@ loadProjects().then(async () => {
       setActiveSession(null);
     } else if (session) {
       if (openSessions.has(activeSessionId)) showSession(activeSessionId);
-      else openSession(session);
+      else selectSession(session);
       revealActiveSessionInSidebar();
     }
     else setActiveSession(null);
@@ -1679,13 +1690,13 @@ function revealActiveSessionInSidebar() {
 // (project-window.js, main.js project-window-run).
 if (!PROJECT_WINDOW && !SESSION_WINDOW) {
   window.api.onProjectWindowRun((name, args) => {
-    const run = { openSession, showSession, launchNewSession, openRawTerminalSession }[name];
+    const run = { openSession, selectSession, showSession, launchNewSession, openRawTerminalSession }[name];
     if (typeof run === 'function' && Array.isArray(args)) run(...args);
   });
   // A session's system notification was clicked (main.js, openAlertSession).
   window.api.onOpenSessionAlert?.((sessionId) => {
     const session = sessionMap.get(sessionId);
-    if (session) openSession(session);
+    if (session) selectSession(session);
     else if (openSessions.has(sessionId)) showSession(sessionId);
   });
 }

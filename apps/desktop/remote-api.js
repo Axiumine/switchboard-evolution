@@ -74,6 +74,8 @@ allow('get-session-last-message', [isId]);
 allow('read-session-entries', [isId, optional(isInt(0, Number.MAX_SAFE_INTEGER))]);
 // Only the last entries, for a first look at a long conversation.
 allow('read-session-tail', [isId, isInt(1, 5000)]);
+// Then the messages before those, a few at a time.
+allow('read-session-before', [isId, isInt(0, Number.MAX_SAFE_INTEGER), isInt(1, 100)]);
 allow('search', [isString(20), isString(500), optional(isBool)]);
 allow('search-session-ids', [isString(500), optional(arrayOf(isId, 5000))]);
 allow('toggle-star', [isId]);

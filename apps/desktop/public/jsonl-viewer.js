@@ -567,9 +567,11 @@ document.addEventListener('keydown', event => {
 
 let jsonlViewRequest = 0;
 
-async function showJsonlViewer(session) {
+/** Bring up the viewer for a session, with nothing in it yet; returns the request for isJsonlViewCurrent. */
+function openJsonlViewer(session) {
   jsonlSearch?.close(false);
   const request = ++jsonlViewRequest;
+  if (typeof hideStoppedSession === 'function') hideStoppedSession();
   if (typeof leaveTaskLogView === 'function') leaveTaskLogView();
   // Viewing a transcript is another way of navigating to a session. Keep the
   // sidebar highlight and persisted selection in sync even though the action
@@ -589,6 +591,17 @@ async function showJsonlViewer(session) {
   jsonlViewerSessionId.textContent = session.sessionId;
   jsonlViewerBody.innerHTML = '<div class="plans-empty">Loading messages…</div>';
   if (typeof onMessagesShown === 'function') onMessagesShown(session);
+  return request;
+}
+
+/** Whether the viewer still shows what `request` opened: a slow transcript must not reopen it or replace a newer selection. */
+function isJsonlViewCurrent(request, session) {
+  return request === jsonlViewRequest && activeSessionId === session.sessionId && jsonlViewer.style.display !== 'none';
+}
+
+/** The whole conversation ("View messages"). A stopped session's last messages: stopped-session.js. */
+async function showJsonlViewer(session) {
+  const request = openJsonlViewer(session);
 
   let result;
   try {
@@ -596,9 +609,7 @@ async function showJsonlViewer(session) {
   } catch (error) {
     result = { error: error.message };
   }
-  // A slow transcript must not reopen the viewer or replace a newer selection.
-  if (request !== jsonlViewRequest || activeSessionId !== session.sessionId || jsonlViewer.style.display === 'none') return;
-  jsonlViewerBody.innerHTML = '';
+  if (!isJsonlViewCurrent(request, session)) return;
 
   if (result.error) {
     jsonlViewerBody.innerHTML = '<div class="plans-empty">Error loading messages: ' + escapeHtml(result.error) + '</div>';
@@ -606,7 +617,16 @@ async function showJsonlViewer(session) {
     return;
   }
 
-  const rawEntries = result.entries || [];
+  renderJsonlEntries(result.entries || []);
+
+  // Scroll to the bottom so the most recent messages are visible
+  jsonlViewerBody.scrollTop = jsonlViewerBody.scrollHeight;
+  jsonlSearch?.refresh();
+}
+
+/** Draw the entries in the viewer, in place of what it shows. */
+function renderJsonlEntries(rawEntries) {
+  jsonlViewerBody.innerHTML = '';
 
   // Merge consecutive local command entries (caveat + bash-input + stdout/stderr)
   const entries = mergeLocalCommandEntries(rawEntries);
@@ -648,8 +668,4 @@ async function showJsonlViewer(session) {
       document.body.appendChild(overlay);
     };
   });
-
-  // Scroll to the bottom so the most recent messages are visible
-  jsonlViewerBody.scrollTop = jsonlViewerBody.scrollHeight;
-  jsonlSearch?.refresh();
 }

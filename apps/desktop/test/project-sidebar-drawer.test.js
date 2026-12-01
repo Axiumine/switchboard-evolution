@@ -60,6 +60,23 @@ test('a session whose terminal is gone takes the Session tab with it', () => {
   assert.equal(live.context.projectNavigation(live.project).sessionId, null);
 });
 
+test('a stopped session shown with its messages comes back on the Session tab', () => {
+  const { context, project } = navigation({ open: [] });
+  context.rememberProjectSession(project, 's1');
+  context.stoppedSessionShown = id => id === 's1';
+  assert.equal(context.projectTabSession(project)?.sessionId, 's1');
+  // Another project's session is still not this one's to show.
+  context.stoppedSessionShown = id => id === 's2';
+  context.rememberProjectSession(project, 's2');
+  assert.equal(context.projectTabSession(project), null);
+
+  const shown = [];
+  Object.assign(context, { showSession: id => shown.push(['terminal', id]), showStoppedSession: s => shown.push(['messages', s.sessionId]) });
+  context.showTabSession({ sessionId: 's2' });
+  context.showTabSession({ sessionId: 's1' });
+  assert.deepEqual(plain(shown), [['messages', 's2'], ['terminal', 's1']]);
+});
+
 test("the Session tab only shows the project's own session", () => {
   const { context, project } = navigation({ open: ['s2'] });
   context.rememberProjectSession(project, 's2');
