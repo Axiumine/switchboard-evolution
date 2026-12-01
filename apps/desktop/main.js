@@ -31,6 +31,7 @@ const { listFolders, createFolder, createPhoneFiles } = require('./remote-files'
 const { planLineText } = require('./remote-plan');
 const { createRemoteTasks } = require('./remote-tasks');
 const { createAttachments } = require('./remote-attachments');
+const { LAST_ADDED_FOLDER_KEY, pickerStartFolder } = require('./folder-picker');
 const { keepWindowOnClose, showWindow, createPowerSaveGuard } = require('./window-lifecycle');
 const { createLicenseDocuments, ABOUT } = require('./license-documents');
 const { Worker } = require('worker_threads');
@@ -489,11 +490,13 @@ projects.syncAllProjectBriefs().catch(err => log.error('[projects] brief sync fa
 projects.initPlanWatch({ activeSessions, send: emit });
 
 // --- IPC: browse-folder ---
-ipcMain.handle('browse-folder', async (event) => {
+ipcMain.handle('browse-folder', async (event, lastAdded) => {
   // On the window that asked: a project's Settings can be in a window of its own.
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender) || mainWindow, {
     properties: ['openDirectory', 'createDirectory'],
     title: 'Select Project Folder',
+    // The caller's last folder (the project's), else the last one added anywhere.
+    defaultPath: pickerStartFolder([lastAdded, getSetting(LAST_ADDED_FOLDER_KEY)]),
   });
   if (result.canceled || !result.filePaths.length) return null;
   return result.filePaths[0];
@@ -535,6 +538,7 @@ ipcMain.handle('add-project', async (_event, projectPath) => {
     // Immediately index the new folder so it's in cache before frontend renders
     await refreshFolder(folder);
     notifyRendererProjectsChanged();
+    setSetting(LAST_ADDED_FOLDER_KEY, projectPath);
 
     return { ok: true, folder, projectPath };
   } catch (err) {
@@ -665,6 +669,8 @@ ipcMain.handle('create-project', guarded(async (spec) => {
   if (id) {
     const row = dbModule.getProject(id);
     trustFolders([row?.root, ...projectFolderPaths(id)]);
+    const added = spec.folders?.at(-1)?.path;
+    if (added) setSetting(LAST_ADDED_FOLDER_KEY, added);
   }
   return result;
 }));
@@ -682,7 +688,11 @@ ipcMain.handle('import-project-icon', guarded(async (id, name, base64) => {
   return made.error ? { error: made.error } : projects.setProjectIcon(id, made.png);
 }));
 ipcMain.handle('delete-project', guarded((id) => projects.deleteProject(id)));
-ipcMain.handle('attach-project-folder', guarded(trustingNewFolders((id, spec) => projects.attachFolder(id, spec || {}))));
+ipcMain.handle('attach-project-folder', guarded(trustingNewFolders(async (id, spec) => {
+  const result = await projects.attachFolder(id, spec || {});
+  if (!result?.error) setSetting(LAST_ADDED_FOLDER_KEY, spec.path);
+  return result;
+})));
 ipcMain.handle('detach-project-folder', guarded((id, folderPath, opts) => projects.detachFolder(id, folderPath, opts || {})));
 ipcMain.handle('set-session-assignment', guarded((sessionId, projectId, trackId) => {
   const cleanProjectId = projectId || null;
