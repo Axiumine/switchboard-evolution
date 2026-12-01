@@ -36,6 +36,8 @@
     preLaunchCmd: 'sv-pre-launch',
     appTheme: 'sv-app-theme',
     accentColor: 'sv-accent-color',
+    uiFont: 'sv-ui-font',
+    codeFont: 'sv-code-font',
     shellProfile: 'sv-shell-profile',
     visibleSessionCount: 'sv-visible-count',
     sessionMaxAgeDays: 'sv-max-age',
@@ -49,7 +51,7 @@
   const FALLBACKS = {
     permissionMode: '', worktree: false, worktreeName: '', chrome: false, addDirs: '',
     codexSandbox: '', codexApproval: '', codexModel: '', preLaunchCmd: '',
-    visibleSessionCount: 10, sessionMaxAgeDays: 3, appTheme: 'switchboard', mcpEmulation: true, shellProfile: 'auto',
+    visibleSessionCount: 10, sessionMaxAgeDays: 3, appTheme: 'switchboard', uiFont: 'default', codeFont: 'default', mcpEmulation: true, shellProfile: 'auto',
     desktopNotifications: true,
   };
 
@@ -139,6 +141,7 @@
       window.AppTheme?.apply(value);
       showAccentField(value);
     }
+    if (key === 'uiFont' || key === 'codeFont') window.AppFont?.apply(key, value);
     const el = controlOf(key);
     if (!el) return;
     if (el.type === 'checkbox') el.checked = !!value;
@@ -359,6 +362,9 @@
       .filter(t => t.category === category).map(t => appThemeOption(t.id, t.name)).join('')}</optgroup>`;
     // Global only: the accent colour of the whole app (accent.js).
     const accentValue = window.AccentColor ? AccentColor.normalize(current.accentColor) : '#8088ff';
+    // Global only: the fonts of the whole app (app-font.js), the terminals apart.
+    const fontOptions = (key, choices) => choices.map(c =>
+      `<option value="${escapeAttr(c.value)}" ${((!isProject && current[key]) || FALLBACKS[key]) === c.value ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
     const mcpEmulationValue = fieldValue('mcpEmulation');
     const desktopNotificationsValue = fieldValue('desktopNotifications');
     // Global-only: where new projects get their folder (projects.js). Empty
@@ -545,6 +551,30 @@
             <label class="sv-accent-custom" title="Any color"><input type="color" id="sv-accent-color" value="${escapeAttr(accentValue)}" aria-label="Custom accent color"><span>Custom</span></label>
           </div>
         </div>` : ''}
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <span class="settings-label">Interface Font</span>
+            <div class="settings-description">The font of the app’s text, in every window, terminals apart. It changes as you choose it.</div>
+          </div>
+          <div class="settings-field-control">
+            <select class="settings-select" id="sv-ui-font">
+              ${fontOptions('uiFont', SettingsModel.UI_FONT_CHOICES)}
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <span class="settings-label">Code Font</span>
+            <div class="settings-description">The fixed-width font of editors, diffs, code and logs, in every window, terminals apart. It changes as you choose it.</div>
+          </div>
+          <div class="settings-field-control">
+            <select class="settings-select" id="sv-code-font">
+              ${fontOptions('codeFont', SettingsModel.CODE_FONT_CHOICES)}
+            </select>
+          </div>
+        </div>
 
         <div class="settings-field">
           <div class="settings-field-info">
@@ -781,6 +811,12 @@
       window.AppTheme?.apply(themeSelect.value);
       showAccentField(themeSelect.value);
     });
+
+    // The fonts: shown at once in every window (saved by the listener above).
+    for (const key of ['uiFont', 'codeFont']) {
+      const select = controlOf(key);
+      select?.addEventListener('change', () => window.AppFont?.apply(key, select.value));
+    }
 
     // Accent colour: shown at once in every window, saved when picked.
     const accentGroup = settingsViewerBody.querySelector('.sv-accent');

@@ -37,6 +37,8 @@ const global: GlobalSettingsInfo = {
     codexModel: '',
     preLaunchCmd: '',
     accentColor: '#8088ff',
+    uiFont: 'default',
+    codeFont: 'default',
     shellProfile: 'auto',
     visibleSessionCount: 5,
     sessionMaxAgeDays: 3,
@@ -145,7 +147,7 @@ describe('searching the phone\'s settings', () => {
   it('gives the title matches first, then the description matches, each once', () => {
     const found = searchSettings(rows, 'terminal');
     expect(found.titles.map((e) => e.id)).toEqual(['terminalEngine']);
-    expect(found.descriptions.map((e) => e.id)).toEqual(['appTheme', 'shellProfile']);
+    expect(found.descriptions.map((e) => e.id)).toEqual(['appTheme', 'uiFont', 'codeFont', 'shellProfile']);
   });
 
   it('leaves out the accent color under a theme that has its own', () => {

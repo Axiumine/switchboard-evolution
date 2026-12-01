@@ -557,7 +557,7 @@
   width: 15px;
   flex: 0 0 15px;
   text-align: center;
-  font: 700 10px 'SF Mono', 'Fira Code', Menlo, monospace;
+  font: 700 10px var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   color: #d6a45e;
 }
 
@@ -567,7 +567,7 @@
 
 .gg-file-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #bdbdd0; font-size: 11px; }
 
-.gg-diffstat { flex: 0 0 auto; display: inline-flex; gap: 6px; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 10.5px; }
+.gg-diffstat { flex: 0 0 auto; display: inline-flex; gap: 6px; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 10.5px; }
 .gg-diffstat-add { color: #72c986; }
 .gg-diffstat-del { color: #df7987; }
 
@@ -714,7 +714,7 @@
 .gg-dialog-primary-danger { background: rgba(223,113,128,0.18) !important; color: #df7180 !important; }
 .gg-dialog .gg-detail-row { display: flex; gap: 8px; font-size: 13px; padding: 2px 0; }
 .gg-dialog .gg-detail-message { margin-top: 8px; font-size: 13px; color: #d8d8e8; white-space: pre-wrap; }
-.gg-mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 12px; }
+.gg-mono { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 12px; }
 
 /* --- Avatars --- */
 

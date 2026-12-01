@@ -25,6 +25,8 @@ const PANEL_IDS = {
   preLaunchCmd: 'sv-pre-launch',
   appTheme: 'sv-app-theme',
   accentColor: 'sv-accent-color',
+  uiFont: 'sv-ui-font',
+  codeFont: 'sv-code-font',
   shellProfile: 'sv-shell-profile',
   visibleSessionCount: 'sv-visible-count',
   sessionMaxAgeDays: 'sv-max-age',

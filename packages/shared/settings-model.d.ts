@@ -51,6 +51,8 @@ export const PHONE_TABS: readonly Tab[];
 export const FIELDS: readonly SettingField[];
 export const EDITOR_PREFS: readonly EditorPrefInfo[];
 export const APP_THEME_CHOICES: readonly ThemeChoice[];
+export const UI_FONT_CHOICES: readonly FieldChoice[];
+export const CODE_FONT_CHOICES: readonly FieldChoice[];
 export const ACCENT_DEFAULT: string;
 export const ACCENT_PRESETS: readonly AccentPreset[];
 export const KNOWLEDGE_CONFIG_FIELDS: readonly KnowledgeConfigField[];

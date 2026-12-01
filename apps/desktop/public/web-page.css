@@ -62,7 +62,7 @@
   border-radius: 7px;
   background: rgba(0,0,0,0.22);
   color: #a8a8c0;
-  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 12px var(--mono-font, ui-monospace, SFMono-Regular, Menlo, monospace);
   text-overflow: ellipsis;
 }
 
