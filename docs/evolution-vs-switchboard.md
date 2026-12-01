@@ -1,6 +1,6 @@
 # Switchboard Evolution compared with Switchboard
 
-`apps/desktop` started from [Switchboard](https://github.com/doctly/switchboard) by Doctly and still contains all of it: every upstream commit up to `e594fa9` (Switchboard 0.0.37) is in, as is or adapted, and the [Upstream sync](../.github/workflows/upstream-sync.yml) workflow brings in the later ones. This page lists what Switchboard Evolution adds on top, as of version 1.25.0 (November 2026) and the work on `master` since then.
+`apps/desktop` started from [Switchboard](https://github.com/doctly/switchboard) by Doctly and still contains all of it: every upstream commit up to `e594fa9` (Switchboard 0.0.37) is in, as is or adapted, and the [Upstream sync](../.github/workflows/upstream-sync.yml) workflow brings in the later ones. This page lists what Switchboard Evolution adds on top, as of version 1.26.0 (December 2026) and the work on `master` since then.
 
 ## At a glance
 
@@ -56,6 +56,7 @@ git diff --shortstat e594fa9 HEAD:apps/desktop
 | 29 Nov | Switchboard Evolution 1.23.3 | In the phone's chat, code and wide tables also scroll sideways when the finger rests for a moment before moving: the message around them no longer keeps the touch. A tap on a link in a table and the long press that copies the message still work. |
 | 30 Nov | Switchboard Evolution 1.24.0 | System notifications, on the computer and the phone, when a session needs you or finishes while nobody is looking at it; a click or a tap opens it. On Android a foreground service can keep the phone connected in the background, at some cost in battery; each has its switch in Settings, and a phone that does not allow notifications shows a banner while the app is open. On the computer, bars beside the line numbers of a file open to edit mark its new, edited and removed lines. The file and prompt improver windows no longer log an error as they open. |
 | 30 Nov | Switchboard Evolution 1.25.0 | The licences of what the apps include go with them, and can be read in them: on the computer in Settings › About & licenses and from Licenses… in the app menu, on the phone in Settings › Computer › Licenses. Both credit Switchboard by Doctly. Every desktop build carries Doctly's licence word for word and those of the software in it, or stops, and a release has an SBOM for each system. The upstream sync stops when Doctly's licence changes. |
+| 1 Dec | Switchboard Evolution 1.26.0 | A long session no longer opens empty on the phone when the CLI wrote hundreds of its own records after the last message. With earlier messages, a button at the oldest one loads 10 more; held and slid up, it loads as many as it is let go on, 10 at a time up to 100. On the desktop a click on a stopped or archived session, or starting the app with one selected, no longer starts it: it shows its last messages, with the same button, and Resume (Unarchive & resume), Resume with options and Fork under them. |
 
 What "an app of its own" means:
 
