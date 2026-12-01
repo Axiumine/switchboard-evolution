@@ -5,9 +5,10 @@
 // one opens, and when the box shows at the foot of the projects list.
 //
 // The box in Settings is always there. The one under the projects list shows
-// after an hour of use; its X puts it away for another hour of use, and once
-// the user has donated (pressed Donate, here or in Settings) it never comes
-// back. Each app keeps the state below and counts its own time of use.
+// after an hour of use; its X puts it away for a month (30 days on the clock,
+// not of use), and once the user has donated (pressed Donate, here or in
+// Settings) it never comes back. Each app keeps the state below and counts its
+// own time of use.
 //
 // Shared with the phone app (scripts/sync-shared.mjs): no DOM, no Node.
 (function (root) {
@@ -16,8 +17,10 @@
   const DONATE_CURRENCY = 'EUR';
   const PAYPAL_ME = 'https://www.paypal.com/paypalme/vinf/';
 
-  /** The time of use between two showings of the box under the projects list. */
+  /** The time of use before the box under the projects list shows the first time. */
   const DONATE_EVERY_MS = 60 * 60 * 1000;
+  /** How long the X keeps the box away: a month, on the clock. */
+  const DONATE_REAPPEAR_MS = 30 * 24 * 60 * 60 * 1000;
   /**
    * The most one step of use may add. The apps count in steps of a minute; a
    * longer one is a computer that slept or an app frozen in the background,
@@ -40,21 +43,29 @@
 
   /**
    * The state as saved, made whole: the time of use so far, the time of use
-   * at which the box shows (an hour in, at first) and whether the user donated.
+   * at which the box first shows (an hour in), when the X's month ends (a
+   * time of day in ms, 0 when the X was never pressed) and whether the user
+   * donated.
    */
   function donateState(saved) {
     const s = saved && typeof saved === 'object' ? saved : {};
     return {
       usageMs: count(s.usageMs),
       showAtMs: count(s.showAtMs) || DONATE_EVERY_MS,
+      hiddenUntil: count(s.hiddenUntil),
       donated: s.donated === true,
     };
   }
 
-  /** Whether the box under the projects list shows. */
-  function donateBoxDue(state) {
+  /**
+   * Whether the box under the projects list shows at `now`. A month that ends
+   * more than a month ahead comes from a clock that was set back since: it
+   * does not hold the box away.
+   */
+  function donateBoxDue(state, now = Date.now()) {
     const s = donateState(state);
-    return !s.donated && s.usageMs >= s.showAtMs;
+    const away = s.hiddenUntil > now && s.hiddenUntil - now <= DONATE_REAPPEAR_MS;
+    return !s.donated && s.usageMs >= s.showAtMs && !away;
   }
 
   /** `ms` more of use, at most one step's worth. */
@@ -63,10 +74,9 @@
     return { ...s, usageMs: s.usageMs + Math.min(count(ms), DONATE_MAX_STEP_MS) };
   }
 
-  /** The X: the box goes until another hour of use. */
-  function closeDonateBox(state) {
-    const s = donateState(state);
-    return { ...s, showAtMs: s.usageMs + DONATE_EVERY_MS };
+  /** The X: the box goes for a month, from `now`. */
+  function closeDonateBox(state, now = Date.now()) {
+    return { ...donateState(state), hiddenUntil: now + DONATE_REAPPEAR_MS };
   }
 
   /** Donate was pressed: the box under the projects list does not come back. */
@@ -75,7 +85,7 @@
   }
 
   const api = {
-    DONATE_AMOUNTS, DONATE_DEFAULT_AMOUNT, DONATE_CURRENCY, DONATE_EVERY_MS, DONATE_MAX_STEP_MS,
+    DONATE_AMOUNTS, DONATE_DEFAULT_AMOUNT, DONATE_CURRENCY, DONATE_EVERY_MS, DONATE_REAPPEAR_MS, DONATE_MAX_STEP_MS,
     donateUrl, donateLabel, donateState, donateBoxDue, addDonateUsage, closeDonateBox, markDonated,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

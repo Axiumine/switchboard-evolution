@@ -9,7 +9,7 @@ import { loadPrefs, savePrefs } from '@/store/prefs';
 
 // The donation box, as the desktop has it (donate.js has the rule): the one
 // under the projects list shows after an hour of use, its X puts it away for
-// another hour, and once Donate was pressed (there or in Settings) it does not
+// a month, and once Donate was pressed (there or in Settings) it does not
 // come back. The time of use is the app's in the foreground, kept in prefs.json
 // with the rest.
 
@@ -23,15 +23,15 @@ type DonateStore = DonateState & {
 
 export const useDonate = create<DonateStore>((set, get) => {
   const change = (step: (state: DonateState) => DonateState) => {
-    const { usageMs, showAtMs, donated } = get();
-    const next = step({ usageMs, showAtMs, donated });
+    const { usageMs, showAtMs, hiddenUntil, donated } = get();
+    const next = step({ usageMs, showAtMs, hiddenUntil, donated });
     set(next);
     savePrefs({ donate: next });
   };
   return {
     ...donateState(loadPrefs().donate),
     addUsage: (ms) => change((state) => addDonateUsage(state, ms)),
-    close: () => change(closeDonateBox),
+    close: () => change((state) => closeDonateBox(state)),
     recordDonation: () => change(markDonated),
   };
 });

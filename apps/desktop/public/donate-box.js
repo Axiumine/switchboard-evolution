@@ -1,7 +1,7 @@
 // donate-box.js — the donation box; donate.js has the amounts, the PayPal
 // pages and when it shows. One box is pinned at the foot of the Projects tab
 // (#donate-bar, which app.js shows with that tab): it comes after an hour of
-// use, its X puts it away for another hour, and it does not come back once
+// use, its X puts it away for a month, and it does not come back once
 // Donate was pressed. The same box, without the X, ends the global Settings
 // (settings-panel.js calls buildDonateBox).
 (function () {
