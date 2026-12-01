@@ -5623,6 +5623,28 @@ button.cm-status-item:disabled { cursor: default; }
 
 .ws-chip.mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 10.5px; }
 .ws-chip svg { flex-shrink: 0; }
+/* The button to a repository's page, beside its name (repo-web-link.js). It
+   takes no height of its own: chips and group headers stay as tall. */
+.repo-web-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin: -3px 0;
+  padding: 3px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: #7a7a90;
+  line-height: 1;
+  cursor: pointer;
+}
+.repo-web-link[hidden] { display: none; }
+.repo-web-link:hover {
+  color: color-mix(in srgb, var(--accent) 92%, white);
+  background: rgb(from var(--accent) r g b / 0.1);
+}
+.ws-chip .repo-web-link { margin-right: -5px; }
 .ws-chip--worktree { color: #9fe0a8; }
 .ws-chip--status { height: 20px; font-weight: 600; }
 .ws-chip--status.active { color: #5ec46a; border-color: rgba(62,207,90,0.3); background: rgba(62,207,90,0.08); }
