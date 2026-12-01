@@ -218,6 +218,17 @@ function envExportPrefix(shellPath, vars) {
   return Object.entries(vars).map(([name, value]) => `export ${name}=${quoteArgForShell(shellPath, value)}; `).join('');
 }
 
+// Startup files can override the inherited proxy settings. Extend the final
+// values after sourcing those files, before starting the authenticated CLI.
+function loopbackProxyPrefix(shellPath, address) {
+  if (!isPosixShell(shellPath) && !isWslShell(shellPath)) return '';
+  const suffix = quoteArgForShell(shellPath, address);
+  return '_sb_proxy_upper="${NO_PROXY:-${no_proxy:-}}" _sb_proxy_lower="${no_proxy:-${NO_PROXY:-}}"; ' +
+    'export NO_PROXY="${_sb_proxy_upper:+$_sb_proxy_upper,}"' + suffix +
+    ' no_proxy="${_sb_proxy_lower:+$_sb_proxy_lower,}"' + suffix +
+    ' && unset _sb_proxy_upper _sb_proxy_lower && ';
+}
+
 // Returns spawn args appropriate for the resolved shell
 function shellArgs(shellPath, cmd, extraArgs) {
   const base = path.basename(shellPath).toLowerCase();
@@ -246,4 +257,4 @@ function shellArgs(shellPath, cmd, extraArgs) {
   return [];
 }
 
-module.exports = { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgForShell, quoteArgvForShell, isPosixShell, envSourcePrefix, envExportPrefix };
+module.exports = { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgForShell, quoteArgvForShell, isPosixShell, envSourcePrefix, envExportPrefix, loopbackProxyPrefix };

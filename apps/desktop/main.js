@@ -83,7 +83,7 @@ try { require('electron-reloader')(module, { watchRenderer: true }); } catch {};
 // Clean env for child processes — strips Electron internals that cause nested
 // Electron apps (or node-pty inside them) to malfunction, and pins a UTF-8
 // LC_CTYPE when the launch environment has no locale. See pty-env.js.
-const { buildPtyEnv } = require('./pty-env');
+const { buildPtyEnv, bypassLoopbackProxy } = require('./pty-env');
 const cleanPtyEnv = buildPtyEnv(process.env);
 
 // Sessions can run in herdr-core (hc-engine.js), which keeps them alive when
@@ -97,7 +97,7 @@ const { shouldStartFresh, shouldBlockArchivedSession, findOpenSession } = requir
 const { createTerminalActivity } = require('./terminal-activity');
 
 // Shell profiles → shell-profiles.js
-const { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgvForShell, envSourcePrefix, envExportPrefix } = require('./shell-profiles');
+const { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgvForShell, envSourcePrefix, envExportPrefix, loopbackProxyPrefix } = require('./shell-profiles');
 const { scanSchedules } = require('./schedule-runner');
 const shellEnv = require('./shell-env');
 const { encodeProjectPath } = require('./encode-project-path');
@@ -3405,6 +3405,7 @@ function giveTools(sessionId, { harnessId, projectPath, graph }) {
   try {
     const url = effectiveSettings(projectPath).agentSessions ? sessionControlServer.url() : '';
     if (!url) return null;
+    const proxyBypass = harnessId === 'claude' ? new URL(url).host : '127.0.0.1';
     isIssued = true; // even if it fails: it may have replaced the old one
     token = sessionControlTokens.issue(sessionId);
     const { controlTokenHash: tokenHash } = getMeta(sessionId);
@@ -3412,7 +3413,7 @@ function giveTools(sessionId, { harnessId, projectPath, graph }) {
     const launchId = harnessId === 'claude' ? newLaunchId(dir, sessionId) : null;
     // The file comes last: nothing after it can fail.
     const { env, ...options } = sessionMcpOptions({ harnessId, url, token, graph, dir, sessionId: launchId });
-    return { options, env, token, tools: { launchId, tokenHash } };
+    return { options, env, token, proxyBypass, tools: { launchId, tokenHash } };
   } catch (err) {
     log.error(`[session-control] ${sessionId} starts without Switchboard's tools: ${withoutToken(err.message, token)}`);
   }
@@ -4389,7 +4390,8 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       // not change is set again after them.
       const launchedEnv = launchedSessionEnv(harness.id, sessionOptions);
       const envPrefix = envSourcePrefix(shell, envFiles);
-      claudeCmd = envPrefix + envExportPrefix(shell, launchedEnv) + claudeCmd;
+      const proxyPrefix = given ? loopbackProxyPrefix(shell, given.proxyBypass) : '';
+      claudeCmd = envPrefix + envExportPrefix(shell, launchedEnv) + proxyPrefix + claudeCmd;
       if (envPrefix) log.info(`[env] ${sessionId} sources ${envFiles.join(', ')}`);
 
       if (mcpServer) claudeCmd += ' --ide';
@@ -4410,6 +4412,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       Object.assign(ptyEnv, launchedEnv);
       for (const name of Object.keys(ptyEnv).filter(isTokenVar)) delete ptyEnv[name];
       Object.assign(ptyEnv, given?.env);
+      if (given && !proxyPrefix) bypassLoopbackProxy(ptyEnv, given.proxyBypass);
 
       ptyProcess = spawnSessionPty(shell, shellArgs(shell, claudeCmd, shellExtraArgs), {
         name: 'xterm-256color',

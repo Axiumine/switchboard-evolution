@@ -123,6 +123,7 @@ function loadApp(t, { store = createStore(), makeServer = createMcpHttpServer, f
   };
   const nothing = () => {};
   const context = vm.createContext({
+    URL,
     require, process, path,
     console: { log: nothing, error: nothing },
     log: { info: nothing, warn: nothing, debug: nothing, error: (...args) => { errors.push(args); } },
@@ -609,6 +610,7 @@ async function startWholeApp(root, home) {
   registry.install(ipcMain);
   const captured = {};
   const context = vm.createContext({
+    URL,
     require: name => (name.startsWith('./') ? load(name) : require(name)),
     path, fs, os: require('node:os'), process, console, log, ipcMain, activeSessions,
     app: { getVersion: () => '1.2.3', getPath: () => path.join(home, 'user-data') },
@@ -625,7 +627,7 @@ async function startWholeApp(root, home) {
     getHarness: harnesses.getHarness, DEFAULT_HARNESS: harnesses.DEFAULT_HARNESS, progressBusyState: harnesses.progressBusyState,
     PROJECTS_DIR: projectsDir, MAX_BUFFER_SIZE: 1 << 20,
     isWslShell: shells.isWslShell, shellArgs: shells.shellArgs, quoteArgvForShell: shells.quoteArgvForShell, envSourcePrefix: shells.envSourcePrefix,
-    envExportPrefix: shells.envExportPrefix,
+    envExportPrefix: shells.envExportPrefix, loopbackProxyPrefix: shells.loopbackProxyPrefix,
     resolveShell: () => ({ id: 'test', path: '/bin/zsh' }), effectiveShellProfileId: () => 'test',
     claimSessionId: quiet, notifyRendererProjectsChanged: quiet, closeMcpServer: quiet,
     createTerminalActivity: () => ({ feedData: () => null }), startTerminalActivitySweep: quiet,

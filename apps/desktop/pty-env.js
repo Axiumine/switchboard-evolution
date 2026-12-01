@@ -70,4 +70,11 @@ function buildPtyEnv(sourceEnv) {
   return env;
 }
 
-module.exports = { buildPtyEnv };
+function bypassLoopbackProxy(env, address) {
+  const upper = env.NO_PROXY || env.no_proxy;
+  const lower = env.no_proxy || env.NO_PROXY;
+  env.NO_PROXY = [upper, address].filter(Boolean).join(',');
+  env.no_proxy = [lower, address].filter(Boolean).join(',');
+}
+
+module.exports = { buildPtyEnv, bypassLoopbackProxy };

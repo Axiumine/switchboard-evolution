@@ -53,7 +53,7 @@ function createWorld(root, base, coreCode) {
   const bridge = load('mcp-bridge');
   const knowledge = load('knowledge');
   const hc = load('hc-engine');
-  const { buildPtyEnv } = load('pty-env');
+  const { buildPtyEnv, bypassLoopbackProxy } = load('pty-env');
   const fakeCore = new Function('PassThrough', 'frameBytes', 'KIND', `${coreCode}; return fakeCore;`)(PassThrough, hc.frameBytes, hc.KIND);
 
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
@@ -300,6 +300,7 @@ printf '%s\\0' "$@"
       app.onEvent?.(...event);
     }));
     const context = vm.createContext({
+      URL, bypassLoopbackProxy,
       require: name => (name.startsWith('./') ? load(name) : require(name)),
       path, os, process: Object.create(process, { platform: { value: platform } }), console: { log: quiet, error: quiet }, log,
       fs: { ...fs, watch: (_dir, _options, listener) => { folderChanged = listener; return { on: quiet, close: quiet }; } },
@@ -2224,7 +2225,9 @@ inApp('only a Claude session that another one started gets its paths instead of 
     db.setSetting(`project:${folders.app}`, { preLaunchCmd: 'env B=1' });
     assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it' })).error, undefined);
     const command = app.started.at(-1).args.at(-1);
-    assert.ok(command.startsWith(`set -a; . '${folders.app}/local.env.sh'; set +a; export ${NAME}='1'; env B=1 ${world.fakeCli} `), command);
+    assert.ok(command.startsWith(`set -a; . '${folders.app}/local.env.sh'; set +a; export ${NAME}='1'; `), command);
+    assert.match(command, /export NO_PROXY=.*127\.0\.0\.1:[0-9]+/);
+    assert.ok(command.includes(` && env B=1 ${world.fakeCli} `), command);
     assert.doesNotMatch(app.started.map(({ env, args }) => [...Object.keys(env), ...args].join(' ')).join(' '), /DISABLE_ATTACHMENTS/);
     db.deleteSetting(`project:${folders.app}`);
     fs.rmSync(path.join(folders.app, 'local.env.sh'));

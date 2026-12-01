@@ -59,3 +59,14 @@ test("a session's token for Switchboard's tools is not passed on", () => {
   const others = { LANG: 'en_US.UTF-8', MY_SWITCHBOARD_MCP_TOKEN: 'the user\'s', SWITCHBOARD_MCP: 'kept' };
   assert.deepEqual(buildPtyEnv({ ...others, [random]: 'a', [random.toLowerCase()]: 'b', SWITCHBOARD_MCP_TOKEN_: 'c', switchboard_mcp_tokenX: 'd' }), others);
 });
+
+test('loopback bypass preserves an existing exclusion regardless of variable case', () => {
+  const { bypassLoopbackProxy } = require('../pty-env');
+  const env = { no_proxy: 'example.test', HTTP_PROXY: 'http://proxy.example:8080' };
+  bypassLoopbackProxy(env, '127.0.0.1');
+  assert.deepEqual(env, {
+    NO_PROXY: 'example.test,127.0.0.1',
+    no_proxy: 'example.test,127.0.0.1',
+    HTTP_PROXY: 'http://proxy.example:8080',
+  });
+});

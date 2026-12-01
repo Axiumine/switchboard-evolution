@@ -135,7 +135,7 @@ function startApp(t, { temp = fs.realpathSync(os.tmpdir()), engine = null } = {}
     isWslShell: () => false, windowsToWslPath: x => x,
     shellArgs: (_shell, command) => ['-c', command],
     quoteArgvForShell: shellProfiles.quoteArgvForShell, envSourcePrefix: shellProfiles.envSourcePrefix,
-    envExportPrefix: shellProfiles.envExportPrefix,
+    envExportPrefix: shellProfiles.envExportPrefix, loopbackProxyPrefix: shellProfiles.loopbackProxyPrefix,
     // Without Switchboard's tools: session-tools.test.js has them.
     ...require('../session-mcp-config'), CLIS_WITH_TOOLS: new Set(), giveTools: () => null, endTools() {},
     knowledge: { sessionLaunch: () => { app.beforeCheck(); return {}; } },
