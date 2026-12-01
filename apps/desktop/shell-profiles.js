@@ -224,9 +224,9 @@ function loopbackProxyPrefix(shellPath, address) {
   if (!isPosixShell(shellPath) && !isWslShell(shellPath)) return '';
   const suffix = quoteArgForShell(shellPath, address);
   return '_sb_proxy_upper="${NO_PROXY:-${no_proxy:-}}" _sb_proxy_lower="${no_proxy:-${NO_PROXY:-}}"; ' +
-    'export NO_PROXY="${_sb_proxy_upper:+$_sb_proxy_upper,}"' + suffix +
-    ' no_proxy="${_sb_proxy_lower:+$_sb_proxy_lower,}"' + suffix +
-    ' && unset _sb_proxy_upper _sb_proxy_lower && ';
+    'case "$_sb_proxy_upper" in "*") ;; *) _sb_proxy_upper="${_sb_proxy_upper:+$_sb_proxy_upper,}"' + suffix + ';; esac; ' +
+    'case "$_sb_proxy_lower" in "*") ;; *) _sb_proxy_lower="${_sb_proxy_lower:+$_sb_proxy_lower,}"' + suffix + ';; esac; ' +
+    'export NO_PROXY="$_sb_proxy_upper" no_proxy="$_sb_proxy_lower" && unset _sb_proxy_upper _sb_proxy_lower && ';
 }
 
 // Returns spawn args appropriate for the resolved shell

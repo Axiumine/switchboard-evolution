@@ -70,3 +70,10 @@ test('loopback bypass preserves an existing exclusion regardless of variable cas
     HTTP_PROXY: 'http://proxy.example:8080',
   });
 });
+
+test('loopback bypass preserves a standalone wildcard independently for each spelling', () => {
+  const { bypassLoopbackProxy } = require('../pty-env');
+  const env = { NO_PROXY: '*', no_proxy: 'example.test' };
+  bypassLoopbackProxy(env, '127.0.0.1');
+  assert.deepEqual(env, { NO_PROXY: '*', no_proxy: 'example.test,127.0.0.1' });
+});

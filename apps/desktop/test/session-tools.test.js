@@ -2226,7 +2226,7 @@ inApp('only a Claude session that another one started gets its paths instead of 
     assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it' })).error, undefined);
     const command = app.started.at(-1).args.at(-1);
     assert.ok(command.startsWith(`set -a; . '${folders.app}/local.env.sh'; set +a; export ${NAME}='1'; `), command);
-    assert.match(command, /export NO_PROXY=.*127\.0\.0\.1:[0-9]+/);
+    assert.match(command, /127\.0\.0\.1:[0-9]+.*export NO_PROXY=/);
     assert.ok(command.includes(` && env B=1 ${world.fakeCli} `), command);
     assert.doesNotMatch(app.started.map(({ env, args }) => [...Object.keys(env), ...args].join(' ')).join(' '), /DISABLE_ATTACHMENTS/);
     db.deleteSetting(`project:${folders.app}`);
