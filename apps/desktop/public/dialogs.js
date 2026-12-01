@@ -71,12 +71,13 @@ function showNewSessionPopover(project, anchorEl) {
   function position() {
     const rect = anchorEl.getBoundingClientRect();
     const popoverHeight = popover.offsetHeight;
-    if (rect.bottom + 4 + popoverHeight > window.innerHeight) {
+    const view = popover.ownerDocument?.defaultView || window;
+    if (rect.bottom + 4 + popoverHeight > view.innerHeight) {
       popover.style.top = (rect.top - popoverHeight - 4) + 'px';
     } else {
       popover.style.top = (rect.bottom + 4) + 'px';
     }
-    popover.style.left = rect.left + 'px';
+    popover.style.left = Math.max(0, Math.min(rect.left, view.innerWidth - popover.offsetWidth - 8)) + 'px';
   }
 
   document.body.appendChild(popover);

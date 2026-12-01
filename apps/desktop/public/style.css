@@ -7312,11 +7312,55 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 /* Tab strip: the seven tabs, then the phone and the collapse button at the right edge. */
 #sidebar-tabs #sidebar-collapse-btn { margin-left: auto; }
 
+/* ========== The sidebar in a window of its own (sidebar-undock.js) ========== */
+.sidebar-window-btn {
+  background: none;
+  border: none;
+  color: #7a7a90;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color 0.15s, background 0.15s;
+}
+.sidebar-window-btn:hover { color: #9090a8; background: rgba(255,255,255,0.04); }
+.sidebar-window-btn.on { color: color-mix(in srgb, var(--accent) 70%, white); }
+/* The detach button needs room in the narrowest strip (344px). */
+#sidebar-tabs .sidebar-tab { padding-left: 6px; padding-right: 6px; }
+#sidebar-tabs #sidebar-pin-btn,
+#sidebar-dock-rail { display: none; }
+/* The main window while the sidebar is away: a rail in its place. */
+body.sidebar-detached #sidebar-dock-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 42px;
+  flex-shrink: 0;
+  padding-top: 12px;
+  background: #18181f;
+}
+body.sidebar-detached #sidebar-resize-handle { display: none; }
+/* The sidebar's own window: the sidebar fills it. */
+body.sidebar-window { overflow: hidden; }
+body.sidebar-window #sidebar {
+  flex: 1;
+  width: auto !important;
+  min-width: 0;
+  max-width: none;
+}
+body.sidebar-window #sidebar-tabs #sidebar-pin-btn { display: flex; }
+body.sidebar-window #sidebar-collapse-btn { display: none; }
+
 /* ========== Mobile app access ========== */
 /* The devices button sits just before the collapse button and takes over its
    push to the right; the switch is in the dialog it opens. */
 #sidebar-tabs #remote-access-devices-btn { margin-left: auto; }
-#sidebar-tabs #remote-access-devices-btn + #sidebar-collapse-btn { margin-left: 2px; }
+/* Between them: detach and keep-on-top (sidebar-undock.js). */
+#sidebar-tabs #remote-access-devices-btn ~ #sidebar-collapse-btn { margin-left: 2px; }
 #remote-access-devices-btn {
   background: none;
   border: none;

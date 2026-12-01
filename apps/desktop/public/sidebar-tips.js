@@ -23,9 +23,11 @@
   let hideTimer = null;
 
   function place(tab) {
+    // The window the tab is in: the main one, or the sidebar's own.
+    const view = tab.ownerDocument?.defaultView || window;
     const rect = tab.getBoundingClientRect();
     const width = tip.offsetWidth;
-    const left = Math.max(6, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 6));
+    const left = Math.max(6, Math.min(rect.left + rect.width / 2 - width / 2, view.innerWidth - width - 6));
     tip.style.left = `${Math.round(left)}px`;
     tip.style.top = `${Math.round(rect.bottom + 6)}px`;
   }
@@ -50,6 +52,7 @@
     }
     tab.setAttribute('aria-describedby', 'sidebar-tip');
     tip.id = 'sidebar-tip';
+    if (typeof sidebarBridge !== 'undefined') sidebarBridge?.bringTo(tip, tab);
     tip.hidden = false;
     place(tab);
   }

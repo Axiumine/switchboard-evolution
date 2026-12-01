@@ -168,6 +168,7 @@ What "an app of its own" means:
 - Stats and the Task Manager open in windows of their own, with a pin that keeps them on top.
 - Every project tab (Overview, Plan, Todos, Files, Git, Settings) can open in a window of its own, whose header has the other tabs to move it to one of them (on the phone too). Open windows come back at the next start.
 - Any session can open in a window of its own (**Open in new window**), with its header, Commands, Improve prompt, Stop, Split and a pin: its terminal moves there without losing or repeating output, and the main window shows "In its own window" with Bring back and Show window. Closing the window brings its sessions back. Session windows close with the main window and are not opened again at the next start. Session windows, the Session Overview and split panes are on the desktop only; the phone is as it was.
+- The **sidebar** can move into a floating window of its own (a button beside Hide sidebar), say onto a second screen, and back from the same button, the rail left in the main window, or by closing it. It is the same page and the same state shown in two windows; what is picked in it opens in the main window. A pin keeps it above the others (on at first), and a sidebar left detached opens detached again at the next start. Desktop only.
 
 ### 8. Under the hood
 
