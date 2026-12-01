@@ -75,15 +75,41 @@
 .ov-new-btn { padding: 5px 10px; white-space: nowrap; }
 .ov-new-btn[hidden] { display: none; }
 
+/* ---- Hand tool (session-overview-pan.js) ---- */
+.ov-pan-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid rgba(255,255,255,0.08);
+  background: rgba(255,255,255,0.03);
+  color: #b0b0c4;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.ov-pan-btn:hover { color: #e6e6f4; background: rgba(255,255,255,0.08); }
+.ov-pan-btn.active {
+  color: color-mix(in srgb, var(--accent) 92%, white);
+  background: rgb(from var(--accent) r g b / 0.18);
+  border-color: rgb(from var(--accent) r g b / 0.5);
+}
+/* Takes the mouse from everything under it while the tool is on. */
+.ov-pan-shield { position: absolute; inset: 0; z-index: 10; cursor: grab; touch-action: none; }
+.ov-pan-shield.dragging { cursor: grabbing; }
+
 /* ---- Body: the docked panes and the cards, or a maximized card over them ---- */
 .ov-body {
   position: relative; /* its tile layout fills it */
   flex: 1;
   min-height: 0;
   display: flex;
+  overflow: clip; /* a cards area moved past the edge stays inside, and nothing scrolls it back */
 }
 /* The cards area's leaf: a maximized card fills it, and it fills the body then. */
-.ov-cards-leaf { display: flex; }
+.ov-cards-leaf { display: flex; overflow: clip; }
 /* A docked session's pane (tiles.css .tile-pane), kept off the page's edges. */
 .ov-dock-pane { margin: 14px; }
 .ov-cards {
@@ -96,6 +122,8 @@
   display: flex;
   gap: 14px;
 }
+/* Moved past the edge by the hand tool; never around a maximized card, which fills the area. */
+.ov-cards[data-panned]:not(:has(.ov-maximized)) { transform: translate(var(--ov-pan-x), var(--ov-pan-y)); }
 .ov-cards.ov-flow-down { flex-direction: column; }
 .ov-cards.ov-flow-across { flex-direction: row; }
 .ov-cards::-webkit-scrollbar { width: 8px; height: 8px; }

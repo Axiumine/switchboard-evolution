@@ -35,6 +35,10 @@
 // while drawing, overviewClosedCardOf and focusOverviewClosedCard for the keys,
 // unmountOverviewClosedCards on close, and overviewExpanded for the model.
 //
+// The header's hand tool, which moves the cards with the mouse, is
+// session-overview-pan.js's (mountOverviewPan, unmountOverviewPan and
+// resetOverviewPan, typeof guarded); the Sessions tab's page only.
+//
 // The + and ⋯ of a folder's or a project's group header are
 // session-overview-groups.js's (decorateOverviewGroupHeader, typeof guarded), and
 // a card's "Leave out of this search" is session-overview-panel.js's
@@ -330,7 +334,10 @@ function setOverviewPrefs(patch) {
   // A project's page holds its sessions only: no other place to filter on.
   if (overviewScope) overviewPrefs.filters.place = null;
   saveOverviewPrefs(localStorage, overviewPrefs, overviewPrefsKey());
-  if (overviewPrefs.layout.mode !== before.layout.mode) ovState.page = 0;
+  if (overviewPrefs.layout.mode !== before.layout.mode) {
+    ovState.page = 0;
+    if (typeof resetOverviewPan === 'function') resetOverviewPan();
+  }
   const switchedOn = key => !!overviewPrefs[key] && !before[key];
   const resort = !!patch && ('sort' in patch || overviewPrefs.group.by !== before.group.by
     || switchedOn('includeClosed') || switchedOn('showArchived'));
@@ -415,6 +422,7 @@ function mountSessionOverview() {
     }
   });
   ovState.resizeObserver.observe(ovState.cardsEl);
+  if (!inProject && typeof mountOverviewPan === 'function') mountOverviewPan(root);
   ovState.timer = setInterval(() => refreshSessionOverview(), OV_REFRESH_MS);
   window.addEventListener('keydown', onOverviewKeydown, true);
   if (!inProject) document.getElementById('grid-toggle-btn')?.classList.add('active');
@@ -447,6 +455,7 @@ function unmountSessionOverview(reason) {
   ovState.resizeObserver?.disconnect();
   ovState.terminalsObserver = ovState.cardsObserver = ovState.resizeObserver = null;
   if (typeof unmountOverviewClosedCards === 'function') unmountOverviewClosedCards();
+  if (typeof unmountOverviewPan === 'function') unmountOverviewPan();
   // Every terminal goes back where the single view and the project pages look for it.
   for (const [entry, card] of ovState.cards) releaseOverviewCard(entry, card);
   if (typeof unmountOverviewDock === 'function') unmountOverviewDock();
@@ -1087,6 +1096,7 @@ function turnOverviewPage(step) {
   const page = Math.min(Math.max(0, ovState.page + step), ovState.pages - 1);
   if (page === ovState.page) return false;
   ovState.page = page;
+  if (typeof resetOverviewPan === 'function') resetOverviewPan();
   renderSessionOverview();
   return true;
 }
