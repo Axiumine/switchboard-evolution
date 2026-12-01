@@ -554,7 +554,7 @@
       return;
     }
     const session = sessionFor(owner.id);
-    if (session) openSession(session);
+    if (session) selectSession(session);
     else if (openSessions.has(owner.id)) showSession(owner.id);
   }
 

@@ -87,6 +87,8 @@ contextBridge.exposeInMainWorld('api', {
   readSessionJsonl: (sessionId) => ipcRenderer.invoke('read-session-jsonl', sessionId),
   getSessionLastMessage: (sessionId) => ipcRenderer.invoke('get-session-last-message', sessionId),
   readSessionEntries: (sessionId, cursor) => ipcRenderer.invoke('read-session-entries', sessionId, cursor),
+  readSessionTail: (sessionId, count) => ipcRenderer.invoke('read-session-tail', sessionId, count),
+  readSessionBefore: (sessionId, before, count) => ipcRenderer.invoke('read-session-before', sessionId, before, count),
   getSessionStates: () => ipcRenderer.invoke('get-session-states'),
   // Remote access (the mobile companion app)
   remoteAccessStatus: () => ipcRenderer.invoke('remote-access-status'),

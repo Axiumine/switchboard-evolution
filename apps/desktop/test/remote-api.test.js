@@ -365,3 +365,13 @@ test('a phone reads the Env tab\'s list, makes a local.env.sh and keeps it out o
   assert.equal(calls.length, 3);
   assert.ok(api.capabilities().includes('project-env-files'));
 });
+
+test('a phone asks for the messages before a place in a conversation, up to 100 at a time', async () => {
+  const { api, calls } = setup({ 'read-session-before': () => ({ entries: [], before: 0, earlier: 0 }) });
+  assert.deepEqual(await api.call('read-session-before', ['s1', 40, 10]), { result: { entries: [], before: 0, earlier: 0 } });
+  assert.deepEqual(calls, [['read-session-before', null, 's1', 40, 10]]);
+  assert.match((await api.call('read-session-before', ['s1', -1, 10])).error, /Wrong parameter 2/);
+  assert.match((await api.call('read-session-before', ['s1', 40, 0])).error, /Wrong parameter 3/);
+  assert.match((await api.call('read-session-before', ['s1', 40, 101])).error, /Wrong parameter 3/);
+  assert.equal(calls.length, 1);
+});

@@ -671,7 +671,7 @@ function bindSessionListEvents(container) {
     const session = sessionMap.get(sessionId);
     if (!session) return;
 
-    item.onclick = () => openSession(session);
+    item.onclick = () => selectSession(session);
 
     const pin = item.querySelector('.session-pin');
     if (pin) {

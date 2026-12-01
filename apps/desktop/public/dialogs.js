@@ -212,7 +212,8 @@ async function showNewSessionDialog(project, runtime = 'claude', { overrides, on
   document.addEventListener('keydown', onKey);
 }
 
-async function showResumeSessionDialog(session) {
+/** Resume with options: `resumeWith` gets the session and the ones picked. */
+async function showResumeSessionDialog(session, resumeWith = openSession) {
   const effective = await window.api.getEffectiveSettings(session.projectPath);
   // Same form as New Session, for the CLI that wrote this session, so a codex
   // session shows and passes codex settings rather than Claude's.
@@ -244,7 +245,7 @@ async function showResumeSessionDialog(session) {
       return;
     }
     close();
-    openSession(session, options);
+    resumeWith(session, options);
   }
   dialog.querySelector('.new-session-cancel-btn').onclick = close;
   dialog.querySelector('.new-session-start-btn').onclick = resume;

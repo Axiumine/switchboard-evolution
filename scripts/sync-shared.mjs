@@ -42,6 +42,7 @@ const modules = {
   'settings-model.js': 'apps/desktop/public/settings-model.js',
   'markdown-links.js': 'apps/desktop/public/markdown-links.js',
   'terminal-links.js': 'apps/desktop/public/terminal-links.js',
+  'earlier-messages.js': 'apps/desktop/public/earlier-messages.js',
 };
 
 const header = (file) =>
