@@ -5634,6 +5634,11 @@ button.cm-status-item:disabled { cursor: default; }
 .ws-chip-branch { font-weight: 700; color: #d4d4e6; }
 .ws-chip--worktree .ws-chip-branch { color: #b8efbf; }
 .ws-chip--add:hover { color: #b0b0c4; border-color: rgba(255,255,255,0.2); }
+/* A folder's chip ends with its Detach; a long name gives way to it. */
+.ws-chip--folder { max-width: 100%; min-width: 0; padding-right: 3px; }
+.ws-chip--folder .ws-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ws-chip-x { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; background: none; color: #5a5a70; cursor: pointer; }
+.ws-chip-x:hover { color: #f07090; background: rgba(224,80,112,0.1); }
 .ws-chip--cli { height: 18px; padding: 0 6px; font-size: 10px; font-weight: 600; }
 .ws-chip--cli.claude { color: color-mix(in srgb, var(--accent) 70%, white); }
 .ws-chip--cli.codex { color: #2cc19e; }
@@ -6056,7 +6061,7 @@ button.cm-status-item:disabled { cursor: default; }
 
 .ws-frow-icon { display: inline-flex; color: #7a7a90; flex-shrink: 0; }
 .ws-frow-icon.is-worktree { color: #5ec46a; }
-.ws-frow-name { flex: 0 0 auto; font-weight: 600; }
+.ws-frow-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .ws-frow-detail { flex: 1; min-width: 0; }
 .ws-frow .ws-ghost { opacity: 0; }
 .ws-frow:hover .ws-ghost { opacity: 1; }

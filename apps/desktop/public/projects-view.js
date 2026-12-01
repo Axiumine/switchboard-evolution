@@ -1946,7 +1946,18 @@ function folderSettingsText(project, folder) {
 function folderChipHtml(project, folder) {
   const isWorktree = folder.mode === 'worktree';
   const icon = isWorktree ? PICONS.branch(12) : PICONS.folder(12);
-  return `<span class="ws-chip mono ${isWorktree ? 'ws-chip--worktree' : ''}" data-path="${escapeHtml(folder.path)}" title="${escapeHtml(folder.path)}">${icon}<span class="ws-chip-label">${folderChipLabelHtml(project, folder)}</span></span>`;
+  return `<span class="ws-chip ws-chip--folder mono ${isWorktree ? 'ws-chip--worktree' : ''}" data-path="${escapeHtml(folder.path)}" title="${escapeHtml(folder.path)}">${icon}<span class="ws-chip-label">${folderChipLabelHtml(project, folder)}</span>` +
+    `<button type="button" class="ws-chip-x" title="Detach from the project" aria-label="${escapeHtml(`Detach ${pathBasename(folder.path)}`)}">${PICONS.x(10)}</button></span>`;
+}
+
+/** The detach buttons under `root`: each asks about the folder its row or chip names. */
+function bindDetachButtons(project, root, selector) {
+  root.querySelectorAll(selector).forEach(btn => {
+    btn.onclick = () => {
+      const folder = (project.folders || []).find(f => f.path === btn.closest('[data-path]').dataset.path);
+      if (folder) detachFolderFlow(project, folder);
+    };
+  });
 }
 
 /** Fetch git state for the project's folders unless the cache is fresh and covers every folder. Resolves true when something changed. */
@@ -2061,6 +2072,7 @@ function renderOverview() {
     projectViewer.querySelector('#ws-tasks').onclick = (e) => showTaskPopover(taskPseudoProject(project), e.currentTarget);
     projectViewer.querySelector('#ws-schedules').onclick = (e) => showProjectScheduleMenu(project, e.currentTarget);
     projectViewer.querySelector('#ws-add-folder').onclick = () => attachFolderAsk(project);
+    bindDetachButtons(project, projectViewer, '.ws-chip-x');
   }
   loadProjectFiles(project).then(() => { if (selectedProject()?.id === project.id) renderPlanMeta(project); });
   loadProjectGit(project).then(changed => { if (changed && selectedProject()?.id === project.id) applyGitStatus(project); });
@@ -3108,12 +3120,7 @@ function renderSideCards(project, side) {
   side.querySelector('#ws-plan-open').onclick = () => openProjectFileInEditor(project, 'plan.md');
   side.querySelector('#ws-plan-tracker').onclick = () => openProjectFileInEditor(project, 'plan-tracker.md');
   side.querySelector('#ws-folders-add').onclick = () => attachFolderAsk(project);
-  side.querySelectorAll('.ws-frow-x').forEach(btn => {
-    btn.onclick = () => {
-      const folder = (project.folders || []).find(f => f.path === btn.closest('.ws-frow').dataset.path);
-      if (folder) detachFolderFlow(project, folder);
-    };
-  });
+  bindDetachButtons(project, side, '.ws-frow-x');
   bindAddedFilesCard(project, side);
   bindRecentFilesCard(project, side);
   // The Code graph card, for projects with the graph on (project-knowledge-links.js).

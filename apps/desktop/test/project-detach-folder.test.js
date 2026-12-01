@@ -74,3 +74,33 @@ test('a dirty checkout is forced only after the user agrees', async () => {
   assert.deepEqual(forced.alerts, []);
   assert.equal(forced.loaded, 1);
 });
+
+const chip = between('function folderChipHtml', '/** Fetch git state for the project');
+
+/** folderChipHtml and bindDetachButtons against stubs. */
+function chipContext(asked = []) {
+  const context = vm.createContext({
+    PICONS: { branch: () => '', folder: () => '', x: () => 'x' },
+    escapeHtml: s => String(s),
+    pathBasename: p => p.split('/').pop(),
+    folderChipLabelHtml: () => 'label',
+    detachFolderFlow: (project, folder) => asked.push({ project: project.id, folder: folder.path }),
+  });
+  vm.runInContext(chip, context);
+  return context;
+}
+
+test('a folder chip in the header has its own detach button', () => {
+  const html = chipContext().folderChipHtml({ id: 'p1' }, plain);
+  assert.match(html, /data-path="\/src\/docs"/);
+  assert.match(html, /<button type="button" class="ws-chip-x"[^>]*aria-label="Detach docs"/);
+});
+
+test('a detach button asks about the folder of its own chip', () => {
+  const asked = [];
+  const context = chipContext(asked);
+  const buttons = [worktree.path, '/gone'].map(p => ({ closest: () => ({ dataset: { path: p } }) }));
+  context.bindDetachButtons({ id: 'p1', folders: [plain, worktree] }, { querySelectorAll: () => buttons }, '.ws-chip-x');
+  buttons.forEach(b => b.onclick());
+  assert.deepEqual(JSON.parse(JSON.stringify(asked)), [{ project: 'p1', folder: worktree.path }]);
+});
