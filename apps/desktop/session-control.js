@@ -13,7 +13,7 @@
 
 const path = require('path');
 const sessionConfig = require('./public/session-config');
-const { turnsFromEntries } = require('./prompt-improver');
+const { turnOf, COMMAND_TEXT } = require('./prompt-improver');
 const { TOOLS, readArguments } = require('./session-control-tools');
 const { createLiveSessions } = require('./session-control-live');
 
@@ -492,10 +492,20 @@ function createSessionControl({
 
 // --- The last messages of a conversation ---
 
-// What the CLIs write in the user's place and turnsFromEntries keeps: Claude's
-// shell commands and background task notices, and Codex's AGENTS.md.
-const WRITTEN_BY_CLI = /^(<(bash-input|bash-stdout|bash-stderr|local-command-caveat|task-notification)>|# AGENTS\.md instructions[\s\S]*<INSTRUCTIONS>)/;
+// Both CLIs now say who wrote each record. These texts are only for older
+// records, which do not: Claude's shell commands and background task notices,
+// besides COMMAND_TEXT, and Codex's AGENTS.md.
+const WRITTEN_BY_CLAUDE = /^<(bash-input|bash-stdout|bash-stderr|local-command-caveat|task-notification)>/;
+const AGENTS_FILE = /^# AGENTS\.md instructions[\s\S]*<INSTRUCTIONS>/;
+const REMINDER_START = '<system-reminder>';
 const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+/** Is what an older record says the CLI's own text? Only Claude writes reminders, and only Codex writes AGENTS.md. */
+function isCliText({ role, text }, cli) {
+  if (cli === 'codex' && text.startsWith(REMINDER_START)) return false;
+  if (COMMAND_TEXT.test(text)) return true;
+  return role === 'user' && (WRITTEN_BY_CLAUDE.test(text) || (cli === 'codex' && AGENTS_FILE.test(text)));
+}
 
 /** A user's entry without Claude's reminders to the model, which may come with the user's own text. */
 function withoutReminders(entry) {
@@ -508,24 +518,88 @@ function withoutReminders(entry) {
   return { ...entry, message: { ...entry.message, content: cleaned } };
 }
 
+// A command that starts a turn, as Claude records it. What follows it may have any tags in it.
+const TYPED_COMMAND = /^<command-message>[^<]*<\/command-message>\s*<command-name>\/?([^<\s/][^<\s]*)<\/command-name>(?:\s*<command-args>([\s\S]*)<\/command-args>)?$/;
+
+/** A person's text as it was typed: a command is `/name args`. */
+function typedText(text) {
+  const [, name, args = ''] = TYPED_COMMAND.exec(text) || [];
+  return name ? `/${name} ${args}`.trim() : text;
+}
+
 /**
- * The last `n` messages, as { role, text }, of a conversation's viewer entries
- * (transcript-reader.js): text only, without what a CLI adds for the model. An
- * error that ended a turn is kept, because it says why the session stopped.
+ * What an entry of Claude's says. What a person wrote is always shown, except
+ * for a local command, and in a side chain, which is another conversation.
+ */
+function claudeTurn(entry) {
+  const isHuman = entry?.type === 'user' && entry.origin?.kind === 'human';
+  const isLocal = entry?.type === 'user' && entry.rowSource === 'local';
+  const turn = turnOf(isHuman ? { ...entry, isMeta: false } : withoutReminders(entry));
+  if (!turn) return null;
+  if (isHuman) return isLocal && isCliText(turn, 'claude') ? null : { ...turn, text: typedText(turn.text) };
+  if (isLocal || entry.isCompactSummary || (turn.role === 'user' && entry.origin?.kind === 'task-notification')) return null;
+  return isCliText(turn, 'claude') ? null : turn;
+}
+
+/** What an entry of Codex's or OpenCode's says. The harness has already left out what Codex says is its own. */
+function plainTurn(entry, cli) {
+  const turn = entry?.isCompactSummary ? null : turnOf(entry);
+  return turn && cli === 'codex' && !entry.isAuthorKnown && isCliText(turn, cli) ? null : turn;
+}
+
+/**
+ * A message typed while Claude worked, as an ordinary entry, or null for any
+ * other attachment, such as a background notice. Claude keeps it only there,
+ * right before the answer that has read it.
+ */
+function queuedEntry({ attachment, isSidechain }) {
+  if (attachment?.type !== 'queued_command' || attachment.origin?.kind !== 'human') return null;
+  const { prompt, origin, source_uuid: uuid } = attachment;
+  return { type: 'user', uuid, origin, isSidechain, message: { role: 'user', content: prompt } };
+}
+
+/**
+ * Is a user's message there already, once as a queued one and once as an
+ * ordinary one? They have the same id. Without one, it is the same text with
+ * no answer between them.
+ */
+function isShownAlready(messages, message) {
+  let isSameTurn = true;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const other = messages[i];
+    if (other.role === 'assistant') isSameTurn = false;
+    else if (other.isQueued !== message.isQueued) {
+      if (other.id && message.id ? other.id === message.id : isSameTurn && other.text === message.text) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The last `n` messages, as { role, text }, of the viewer entries
+ * (transcript-reader.js) of a `cli`'s conversation: text only, without what the
+ * CLI adds for the model. An error that ended a turn is kept, because it says
+ * why the session stopped.
  *
- * turnsFromEntries reads one entry at a time here: it joins everything one side
+ * Each entry is read alone (turnOf): turnsFromEntries joins everything one side
  * says into a turn, which for an agent working alone is the whole conversation.
  * One answer can be several entries: Claude's have the same message id, and
  * OpenCode's the same time. A user's message is always one entry, and so is
- * each of Codex's answers.
+ * each of Codex's answers, which have ids of their own.
  */
-function lastMessages(entries, n) {
+function lastMessages(entries, n, cli) {
   const messages = [];
   for (const entry of entries || []) {
-    if (entry?.isCompactSummary) continue;
-    const [turn] = turnsFromEntries([withoutReminders(entry)], 1);
-    if (!turn || (turn.role === 'user' && WRITTEN_BY_CLI.test(turn.text))) continue;
-    const key = turn.role === 'assistant' ? entry.message?.id || entry.timestamp : null;
+    const isQueued = cli === 'claude' && entry?.type === 'attachment';
+    const read = isQueued ? queuedEntry(entry) : entry;
+    const turn = cli === 'claude' ? claudeTurn(read) : plainTurn(read, cli);
+    if (!turn) continue;
+    if (turn.role === 'user') {
+      const message = { ...turn, isQueued, id: typeof read.uuid === 'string' ? read.uuid : '' };
+      if (cli !== 'claude' || !isShownAlready(messages, message)) messages.push(message);
+      continue;
+    }
+    const key = read.message?.id || read.timestamp;
     const previous = messages.at(-1);
     if (key && previous?.key === key) previous.text += `\n\n${turn.text}`;
     else messages.push({ ...turn, key });

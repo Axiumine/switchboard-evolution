@@ -3275,7 +3275,8 @@ function folderHasSessions(folder) {
 async function readLastMessages(sessionId, count) {
   const row = getCachedSession(sessionId);
   if (!row) return { messages: [] }; // it has no transcript yet
-  return { messages: lastMessages(readViewerEntriesSince(getHarness(row.runtime), row, 0).entries, count) };
+  const harness = getHarness(row.runtime);
+  return { messages: lastMessages(readViewerEntriesSince(harness, row, 0).entries, count, harness.id) };
 }
 
 const sessionControl = createSessionControl({

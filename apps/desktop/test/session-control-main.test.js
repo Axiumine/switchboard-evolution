@@ -946,6 +946,61 @@ test('all six tools work over HTTP, from the first session to one that has ended
   `);
 });
 
+test('over HTTP, read_session reads each CLI\'s conversation by the rules of that CLI', () => {
+  onWholeApp(`
+    await app.start();
+    const lead = await app.open('lead', folders.app, { projectId: 'p1' });
+    const read = async (runtime, records, row = {}) => {
+      const sessionFile = path.join(folders.loose, runtime + '.jsonl');
+      fs.writeFileSync(sessionFile, records.map(record => JSON.stringify(record) + '\\n').join(''));
+      app.index('lead', folders.app, null, { runtime, sessionFile, ...row });
+      return (await app.use(lead, 'read_session', { sessionId: 'lead', last: 50 })).value;
+    };
+    const agents = '# AGENTS.md instructions for /Users/demo/app\\n\\n<INSTRUCTIONS>\\nBe brief.\\n</INSTRUCTIONS>';
+    const reminder = 'Fix it <system-reminder>and the tests</system-reminder> now';
+
+    const timestamp = '2026-01-01T10:00:00.000Z';
+    const typed = (content, fields) => ({ type: 'user', timestamp, message: { role: 'user', content }, origin: { kind: 'human' }, ...fields });
+    const claudeRecords = [
+      typed(agents, { uuid: 'u1' }), typed(reminder, { uuid: 'u2' }), typed(reminder, { uuid: 'u3', origin: undefined }),
+      { type: 'api-request-blob', hash: 'ab12', message: { role: 'user', content: [{ type: 'text', text: 'A piece of a request' }] } },
+      { type: 'attachment', uuid: 'a1', timestamp, attachment: { type: 'queued_command', prompt: 'Use tabs', source_uuid: 'q1', commandMode: 'prompt', origin: { kind: 'human' } } },
+      { type: 'assistant', uuid: 'u4', timestamp, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } },
+    ];
+    const user = text => ({ role: 'user', text });
+    const done = { role: 'assistant', text: 'Done.' };
+    assert.deepEqual(await read('claude', claudeRecords), [user(agents), user(reminder), user('Fix it  now'), user('Use tabs'), done]);
+    // A row from before rows had a runtime is Claude's.
+    assert.deepEqual(await read('claude', claudeRecords, { runtime: null }), [user(agents), user(reminder), user('Fix it  now'), user('Use tabs'), done]);
+
+    const item = (role, kind, text, id) => ({ timestamp, type: 'response_item', payload: {
+      type: 'message', id, role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+      internal_chat_message_metadata_passthrough: { turn_id: 't1', content_item_kinds: [kind] },
+    } });
+    assert.deepEqual(await read('codex', [
+      { timestamp, type: 'session_meta', payload: { cwd: '/Users/demo/app' } },
+      item('user', 'agents_md.instructions', agents, 'msg_1'), item('user', 'user.text', '<task>' + reminder + '</task>', 'msg_2'),
+      item('assistant', 'unknown', 'Looking.', 'msg_3'), item('assistant', 'unknown', 'Done.', 'msg_4'),
+      { timestamp, type: 'event_msg', payload: { type: 'task_complete', last_agent_message: null, error: { message: 'Too long', codex_error_info: 'other' } } },
+    ]), [user('<task>' + reminder + '</task>'), { role: 'assistant', text: 'Looking.' }, done, { role: 'assistant', text: 'Too long' }]);
+
+    const { DatabaseSync } = require('node:sqlite');
+    process.env.OPENCODE_DB = path.join(folders.loose, 'opencode.db');
+    const database = new DatabaseSync(process.env.OPENCODE_DB);
+    database.exec(\`CREATE TABLE session_v2 (id text PRIMARY KEY);
+      CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text, seq integer, time_created integer, time_updated integer, data text)\`);
+    [['user', { text: reminder, time: { created: 1 } }], ['user', { text: agents, time: { created: 2 } }],
+      ['assistant', { time: { created: 3, completed: 4 }, content: [{ type: 'text', text: 'Done.' }] }]].forEach(([type, data], seq) => {
+      database.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run('msg_' + seq, 'lead', type, seq + 1, seq, seq, JSON.stringify(data));
+    });
+    database.close();
+    try {
+      assert.deepEqual(await read('opencode', []), [user(reminder), user(agents), done]);
+    } finally { require(path.join(${JSON.stringify(DESKTOP)}, 'harnesses/opencode')).closeDb(); }
+    assert.deepEqual(app.errors, []);
+  `);
+});
+
 test('over HTTP, each call is checked: the token, its session, its folder and its id', () => {
   onWholeApp(`
     await app.start();

@@ -25,6 +25,27 @@ const MAX_OUTPUT = 4 * 1024 * 1024;
 const KILL_AFTER_MS = 2000;
 const CLEANUP_TIMEOUT_MS = 20000;
 
+// Claude's command wrappers and reminders.
+const COMMAND_TEXT = /^<(command-name|command-message|local-command-stdout|local-command-stderr|system-reminder)>/;
+
+/**
+ * What one viewer entry says, as { role, text }, or null: text only, so not a
+ * tool result, and nothing of a side chain. Claude's api-request-blob records
+ * are pieces of what it sends to the model, not of the conversation.
+ */
+function turnOf(e) {
+  if (!e || e.isMeta || e.isSidechain || e.type === 'api-request-blob') return null;
+  const role = e.type === 'assistant' || e.message?.role === 'assistant'
+    ? 'assistant'
+    : (e.type === 'user' || e.message?.role === 'user') ? 'user' : null;
+  if (!role) return null;
+  const c = e.message?.content;
+  const text = typeof c === 'string'
+    ? c
+    : Array.isArray(c) ? c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n\n') : '';
+  return text.trim() ? { role, text: text.trim() } : null;
+}
+
 /**
  * The conversation's turns from a transcript's viewer entries (the shape
  * transcript-reader.js gives for all three CLIs): what the user wrote and
@@ -35,20 +56,11 @@ function turnsFromEntries(entries, count) {
   if (!(count > 0)) return [];
   const turns = [];
   for (const e of entries || []) {
-    if (!e || e.isMeta || e.isSidechain) continue;
-    const role = e.type === 'assistant' || e.message?.role === 'assistant'
-      ? 'assistant'
-      : (e.type === 'user' || e.message?.role === 'user') ? 'user' : null;
-    if (!role) continue;
-    const c = e.message?.content;
-    let text = typeof c === 'string'
-      ? c
-      : Array.isArray(c) ? c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n\n') : '';
-    text = text.trim();
-    if (!text || /^<(command-name|command-message|local-command-stdout|local-command-stderr|system-reminder)>/.test(text)) continue;
+    const turn = turnOf(e);
+    if (!turn || COMMAND_TEXT.test(turn.text)) continue;
     const last = turns[turns.length - 1];
-    if (last && last.role === role) last.text += `\n\n${text}`;
-    else turns.push({ role, text });
+    if (last && last.role === turn.role) last.text += `\n\n${turn.text}`;
+    else turns.push(turn);
   }
   return turns.slice(-count);
 }
@@ -245,4 +257,4 @@ function createPromptImprover(deps) {
   return { improve, cancel, isRunning };
 }
 
-module.exports = { createPromptImprover, runThroughShell, turnsFromEntries };
+module.exports = { createPromptImprover, runThroughShell, turnOf, turnsFromEntries, COMMAND_TEXT };
