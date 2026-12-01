@@ -23,6 +23,7 @@ const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const git = require('./git');
 const projectIcons = require('./project-icons');
+const { uniqueNames } = require('./public/new-project-model');
 const { ENV_FILE_NAME, ENV_FILE_TEMPLATE } = require('./public/env-files-model');
 const gitGraphService = require('./git-graph-service');
 const pullRequests = require('./pull-requests');
@@ -962,8 +963,12 @@ async function createProject(spec) {
   for (const f of inPlace) folderChanged(row.id, { path: f.path, mode: 'in-place' }, 'attached');
 
   const errors = [];
-  for (const f of folders.filter(f => f.mode === 'worktree')) {
-    const result = await attachWorktree(db.getProject(row.id), { path: f.path, branch: f.branch, copyEnv: f.copyEnv }, { notify: false });
+  const worktrees = folders.filter(f => f.mode === 'worktree');
+  // Two repositories of the same name (nested ones, often) get a folder each.
+  const dirNames = uniqueNames(worktrees.map(f => path.basename(f.path)));
+  for (const [i, f] of worktrees.entries()) {
+    const spec = { path: f.path, branch: f.branch, copyEnv: f.copyEnv, dirName: dirNames[i] };
+    const result = await attachWorktree(db.getProject(row.id), spec, { notify: false });
     if (result.error) errors.push(`${f.path}: ${result.error}`);
   }
 
@@ -1214,9 +1219,10 @@ function worktreeBranchFor(project, requested) {
 }
 
 /**
- * Check a repository out under <project>/repos/<name> on the project's branch
- * and attach that checkout. Git creates the branch and worktree registration;
- * Switchboard writes no instruction files or ignore rules in the repository.
+ * Check a repository out under <project>/repos/<name> (its folder's name, or
+ * spec.dirName) on the project's branch and attach that checkout. Git creates
+ * the branch and worktree registration; Switchboard writes no instruction files
+ * or ignore rules in the repository.
  */
 async function attachWorktree(project, spec, { notify = true } = {}) {
   const source = typeof spec?.path === 'string' ? path.resolve(spec.path.trim()) : '';
@@ -1231,7 +1237,7 @@ async function attachWorktree(project, spec, { notify = true } = {}) {
 
   const existing = db.listProjectFolders(project.id);
   if (existing.some(f => f.sourcePath === source)) return { error: 'That repository is already attached on a branch' };
-  const target = path.join(project.root, REPOS_DIR, path.basename(source));
+  const target = path.join(project.root, REPOS_DIR, spec.dirName || path.basename(source));
   if (fs.existsSync(target)) return { error: `${target} already exists` };
   if (existing.some(f => f.path === target)) return { error: 'That folder is already attached' };
 
