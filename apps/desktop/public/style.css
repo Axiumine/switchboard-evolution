@@ -8141,6 +8141,10 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 .editor-tab-icon:empty { display: none; }
 .editor-tab-icon .file-type-icon { width: 14px; height: 14px; }
 .editor-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The syntax check of a .env file: a green check when valid, a yellow triangle with a black ! when not. */
+.editor-tab-syntax { display: flex; align-items: center; flex-shrink: 0; }
+.editor-tab-syntax.valid { color: #3fb950; }
+.editor-tab-syntax.invalid { color: #f5c518; }
 .editor-tab-close {
   flex-shrink: 0;
   width: 18px;

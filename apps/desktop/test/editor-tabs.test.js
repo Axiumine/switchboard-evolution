@@ -199,6 +199,43 @@ test('every file keeps its viewer and its text while another tab is shown', asyn
   assert.equal(tabs.active, b);
 });
 
+test('a tab says whether its file\'s syntax is valid: a green check, or a yellow triangle with a black !', () => {
+  const { context, panels } = setup();
+  const host = context.document.createElement();
+  const tabs = new context.EditorTabs(host, { createPanel: (el, _tab, shared) => new context.ViewerPanel(el, shared) });
+  const env = tabs.add('/w/.env');
+  const js = tabs.add('/w/a.js');
+  const unread = tabs.add('/w/.env.local');
+  tabs.fill(env, 'A=1');
+  tabs.fill(js, 'a');
+  tabs.activate(env);
+  // Where the status sits: between the label and the close button.
+  const statusOf = i => tabs.bar.children[i].children.find(child => /editor-tab-syntax/.test(child.className));
+  const [envPanel] = panels;
+  const syntax = found => { envPanel.syntax = found; envPanel.opts.onSyntaxChange(found); };
+
+  assert.equal(statusOf(0), undefined, 'a file without a check shows nothing');
+  syntax({ errors: 0, warnings: 0, first: '' });
+  assert.match(statusOf(0).className, /\bvalid\b/);
+  assert.equal(statusOf(0).title, 'Valid syntax');
+  assert.match(statusOf(0).innerHTML, /<path d="M3 8\.5/, 'the check');
+  assert.equal(tabs.bar.children[0].children.indexOf(statusOf(0)), 2);
+
+  syntax({ errors: 2, warnings: 0, first: 'Line 3: Expected KEY=value' });
+  assert.match(statusOf(0).className, /\binvalid\b/);
+  assert.equal(statusOf(0).title, '2 syntax errors: Line 3: Expected KEY=value');
+  assert.match(statusOf(0).innerHTML, /stroke="#000"/, 'a black exclamation mark');
+
+  syntax({ errors: 0, warnings: 2, first: '' });
+  assert.equal(statusOf(0).title, 'Valid syntax (2 warnings)', 'warnings are not syntax errors');
+  syntax(null);
+  assert.equal(statusOf(0), undefined);
+
+  assert.equal(statusOf(1), undefined, 'another language');
+  assert.equal(unread.loaded, false);
+  assert.equal(statusOf(2), undefined, 'a tab not read yet');
+});
+
 test('the open files come back after a restart, unread, marking those with unsaved text', () => {
   const stored = new Map();
   const first = setup({ stored });

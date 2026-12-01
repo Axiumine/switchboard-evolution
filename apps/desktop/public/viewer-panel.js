@@ -187,6 +187,8 @@ class ViewerPanel {
    *                                        does: the panel it opened it in when not this one
    * @param {Object}    opts.history      - { back: [], forward: [] }, Go Back's places, shared by a host's tabs
    * @param {Function}  opts.onDirtyChange - (dirty) => void, as unsaved changes come and go
+   * @param {Function}  opts.onSyntaxChange - ({ errors, warnings, first } | null) => void, as the syntax
+   *                                        check of the file shown (a .env file's) finds something else
    */
   constructor(container, opts = {}) {
     this.container = container;
@@ -207,6 +209,8 @@ class ViewerPanel {
     // Unsaved text shown for a file that is no longer on disk.
     this._missing = false;
     this._dirtyShown = false;
+    // What the file's syntax check found (see _updateSyntax): null for a file without one.
+    this.syntax = null;
 
     // State
     this.filePath = '';
@@ -725,8 +729,24 @@ class ViewerPanel {
     else this.editorView.dispatch({ changes: { from: 0, to: this.editorView.state.doc.length, insert: content } });
   }
 
+  /**
+   * What the file's syntax check finds, kept in `syntax` for the file's tab:
+   * null when the file has no check, else { errors, warnings, first }.
+   */
+  _updateSyntax() {
+    const found = this.editorView && this.filePath && !this._isMedia() && window.cmSyntaxCheck
+      ? window.cmSyntaxCheck(this.filePath, this.getContent()) : null;
+    const same = found === this.syntax
+      || (found && this.syntax && found.errors === this.syntax.errors
+        && found.warnings === this.syntax.warnings && found.first === this.syntax.first);
+    if (same) return;
+    this.syntax = found;
+    this.opts.onSyntaxChange?.(found);
+  }
+
   /** The title's dot follows whether there are unsaved changes. */
   _updateDirty() {
+    this._updateSyntax();
     const dirty = this.isDirty();
     if (this.toolbar.setDirty) this.toolbar.setDirty(dirty);
     if (dirty === this._dirtyShown) return;
