@@ -1804,6 +1804,13 @@ test('lastMessages: Claude, a message typed while it works is shown once, as it 
   assert.deepEqual(read(claudeQueued('Use tabs', { type: 'file' }), claudeRecord('attachment', { attachment: null }), claudeRecord('attachment', {})), [user('Fix it'), done]);
 });
 
+test('lastMessages: a long Claude history keeps the last ordinary messages in order', () => {
+  const records = Array.from({ length: 30000 }, (_, i) => claudeTyped(String(i)));
+  assert.deepEqual(lastMessages(records, 2, 'claude'), [
+    { role: 'user', text: '29998' }, { role: 'user', text: '29999' },
+  ]);
+});
+
 test('lastMessages: Codex, the error that ended a turn is shown', () => {
   const message = '{"error": {"type": "invalid_request_error", "message": "Too long", "code": null}}';
   const error = { message, codex_error_info: 'other' };

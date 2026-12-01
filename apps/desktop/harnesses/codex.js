@@ -211,11 +211,11 @@ const USER_KIND = 'user.text';
 /**
  * Who wrote each part of a message, as codex 0.172.0 says it: USER_KIND is the
  * user, and every other kind in a user message is codex itself. Null when the
- * message does not say it, as in older records. An empty list says nothing.
+ * message does not say it, as in older records.
  */
 function contentKinds(payload) {
   const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds;
-  return Array.isArray(kinds) && kinds.length && kinds.every(kind => typeof kind === 'string') ? kinds : null;
+  return Array.isArray(kinds) && kinds.every(kind => typeof kind === 'string') ? kinds : null;
 }
 
 /**

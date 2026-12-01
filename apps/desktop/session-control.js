@@ -558,21 +558,18 @@ function queuedEntry({ attachment, isSidechain }) {
   return { type: 'user', uuid, origin, isSidechain, message: { role: 'user', content: prompt } };
 }
 
-/**
- * Is a user's message there already, once as a queued one and once as an
- * ordinary one? They have the same id. Without one, it is the same text with
- * no answer between them.
- */
-function isShownAlready(messages, message) {
-  let isSameTurn = true;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const other = messages[i];
-    if (other.role === 'assistant') isSameTurn = false;
-    else if (other.isQueued !== message.isQueued) {
-      if (other.id && message.id ? other.id === message.id : isSameTurn && other.text === message.text) return true;
-    }
-  }
-  return false;
+// UUIDs match across turns. Text matches only within a turn when either
+// record lacks a UUID. Track only messages actually shown, as before.
+function messageIndex() {
+  return { ids: new Set(), texts: new Set(), textsWithoutId: new Set() };
+}
+
+function rememberUser(own, other, id, text) {
+  if (id ? other.ids.has(id) || other.textsWithoutId.has(text) : other.texts.has(text)) return false;
+  if (id) own.ids.add(id);
+  else own.textsWithoutId.add(text);
+  own.texts.add(text);
+  return true;
 }
 
 /**
@@ -589,15 +586,26 @@ function isShownAlready(messages, message) {
  */
 function lastMessages(entries, n, cli) {
   const messages = [];
+  const ordinary = messageIndex();
+  const queued = messageIndex();
   for (const entry of entries || []) {
     const isQueued = cli === 'claude' && entry?.type === 'attachment';
     const read = isQueued ? queuedEntry(entry) : entry;
     const turn = cli === 'claude' ? claudeTurn(read) : plainTurn(read, cli);
     if (!turn) continue;
     if (turn.role === 'user') {
-      const message = { ...turn, isQueued, id: typeof read.uuid === 'string' ? read.uuid : '' };
-      if (cli !== 'claude' || !isShownAlready(messages, message)) messages.push(message);
+      if (cli === 'claude') {
+        const id = typeof read.uuid === 'string' ? read.uuid : '';
+        if (!rememberUser(isQueued ? queued : ordinary, isQueued ? ordinary : queued, id, turn.text)) continue;
+      }
+      messages.push(turn);
       continue;
+    }
+    if (cli === 'claude') {
+      for (const index of [ordinary, queued]) {
+        index.texts.clear();
+        index.textsWithoutId.clear();
+      }
     }
     const key = read.message?.id || read.timestamp;
     const previous = messages.at(-1);

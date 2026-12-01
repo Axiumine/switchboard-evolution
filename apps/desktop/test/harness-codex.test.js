@@ -152,6 +152,7 @@ test('who wrote a message is what it says, for the index and the viewer', () => 
       assert.deepEqual(readBoth(userMessage([text], [kind])), codexOwn, `${kind}: ${text}`);
     }
   }
+  assert.deepEqual(readBoth(userMessage(['Ordinary-looking system instructions'], [])), codexOwn);
   // In one message, only the parts that a person wrote.
   const parts = ['agents_md.instructions', 'user.text', 'environments.environment_context', 'user.text'];
   assert.deepEqual(readBoth(userMessage([AGENTS_TEXT, '<b>Fix', ENVIRONMENT, ' it</b>'], parts)), typed('<b>Fix it</b>', '<b>Fix\n it</b>'));
@@ -163,9 +164,9 @@ test('who wrote a message is what it says, for the index and the viewer', () => 
   assert.deepEqual(readBoth(userMessage('<task>Fix it</task>', ['user.text'])), { ...typed('<task>Fix it</task>') }, 'a text that is not in parts');
 });
 
-test('kinds that are not a list of texts, or an empty one, count as missing', () => {
+test('kinds that are not a list of texts count as missing', () => {
   const own = { title: null, count: null, searched: null, viewer: ['Done.'] };
-  const damaged = [undefined, null, 'user.text', 7, true, {}, { 0: 'user.text', length: 1 }, [], [7], [null], ['user.text', 7], [['user.text']]];
+  const damaged = [undefined, null, 'user.text', 7, true, {}, { 0: 'user.text', length: 1 }, [7], [null], ['user.text', 7], [['user.text']]];
   const read = (text, message) => [readBoth(message([text])), text];
   const makers = [
     ...damaged.map(kinds => texts => userMessage(texts, kinds === undefined ? null : kinds)),
