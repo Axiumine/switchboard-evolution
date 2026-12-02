@@ -559,7 +559,7 @@ test('a required start, or one without the script, hears the sentence while its 
   assert.deepEqual([fish.record, fish.refused, session.opencode.tools], [[], [], false]);
 });
 
-test('the second check is made once, right before the first request, also when that comes later', async (t) => {
+test('the second check is made once, right before the first request; when that comes after the start, it never ends the session', async (t) => {
   const folder = projectFolder(t);
   // Nothing there: the request goes, and a file written afterwards ends nothing.
   const made = makeTools(t);
@@ -582,8 +582,80 @@ test('the second check is made once, right before the first request, also when t
   settings[folder] = true;
   later.tools.settingsChanged();
   await settle();
+  // It runs already: no request, no tools, and the user is told why; it is not ended.
   assert.deepEqual(later.record, []);
-  assert.deepEqual(later.refused, [['temp-1', second.session, SETTINGS(folder)]]);
+  assert.deepEqual(later.refused, [], 'not ended');
+  assert.deepEqual(later.events, [['terminal-notification', 'temp-1', SETTINGS(folder), 'attention']]);
+  assert.deepEqual([second.session._needsAttention, second.session.opencode.tools], [true, false]);
+  // Turned off and on again: still nothing, and it is said once.
+  settings[folder] = false;
+  later.tools.settingsChanged();
+  settings[folder] = true;
+  later.tools.settingsChanged();
+  await settle();
+  assert.deepEqual([later.record, later.refused, later.events.length, second.session.opencode.tools], [[], [], 1, false]);
+});
+
+test('a preparation that failed before its first request leaves the session running: a later refusal does not end it', async (t) => {
+  const folder = projectFolder(t);
+  const made = makeTools(t);
+  const { session } = launch(made, { projectPath: folder, options: BY_A_SESSION });
+  // The script did not start the service: OpenCode starts without waiting, and the tools would come at a later step.
+  made.prepared[0].deps.connect('/Users/demo/.local/state');
+  fs.writeFileSync(path.join(folder, 'opencode.json'), '{}');
+  made.prepared[0].finish({ ok: false, error: "the launch script did not start OpenCode's service" });
+  await settle();
+  assert.deepEqual([made.record, made.refused], [[], []]);
+  assert.deepEqual(made.events, [['terminal-notification', 'temp-1', SETTINGS(folder), 'attention']]);
+  assert.deepEqual([session._needsAttention, session.opencode.tools], [true, false]);
+});
+
+test('a session that another one started is not connected in a folder it moves to that has OpenCode settings, and is not ended', async (t) => {
+  const start = projectFolder(t);
+  const folders = {}; // where OpenCode's database says each session is
+  const made = makeTools(t, { folders });
+  const { session } = launch(made, { projectPath: start, options: BY_A_SESSION });
+  assert.equal(made.prepared[0].deps.connect('/Users/demo/.local/state').attach(start), start);
+  made.prepared[0].finish({ ok: true });
+  await settle();
+  const retained = () => made.record.filter(([step]) => step === 'retain').map(([, folder]) => folder);
+  // Into a folder with OpenCode settings: not connected, no tools there, and the user is told; asked again, nothing more.
+  const withSettings = projectFolder(t);
+  fs.mkdirSync(path.join(withSettings, '.opencode', 'plugin'), { recursive: true });
+  folders.ses_new = withSettings;
+  made.tools.checkMoves();
+  made.tools.checkMoves();
+  await settle();
+  assert.deepEqual(retained(), [start]);
+  assert.deepEqual(session.opencode.folders, [start], 'its folder is kept, as before a move');
+  assert.deepEqual(made.events, [['terminal-notification', 'temp-1', SETTINGS(withSettings), 'attention']]);
+  assert.deepEqual([made.refused, session._needsAttention], [[], true], 'not ended');
+  // One that cannot be checked: its own sentence.
+  const unchecked = projectFolder(t);
+  fs.writeFileSync(path.join(unchecked, '.opencode'), 'not a folder');
+  folders.ses_new = unchecked;
+  made.tools.checkMoves();
+  await settle();
+  assert.deepEqual(retained(), [start]);
+  assert.deepEqual(made.events.at(-1), ['terminal-notification', 'temp-1', `Switchboard could not check the OpenCode settings in ${unchecked}, so the session was not started.`, 'attention']);
+  // A folder without them is connected as before, and the old one is let go once it is ready.
+  const plain = projectFolder(t);
+  folders.ses_new = plain;
+  made.tools.checkMoves();
+  await settle();
+  assert.deepEqual(retained(), [start, plain]);
+  assert.deepEqual(session.opencode.folders, [plain]);
+  assert.equal(made.events.length, 2);
+  assert.deepEqual(made.refused, []);
+  // A session that no session started moves as before, also into a folder with OpenCode settings.
+  const own = makeTools(t, { folders: { ses_own: withSettings } });
+  const mine = launch(own, { key: 'own', launchId: 'ses_own', projectPath: start });
+  own.prepared[0].deps.connect('/Users/demo/.local/state').attach(start);
+  own.prepared[0].finish({ ok: true });
+  await settle();
+  own.tools.checkMoves();
+  await settle();
+  assert.deepEqual([mine.session.opencode.folders, own.events], [[withSettings], []]);
 });
 
 test('a session that no session started is not checked: it starts as it always did', async (t) => {

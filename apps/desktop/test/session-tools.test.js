@@ -2683,7 +2683,7 @@ inApp('an OpenCode session that another one starts is refused where its folder o
   assert.deepEqual(app.errors, []);
 });
 
-inApp("an OpenCode session that another one starts is checked again before the app's first request for its folder, and ended when it has OpenCode settings by then", async (world) => {
+inApp("an OpenCode session that another one starts is checked again before the app's first request for its folder: ended during its start, never once it runs", async (world) => {
   const { folders, fs, path, db } = world;
   const sentence = `The folder ${folders.app} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
   const launchDir = path.join(db.DATA_DIR, 'opencode-launch');
@@ -2711,28 +2711,42 @@ inApp("an OpenCode session that another one starts is checked again before the a
   fs.rmSync(opencodeJson);
   await fish.crash();
 
-  // After the start (through the script, which does not wait for it): it ends, and needs the user's attention.
+  // After the start (through the script, which does not wait for it), once it runs: it goes on without the tools,
+  // and needs the user's attention.
   const app = await world.start();
   const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
   const terminals = watch(app);
+  const attention = id => world.plain(app.events.filter(([channel, [about]]) => channel === 'terminal-notification' && about === id));
   const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
   assert.equal(child.error, undefined);
   const session = app.activeSessions.get(child.sessionId);
   assert.ok(session.opencode.tools);
   fs.writeFileSync(opencodeJson, '{}');
-  // The script says where the service is, and that it did not start it: the tools would come at a later step.
+  // The script says where the service is, and that it did not start it: OpenCode runs, and the tools would come later.
   const command = app.started.at(-1).args.at(-1);
   const launchFolder = new RegExp(`'(${launchDir}/[0-9a-f-]{36})'`).exec(command)[1];
   fs.writeFileSync(path.join(launchFolder, 'state'), `${path.join(world.home, '.local', 'state')}\nunstarted\n`);
-  await world.until(() => !app.activeSessions.has(child.sessionId), 'the session ends');
-  assert.equal(terminals.at(-1).kills, 1, 'its process is ended');
-  assert.deepEqual(world.plain(app.events.filter(([channel, [id]]) => channel === 'terminal-notification' && id === child.sessionId)),
-    [['terminal-notification', [child.sessionId, sentence, 'attention']]]);
+  await world.until(() => attention(child.sessionId).length > 0, 'the attention');
+  assert.deepEqual(attention(child.sessionId), [['terminal-notification', [child.sessionId, sentence, 'attention']]]);
   assert.equal(session._needsAttention, true);
   assert.deepEqual([session.opencode.tools, session.opencode.folders], [false, []], 'no tools, no folder connected');
+  assert.equal(terminals.at(-1).kills, 0, 'it is not ended');
+  assert.equal(app.activeSessions.get(child.sessionId), session);
   terminals.at(-1).exit();
-  assert.deepEqual(fs.readdirSync(launchDir), ['opencode-launch.sh'], 'its launch folder is gone');
+  assert.deepEqual(fs.readdirSync(launchDir), ['opencode-launch.sh'], 'its launch folder goes at its end');
   assert.equal(session.opencode, null);
+
+  // Refused during its preparation, before its first turn (opencode-tools.js calls refuse): it ends, with the notice.
+  fs.rmSync(opencodeJson);
+  const second = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
+  assert.equal(second.error, undefined);
+  const ending = app.activeSessions.get(second.sessionId);
+  app.read('refusedAfterStart')(second.sessionId, ending, sentence);
+  assert.deepEqual(attention(second.sessionId), [['terminal-notification', [second.sessionId, sentence, 'attention']]]);
+  assert.equal(terminals.at(-1).kills, 1, 'its process is ended');
+  assert.equal(app.activeSessions.has(second.sessionId), false);
+  terminals.at(-1).exit();
+  assert.deepEqual(fs.readdirSync(launchDir), ['opencode-launch.sh']);
   assert.deepEqual(app.errors, []);
 });
 
