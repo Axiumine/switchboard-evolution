@@ -4103,6 +4103,9 @@ button.cm-status-item:disabled { cursor: default; }
   width: 100%;
 }
 
+/* The command guard's rules: one regular expression per line. */
+.settings-input.sv-rules { resize: vertical; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 12px; line-height: 1.5; }
+
 /* --- Buttons --- */
 .settings-btn-row {
   display: flex;
@@ -9039,6 +9042,18 @@ body.sidebar-window #sidebar-collapse-btn { display: none; }
 .pane-tag--icon { padding: 1px 3px; gap: 0; }
 .session-schedule-chip { display: inline-flex; margin-left: 6px; min-width: 0; }
 .session-schedule-chip .pane-tag { font-size: 9px; }
+
+/* The chip of a session started by another session (↳ its launcher), or that started some (⇢ how many). */
+.pane-tag--launch {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--accent) 75%, white);
+  background: rgb(from var(--accent) r g b / 0.12);
+  max-width: 180px;
+}
+.session-launch-chip { display: inline-flex; margin-left: 6px; min-width: 0; }
+.session-launch-chip .pane-tag { font-size: 9px; max-width: 120px; }
 
 /* The dialog. */
 .schedule-dialog { width: 600px; }

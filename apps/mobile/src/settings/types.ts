@@ -30,6 +30,13 @@ export interface GlobalSettingsValues {
   terminalEngine: 'hc' | 'inside';
   projectsRoot: string;
   mcpEmulation: boolean;
+  agentSessions: boolean;
+  agentSessionsMaxChildren: number;
+  agentSessionsMaxDepth: number;
+  agentSessionsMaxRunning: number;
+  agentSessionsGuard: boolean;
+  /** The guard's rules, one regular expression per line; '' for the built-in list. */
+  agentSessionsForbid: string;
   editorPrefs: EditorPrefs;
   languageServers: boolean;
 }

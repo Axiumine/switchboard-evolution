@@ -56,6 +56,13 @@ module.exports = {
   // Work copied into the code.
   copied: [
     {
+      name: 'crew',
+      license: 'MIT',
+      url: 'https://github.com/mrfoxes/crew',
+      note: 'Command rules and matching logic in agent-forbid.js.',
+      text: mit('Copyright (c) 2026 Andrea Volpi'),
+    },
+    {
       name: 'Switchboard',
       license: 'MIT',
       url: 'https://github.com/doctly/switchboard',

@@ -26,3 +26,13 @@ test('only shown fields count as behind More options', () => {
     expect([...behindMore].every((key) => shown.has(key))).toBe(true);
   }
 });
+
+test("an OpenCode session offers its model and effort, new or resumed, behind More options until they have a value", () => {
+  for (const resume of [false, true]) {
+    const { fields, behindMore } = optionFields('opencode', {}, { resume });
+    expect(keys(fields)).toEqual(['dangerouslySkipPermissions', 'opencodeModel', 'opencodeEffort', 'preLaunchCmd']);
+    expect(behindMore.has('opencodeModel') && behindMore.has('opencodeEffort')).toBe(true);
+  }
+  const chosen = optionFields('opencode', { opencodeModel: 'openrouter/meta/llama-3', opencodeEffort: 'high' });
+  expect(chosen.behindMore.has('opencodeModel') || chosen.behindMore.has('opencodeEffort')).toBe(false);
+});

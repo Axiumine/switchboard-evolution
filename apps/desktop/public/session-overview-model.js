@@ -35,6 +35,7 @@ const OVERVIEW_GROUPS = [
   ['status', 'Status'],
   ['period', 'Period'],
   ['pinned', 'Pinned'],
+  ['launcher', 'Launched by'],
 ];
 // The period filter.
 const OVERVIEW_PERIODS = [
@@ -298,6 +299,9 @@ function overviewGroupOf(by, card, ctx) {
       const key = periodOf(card.sortTime, ctx.now);
       return { key, label: OVERVIEW_PERIOD_BUCKETS.find(([k]) => k === key)[1], kind: 'other' };
     }
+    // Who launched it (session-launches.js launchGroupOf, through the page's ctx).
+    case 'launcher':
+      return { ...ctx.launchGroupOf(session), kind: 'other' };
     default:
       return { key: OVERVIEW_ALL_KEY, label: '', kind: 'none' };
   }
@@ -422,8 +426,9 @@ function buildOverview(sessions, prefs, ctx) {
         return newest(b) - newest(a);
       });
     }
-    // "No project" stays last.
-    groups = [...groups.filter(g => g.key !== OVERVIEW_NO_PROJECT_KEY), ...groups.filter(g => g.key === OVERVIEW_NO_PROJECT_KEY)];
+    // "No project", and "Not started by a session" of Launched by, stay last.
+    const isLast = g => g.key === OVERVIEW_NO_PROJECT_KEY || !!g.last;
+    groups = [...groups.filter(g => !isLast(g)), ...groups.filter(isLast)];
   }
 
   // Per group: the order of its cards, then the closed ones cut down to the limits.

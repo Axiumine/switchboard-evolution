@@ -877,7 +877,9 @@ function dismissSession(sessionId) {
 
 async function confirmAndStopSession(sessionId) {
   if (!confirm('Stop this session?')) return;
-  await window.api.stopSession(sessionId);
+  const stopped = await window.api.stopSession(sessionId);
+  // Its terminal is closed anyway; an OpenCode agent may still run in OpenCode's service.
+  if (stopped?.unconfirmed) alert(stopped.error);
   activePtyIds.delete(sessionId);
   if (!gridViewActive && activeSessionId === sessionId) {
     setActiveSession(null);

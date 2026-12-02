@@ -1,6 +1,6 @@
 import { expect, test } from '@jest/globals';
 
-import { chooseFolder, folderLabel, impactArgs, linkableFolders, worktreeNote } from '@/knowledge/model';
+import { agentGraphNote, chooseFolder, folderLabel, impactArgs, linkableFolders, worktreeNote } from '@/knowledge/model';
 import { KNOWLEDGE_VIEWS, parseKnowledgeView, parseTab, PROJECT_TABS } from '@/projects/tabs';
 
 test('the project page has Node Knowledge between Git and Env, and Env right before Settings', () => {
@@ -53,4 +53,14 @@ test('the project folder is listed as such, the tab opens on the code, and Link 
   expect(chooseFolder([{ ...root, indexed: false }], undefined)).toBe('/work/proj');
   expect(linkableFolders([root, api, web]).map((f) => f.path)).toEqual(['/work/api', '/work/web']);
   expect(worktreeNote(root)).toBeNull();
+});
+
+test('the Agents card: how Claude Code, Codex and OpenCode get the graph, in its three states', () => {
+  for (const id of ['claude', 'codex', 'opencode'] as const) {
+    expect(agentGraphNote(id, 'global')).toBe('has it in its own config');
+    expect(agentGraphNote(id, null)).toBe('needs codebase-memory-mcp');
+  }
+  expect(agentGraphNote('claude', 'session')).toBe('gets it per session from the computer');
+  expect(agentGraphNote('codex', 'session')).toBe('gets it per session from the computer');
+  expect(agentGraphNote('opencode', 'session')).toBe('gets it per session from the computer. Needs OpenCode 2.4.1 or newer.');
 });

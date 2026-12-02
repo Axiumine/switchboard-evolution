@@ -62,11 +62,12 @@ function fakeClient(handlers = {}) {
   };
 }
 
-const registrations = { claude: null, codex: false };
+const registrations = { claude: null, codex: false, opencode: false };
 const fakeLocator = {
   SERVER_NAME: 'codebase-memory-mcp',
   registeredServer: () => registrations.claude,
   codexRegistered: () => registrations.codex,
+  opencodeRegistered: () => registrations.opencode,
   MIN_VERSION: [0, 12, 1],
   CBM_VERSION: '0.12.1',
   RELEASE_PAGE: 'https://example.invalid/releases',
@@ -468,7 +469,7 @@ test('turning the graph on syncs the brief and drops the block the cbm-setup kit
 
 test('sessions get CBM\'s MCP server only with the graph on and when the agent has none of its own', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kn-mcp-'));
-  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); registrations.claude = null; registrations.codex = false; });
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); registrations.claude = null; registrations.codex = false; registrations.opencode = false; });
   const db = fakeDb();
   db.addProject('p1', ['/work/api']);
   knowledge.init({ db, log: quiet, projects: fakeProjects(db), client: fakeClient({}), locator: fakeLocator, emit() {}, cbmDir: () => dir });
@@ -477,15 +478,95 @@ test('sessions get CBM\'s MCP server only with the graph on and when the agent h
   const claude = knowledge.sessionLaunch('p1', 'claude');
   assert.equal(claude.mcpConfig, path.join(dir, 'mcp-scout.json'));
   assert.deepEqual(JSON.parse(fs.readFileSync(claude.mcpConfig, 'utf8')), { mcpServers: { 'codebase-memory-mcp': { type: 'stdio', command: '/opt/cbm/codebase-memory-mcp', args: ['--tool-profile=scout'] } } });
+  // For a config that has other servers too (session-mcp-config.js).
+  assert.deepEqual(claude.claudeServers, JSON.parse(fs.readFileSync(claude.mcpConfig, 'utf8')).mcpServers);
+  assert.deepEqual(Object.keys(claude), ['mcpConfig', 'claudeServers']);
   assert.deepEqual(knowledge.sessionLaunch('p1', 'codex'), { mcpServers: [{ name: 'codebase-memory-mcp', command: '/opt/cbm/codebase-memory-mcp', args: ['--tool-profile=scout'] }] });
-  assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), {});
+  // OpenCode's: added by the app to OpenCode's service, for the session's folder (opencode-graph.js).
+  assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), { opencodeServer: { name: 'codebase-memory-mcp', config: { type: 'local', command: ['/opt/cbm/codebase-memory-mcp', '--tool-profile=scout'] } } });
   assert.deepEqual(knowledge.sessionLaunch(null, 'claude'), {});
   registrations.claude = { command: '/opt/cbm/codebase-memory-mcp' };
   registrations.codex = true;
   knowledge.restart(); // drops what was read of the agents' configs
   assert.deepEqual(knowledge.sessionLaunch('p1', 'claude'), {}, 'already in the agent\'s config');
   assert.deepEqual(knowledge.sessionLaunch('p1', 'codex'), {});
-  assert.deepEqual(knowledge.agentsStatus(), { claude: 'global', codex: 'global' });
+  assert.deepEqual(knowledge.agentsStatus(), { claude: 'global', codex: 'global', opencode: 'session' });
+});
+
+test('OpenCode follows the same rule as Claude and Codex: nothing when its own configuration has CBM, the graph is off or there is no CBM', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kn-mcp-'));
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); registrations.claude = null; registrations.codex = false; registrations.opencode = false; });
+  const db = fakeDb();
+  db.addProject('p1', ['/work/api']);
+  const client = fakeClient({});
+  knowledge.init({ db, log: quiet, projects: fakeProjects(db), client, locator: fakeLocator, emit() {}, cbmDir: () => dir });
+  const server = profile => ({ opencodeServer: { name: 'codebase-memory-mcp', config: { type: 'local', command: ['/opt/cbm/codebase-memory-mcp', ...profile] } } });
+  const claudeAndCodex = () => [knowledge.sessionLaunch('p1', 'claude'), knowledge.sessionLaunch('p1', 'codex')];
+
+  assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), {}, 'graph off');
+  knowledge.setSettings('p1', { enabled: true });
+  const before = claudeAndCodex();
+  assert.deepEqual(knowledge.agentsStatus(), { claude: 'session', codex: 'session', opencode: 'session' });
+  assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), server([]), 'the same profile as Claude and Codex: all');
+  knowledge.setSettings('p1', { toolProfile: 'analysis' });
+  assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), server(['--tool-profile=analysis']));
+  assert.deepEqual(knowledge.sessionLaunch('p1', 'codex').mcpServers[0].args, ['--tool-profile=analysis']);
+  knowledge.setSettings('p1', { toolProfile: 'all' });
+  assert.equal(JSON.stringify(knowledge.sessionLaunch('p1', 'opencode')).includes('CBM_CACHE_DIR'), false, 'never its own cache');
+
+  // OpenCode's own configuration has CBM: nothing is added, and the settings say so.
+  registrations.opencode = true;
+  knowledge.restart();
+  assert.deepEqual(knowledge.agentsStatus(), { claude: 'session', codex: 'session', opencode: 'global' });
+  assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), {});
+  assert.deepEqual(claudeAndCodex(), before, "Claude's and Codex's do not change");
+  registrations.opencode = false;
+  knowledge.restart();
+
+  // No CBM that can run.
+  client.setFound({ path: '/opt/cbm/codebase-memory-mcp', version: '0.11.0', ok: false, source: 'installed' });
+  assert.deepEqual(knowledge.agentsStatus(), { claude: null, codex: null, opencode: null });
+  assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), {});
+  client.setFound(null);
+  knowledge.restart();
+  assert.deepEqual(knowledge.sessionLaunch('p1', 'opencode'), {});
+  assert.equal((await knowledge.status('p1')).agents, null, 'the tab shows no agents without CBM');
+});
+
+test("turning the graph off tells OpenCode's sessions which folders lose it; turning it on, or nothing changing, does not", () => {
+  const db = fakeDb();
+  db.addProject('p1', ['/work/api', '/work/web']);
+  db.rows.projects[0].root = '/work/proj';
+  const off = [];
+  knowledge.init({
+    db, log: quiet, projects: fakeProjects(db), client: fakeClient({}), locator: fakeLocator, emit() {},
+    timers: { setTimeout: () => 1, clearTimeout() {} }, onGraphOff: (projectId, folders) => off.push([projectId, folders]),
+  });
+  knowledge.setSettings('p1', { enabled: false });
+  knowledge.setSettings('p1', { enabled: true });
+  knowledge.setSettings('p1', { mode: 'fast' });
+  assert.deepEqual(off, []);
+  knowledge.setSettings('p1', { enabled: false });
+  assert.deepEqual(off, [['p1', ['/work/proj', '/work/api', '/work/web']]]);
+  knowledge.setSettings('p1', { enabled: false });
+  assert.equal(off.length, 1, 'once');
+});
+
+test('a folder that another project with the graph on still has is named as kept when the graph is turned off', () => {
+  const db = fakeDb();
+  db.addProject('p1', ['/work/shared', '/work/api']);
+  db.addProject('p2', ['/work/shared']);
+  db.addProject('p3', ['/work/api']);
+  ['/work/one', '/work/two', '/work/three'].forEach((root, i) => { db.rows.projects[i].root = root; });
+  const off = [];
+  knowledge.init({
+    db, log: quiet, projects: fakeProjects(db), client: fakeClient({}), locator: fakeLocator, emit() {},
+    timers: { setTimeout: () => 1, clearTimeout() {} }, onGraphOff: (...args) => off.push(args),
+  });
+  for (const id of ['p1', 'p2']) knowledge.setSettings(id, { enabled: true });
+  knowledge.setSettings('p1', { enabled: false });
+  // p2 has the graph on and the shared folder; p3, which has the other one, has it off.
+  assert.deepEqual(off, [['p1', ['/work/one', '/work/shared', '/work/api'], ['/work/two', '/work/shared']]]);
 });
 
 test('the agents\' installer runs as a dry run first, then for real', async () => {

@@ -21,11 +21,22 @@ test('an existing session resumes', () => {
   );
 });
 
-test('forkFrom wins over both, and forks the source not the new id', () => {
+test('forkFrom wins over both: it forks the source and gives the fork the id chosen for it', () => {
   assert.deepEqual(
     claude.buildLaunchArgs({ sessionId: 'new', isNew: true, options: { forkFrom: 'src' } }),
-    ['--resume', 'src', '--fork-session']
+    ['--resume', 'src', '--fork-session', '--session-id', 'new']
   );
+});
+
+test('a fork has all three options before the prompt, also after --mcp-config and --add-dir', () => {
+  const args = claude.buildLaunchArgs({
+    sessionId: 'new', isNew: true,
+    options: { forkFrom: 'src', mcpConfig: '/data/cbm/mcp.json', addDirs: '/one, /two', model: 'opus', initialPrompt: 'ignored' },
+  });
+  assert.deepEqual(args.slice(0, 11), ['--mcp-config', '/data/cbm/mcp.json', '--add-dir', '/one', '--add-dir', '/two',
+    '--resume', 'src', '--fork-session', '--session-id', 'new']);
+  // The selector ends the lists of the options before it; nothing positional follows a fork.
+  assert.deepEqual(args.slice(11), ['--model', 'opus']);
 });
 
 test('dangerouslySkipPermissions suppresses permissionMode', () => {
@@ -50,7 +61,28 @@ test('--worktree is dropped on resume, kept on a new session', () => {
   const fresh = claude.buildLaunchArgs({
     sessionId: 'a', isNew: true, options: { worktree: true, worktreeName: 'wt' },
   });
-  assert.deepEqual(fresh, ['--session-id', 'a', '--worktree', 'wt']);
+  assert.deepEqual(fresh, ['--worktree', 'wt', '--session-id', 'a']);
+});
+
+test('--worktree goes before the session selector, so without a name it never takes the prompt', () => {
+  // The first two are prompts as session-control.js changes them: the space it
+  // adds does not keep them from being taken as a name.
+  for (const initialPrompt of [' logout', ' --flag', 'Review the login form']) {
+    const argv = options => claude.buildLaunchArgs({
+      sessionId: 'a', isNew: true, options: { worktree: true, initialPrompt, ...options },
+    });
+    assert.deepEqual(argv({}), ['--worktree', '--session-id', 'a', initialPrompt]);
+    assert.deepEqual(argv({ worktreeName: 'wt' }), ['--worktree', 'wt', '--session-id', 'a', initialPrompt]);
+    assert.deepEqual(argv({ addDirs: '/one', permissionMode: 'plan', model: 'opus' }),
+      ['--add-dir', '/one', '--worktree', '--session-id', 'a', '--permission-mode', 'plan', '--model', 'opus', initialPrompt]);
+  }
+});
+
+test('a fork can have a worktree too, before its own three options', () => {
+  const fork = options => claude.buildLaunchArgs({ sessionId: 'new', isNew: true, options: { forkFrom: 'src', worktree: true, ...options } });
+  const selector = ['--resume', 'src', '--fork-session', '--session-id', 'new'];
+  assert.deepEqual(fork({}), ['--worktree', ...selector]);
+  assert.deepEqual(fork({ worktreeName: 'wt', initialPrompt: 'ignored' }), ['--worktree', 'wt', ...selector]);
 });
 
 test('addDirs splits on commas and trims, skipping empties', () => {
@@ -253,14 +285,16 @@ test('every harness can feed the viewer', () => {
 
 // --- fork id detection ---
 //
-// A fresh Claude session is told its id with --session-id, but --fork-session
-// makes Claude mint its own. So a fork is launched under a temporary id and
-// matched to its transcript afterwards, exactly as codex sessions are.
+// A fresh Claude session is told its id with --session-id, and so is a fork
+// (--fork-session accepts it): nothing in Claude has to be detected. The match
+// below is only for forks that an older Switchboard started under a temporary id.
 
-test('only a fork needs its real id discovered', () => {
+test('no Claude launch needs its real id discovered, a fork included', () => {
   assert.equal(claude.needsIdDetection({ isNew: true, options: {} }), false);
   assert.equal(claude.needsIdDetection({ isNew: false, options: {} }), false);
-  assert.equal(claude.needsIdDetection({ isNew: true, options: { forkFrom: 'p' } }), true);
+  assert.equal(claude.needsIdDetection({ isNew: true, options: { forkFrom: 'p' } }), false);
+  assert.equal(claude.needsIdDetection({ isNew: false, options: { forkFrom: 'p' } }), false);
+  assert.equal(claude.needsIdDetection({ options: undefined }), false);
 });
 
 const AT = Date.parse('2026-08-28T07:00:00Z');
@@ -321,13 +355,16 @@ test('a missing file yields nothing rather than throwing', () => {
 // --- initialPrompt (project page: start a session on a phase or a todo) ---
 test('a scheduled prompt is not consumed by multi-value directory or tool options', () => {
   const prompt = 'Investigate the latest alarm.\nRead the logs and summarize findings.';
-  for (const addDirs of ['/attached', ' /repo one , , /repo two ']) {
+  // Also with the --settings of a session that another one started (launched-settings.js), with and without Worktree.
+  const all = [undefined, SETTINGS].flatMap(settings => [false, true].map(worktree => [settings, worktree]));
+  for (const [addDirs, [settings, worktree]] of ['/attached', ' /repo one , , /repo two '].flatMap(dirs => all.map(one => [dirs, one]))) {
     for (const allowedTools of ['', 'Read,Bash']) {
       for (const ide of [false, true]) {
         const args = claude.buildLaunchArgs({
-          sessionId: 'scheduled', isNew: true,
-          options: { addDirs, allowedTools, model: 'opus', effort: 'medium', initialPrompt: prompt },
+          sessionId: 'scheduled', isNew: true, settings,
+          options: { addDirs, allowedTools, model: 'opus', effort: 'medium', initialPrompt: prompt, worktree },
         });
+        if (settings) assert.ok(args.includes('--settings'), 'the app\'s hooks');
         // Main can append --ide after the harness arguments.
         if (ide) args.push('--ide');
         assert.ok(args.includes(prompt), 'the first message is present');
@@ -371,4 +408,31 @@ test('a session MCP config goes before the session selector, so it never takes t
   assert.ok(at < args.indexOf('--session-id'));
   assert.equal(args.at(-1), 'hello');
   assert.equal(claude.buildLaunchArgs({ sessionId: 'abc', isNew: true, options: {} }).includes('--mcp-config'), false);
+});
+
+// --- A session that another session starts (launched-settings.js) ---
+
+const SETTINGS = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: '/x/guard' }] }] } };
+const SETTINGS_JSON = JSON.stringify(SETTINGS);
+
+test("the app's --settings for a session that another one started come before the session selector; nothing else changes", () => {
+  const options = {
+    allowedTools: 'Read', mcpConfig: '/data/session-mcp/a.json', addDirs: '/Users/demo/api', permissionMode: 'plan', model: 'opus',
+    effort: 'high', chrome: true, appendSystemPrompt: 'Be brief', initialPrompt: 'Task:\nDo it',
+  };
+  const argv = (settings, more = {}, isNew = true) => claude.buildLaunchArgs({ sessionId: 'a', isNew, options: { ...options, ...more }, settings });
+  const without = argv(undefined);
+  assert.deepEqual(argv(SETTINGS), [
+    '--allowedTools', 'Read', '--mcp-config', '/data/session-mcp/a.json', '--add-dir', '/Users/demo/api', '--settings', SETTINGS_JSON,
+    ...without.slice(without.indexOf('--session-id')),
+  ]);
+  for (const more of [{ worktree: true }, { forkFrom: 'src' }]) {
+    const args = argv(SETTINGS, more);
+    assert.ok(args.indexOf('--settings') < args.indexOf('--session-id'), JSON.stringify(more));
+    assert.deepEqual(args.filter((_arg, i) => i !== args.indexOf('--settings') && i !== args.indexOf('--settings') + 1), argv(undefined, more));
+  }
+  assert.deepEqual(argv(SETTINGS, {}, false).slice(6, 10), ['--settings', SETTINGS_JSON, '--resume', 'a']);
+  // Without it, or from the options, nothing.
+  for (const settings of [undefined, null]) assert.deepEqual(argv(settings), without);
+  assert.deepEqual(claude.buildLaunchArgs({ sessionId: 'a', isNew: true, options: { ...options, settings: SETTINGS } }), without);
 });

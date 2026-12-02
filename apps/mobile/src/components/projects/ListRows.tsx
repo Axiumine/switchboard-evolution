@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ReorderHandle } from '@/components/reorder/Reorder';
 import { LeaveOutButton } from '@/components/SearchStopBar';
-import { RamText, StarButton, STATE_COLORS } from '@/components/SessionRow';
+import { LaunchChip, RamText, StarButton, STATE_COLORS } from '@/components/SessionRow';
 import { markTint, projectInitials, trackTint, type DrawerGroup } from '@/projects/drawer';
 import type { Project, RowStat } from '@/projects/model';
 import { useProjectIcon } from '@/projects/queries';
@@ -256,11 +256,11 @@ const STATE_WORDS: Partial<Record<RowState, string>> = { attention: 'waiting for
 /**
  * A session of a project, as the desktop's rows of a project (drawer, track
  * card): its title and star, over one line with its state dot (when it runs
- * or waits), its track, the CLI, when it last moved, how many messages, and
- * at its right what it uses. In a drawer (DrawerSessionRow) and in the
- * project's Overview alike.
+ * or waits), its track, the CLI, when it last moved, how many messages, who
+ * started it, and at its right what it uses. In a drawer (DrawerSessionRow)
+ * and in the project's Overview alike.
  */
-export const ProjectSessionRow = memo(function ProjectSessionRow({ session, project, here, state, showTrack, archived, ram, onPress, onLongPress, handle }: {
+export const ProjectSessionRow = memo(function ProjectSessionRow({ session, project, here, state, showTrack, archived, ram, onPress, onLongPress, handle, launch }: {
   session: Session;
   project: Project | null;
   /** The session open on the right: highlighted, as the desktop marks the one on screen. */
@@ -274,6 +274,8 @@ export const ProjectSessionRow = memo(function ProjectSessionRow({ session, proj
   onLongPress: (session: Session) => void;
   /** The drag handle of a pinned one, inside a ReorderItem. */
   handle?: boolean;
+  /** Who started it, when another session did (launches.ts launchLabel). */
+  launch?: string | null;
 }) {
   const track = project && session.trackId ? project.tracks.find((t) => t.id === session.trackId) ?? null : null;
   const tint = project ? trackTint(project, track) : null;
@@ -303,6 +305,7 @@ export const ProjectSessionRow = memo(function ProjectSessionRow({ session, proj
             {[lit ? STATE_WORDS[state] : null, cliLabel(session), when].filter(Boolean).join(' · ')}
             {session.messageCount ? ` · ${session.messageCount} msgs` : ''}
           </Text>
+          <LaunchChip label={launch} />
           <View style={styles.flex} />
           <RamText bytes={ram} />
         </View>

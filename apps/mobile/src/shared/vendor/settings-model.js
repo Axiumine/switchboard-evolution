@@ -118,6 +118,20 @@
       help: 'Passed as --model; blank uses codex\'s default', default: '', folder: true, maxLength: 120 },
     { key: 'preLaunchCmd', tab: 'agents', section: 'Session Launch', kind: 'text', label: 'Pre-launch Command',
       help: 'Prepended to the claude command (e.g. "aws-vault exec profile --")', default: '', folder: true, maxLength: 2000 },
+    // Sessions that start sessions: on or off for a folder, the limits for the whole app.
+    { key: 'agentSessions', tab: 'agents', section: 'Sessions started by sessions', kind: 'bool', label: 'Let sessions start other sessions',
+      help: 'Sessions get Switchboard\'s tools to start sessions in your projects, read them and message them.', default: true, folder: true },
+    { key: 'agentSessionsMaxChildren', tab: 'agents', section: 'Sessions started by sessions', kind: 'int', label: 'Most sessions one session can start',
+      help: 'Counts every session it has started, including those that have ended.', default: 6, folder: false, min: 1, max: 20 },
+    { key: 'agentSessionsMaxDepth', tab: 'agents', section: 'Sessions started by sessions', kind: 'int', label: 'Most levels of sessions started by sessions',
+      help: 'With 1, a session started by another session cannot start more.', default: 2, folder: false, min: 1, max: 5 },
+    { key: 'agentSessionsMaxRunning', tab: 'agents', section: 'Sessions started by sessions', kind: 'int', label: 'Most sessions started by sessions running at once',
+      help: 'Across all projects. Sessions you start yourself do not count.', default: 10, folder: false, min: 1, max: 50 },
+    // The command guard (agent-guard.js), off unless turned on: Claude only.
+    { key: 'agentSessionsGuard', tab: 'agents', section: 'Sessions started by sessions', kind: 'bool', label: 'Hold dangerous commands in Claude sessions started by sessions',
+      help: 'Checks Claude sessions only. Codex and OpenCode sessions started by sessions are not checked.', default: false, folder: false },
+    { key: 'agentSessionsForbid', tab: 'agents', section: 'Sessions started by sessions', kind: 'text', multiline: true, expressions: true, label: 'Commands to hold (one regular expression per line; empty for the built-in list)',
+      help: 'Start an exception with !, a comment with #.', default: '', folder: false, maxLength: 8000 },
     { key: 'appTheme', tab: 'application', section: 'Application', kind: 'choice', label: 'Theme',
       help: 'Color theme of the whole app, terminals included, on this computer and on the phone: the app\'s own look, or a theme', default: AppThemes.DEFAULT_THEME_ID, folder: false, choices: APP_THEME_CHOICES },
     // `onlyTheme`: shown only with that theme (isFieldShown).
@@ -158,6 +172,23 @@
   // A full path wherever the app runs: from / or ~, a Windows drive (C:\ or C:/) or a share (\\server).
   const FULL_PATH = /^(?:[/~]|[A-Za-z]:[\\/]|\\\\)/;
 
+  /**
+   * The number of the first line of `typed` that the command guard could not
+   * compile once saved (trimmed), or 0. It reads them as agent-forbid.js
+   * parseRules does: an empty line or one that starts with # is no rule, and !
+   * starts an exception. The number counts the lines as typed.
+   */
+  function brokenExpressionLine(typed) {
+    const skipped = typed.slice(0, typed.length - typed.trimStart().length).split(/\r?\n/).length - 1;
+    const lines = typed.trim().split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line.trim() || line.startsWith('#')) continue;
+      try { new RegExp(line.startsWith('!') ? line.slice(1) : line); } catch { return skipped + i + 1; }
+    }
+    return 0;
+  }
+
   /** One field's value, checked: { value } or { error }. `null` is not handled here. */
   function checkValue(field, value, ctx) {
     const fail = error => ({ error });
@@ -172,9 +203,11 @@
         if (typeof value !== 'string') return fail(`${field.label} must be text`);
         const text = value.trim();
         if (CONTROL.test(text)) return fail(`${field.label} contains unsafe characters`);
-        if (/[\r\n]/.test(text)) return fail(`${field.label} must be a single line`);
+        if (!field.multiline && /[\r\n]/.test(text)) return fail(`${field.label} must be a single line`);
         if (text.length > field.maxLength) return fail(`${field.label} is too long (at most ${field.maxLength} characters)`);
         if (field.kind === 'path' && text !== '' && !FULL_PATH.test(text)) return fail(`${field.label} must be a full path, like ~/Code`);
+        const broken = field.expressions ? brokenExpressionLine(value) : 0;
+        if (broken) return fail(`${field.label}: line ${broken} is not a regular expression`);
         return { value: text };
       }
       case 'choice': {

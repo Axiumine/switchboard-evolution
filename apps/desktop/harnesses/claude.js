@@ -153,14 +153,15 @@ function deriveProjectPath(folderPath) {
 
 // --- New-session detection ---
 //
-// A fresh Claude session is told its id up front (--session-id), so nothing has
-// to be detected. A FORK is not: `--fork-session` makes Claude mint its own id,
-// so the session is launched under a temporary one and matched to the
-// transcript afterwards, exactly as codex sessions are.
+// A Claude session is told its id up front (--session-id), a fork too:
+// `--resume <source> --fork-session --session-id <id>` makes the fork's
+// transcript use exactly that id (claude 2.0.73 and later), so nothing has to
+// be detected. readLaunchSignals and matchesLaunch below only serve forks that
+// an older build started under a temporary id and herdr-core kept running.
 
-/** Only a fork needs its real id discovered; everything else pre-assigns one. */
-function needsIdDetection({ options }) {
-  return !!options?.forkFrom;
+/** No Claude launch needs its real id discovered: every one pre-assigns it. */
+function needsIdDetection() {
+  return false;
 }
 
 /**
@@ -289,8 +290,9 @@ function applyLine(line, st) {
       .map(block => block.text).join('\n') : ''));
 
   if (!st.summary && (entry.type === 'user' || (entry.type === 'message' && entry.role === 'user'))) {
-    // Skip local command messages (! prefix) — use the next real user message
-    if (text && !/<bash-input>|<bash-stdout>|<local-command-caveat>/.test(text)) {
+    // Skip local command messages (! prefix) — use the next real user message.
+    // They start with one of these tags; a prompt may quote them anywhere else.
+    if (text && !/^\s*<(bash-input|bash-stdout|local-command-caveat)>/.test(text)) {
       // Use scheduled task name if present
       const taskMatch = text.match(/<scheduled-task\s+name="([^"]+)"/);
       st.summary = taskMatch ? 'Scheduled: ' + taskMatch[1] : text.slice(0, 120);
@@ -430,12 +432,14 @@ const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
  * Argv for the claude binary. Returned as an array so the caller can quote it
  * for the target shell rather than building a command string here.
  */
-function buildLaunchArgs({ sessionId, isNew, options }) {
+function buildLaunchArgs({ sessionId, isNew, options, settings }) {
   const args = [];
   // These options accept multiple values. Keep them before the required
   // session selector so it ends their lists before the positional prompt.
   // Otherwise project attachments can consume a schedule's entire prompt
   // as one more --add-dir value, leaving an empty interactive session.
+  // --worktree is with them because its name is optional: without one, it
+  // could take the prompt as its name.
   if (options?.allowedTools) args.push('--allowedTools', String(options.allowedTools));
   // An MCP server for this session only (the project's code graph, when the
   // agent has none of its own: knowledge.js sessionLaunch).
@@ -444,8 +448,24 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
     const dirs = String(options.addDirs).split(',').map(d => d.trim()).filter(Boolean);
     for (const dir of dirs) args.push('--add-dir', dir);
   }
+  // The app's own hooks for a session that another one started (main.js,
+  // launched-settings.js), along with the user's settings.
+  if (settings) args.push('--settings', JSON.stringify(settings));
+  // --worktree only applies when STARTING a session — it creates a fresh
+  // isolated git worktree. Resuming (isNew === false) must reuse the
+  // session's existing directory, so ignore the worktree option on resume
+  // regardless of which call site supplied it (sidebar click, schedule
+  // creator, fork, …). Otherwise a resume tries to spin up a new worktree
+  // and fails to attach.
+  if (isNew && options?.worktree) {
+    args.push('--worktree');
+    if (options.worktreeName) {
+      args.push(String(options.worktreeName));
+    }
+  }
   if (options?.forkFrom) {
-    args.push('--resume', String(options.forkFrom), '--fork-session');
+    // The fork gets the id chosen for it, so its map key is its real id from the start.
+    args.push('--resume', String(options.forkFrom), '--fork-session', '--session-id', String(sessionId));
   } else if (isNew) {
     args.push('--session-id', String(sessionId));
   } else {
@@ -464,18 +484,6 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
     }
     if (EFFORT_LEVELS.has(options.effort)) {
       args.push('--effort', options.effort);
-    }
-    // --worktree only applies when STARTING a session — it creates a fresh
-    // isolated git worktree. Resuming (isNew === false) must reuse the
-    // session's existing directory, so ignore the worktree option on resume
-    // regardless of which call site supplied it (sidebar click, schedule
-    // creator, fork, …). Otherwise a resume tries to spin up a new worktree
-    // and fails to attach.
-    if (isNew && options.worktree) {
-      args.push('--worktree');
-      if (options.worktreeName) {
-        args.push(String(options.worktreeName));
-      }
     }
     if (options.chrome) {
       args.push('--chrome');

@@ -17,6 +17,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const jsonc = require('jsonc-parser');
 const { findBinary } = require('./find-binary');
 
 const CBM_VERSION = '0.12.1';
@@ -110,6 +111,65 @@ function codexRegistered({ configPath = codexConfigPath(), readFile = fs.readFil
   if (new RegExp(`^\\s*\\[mcp_servers\\.(?:"${SERVER_NAME}"|${SERVER_NAME})\\]`, 'm').test(text)) return true;
   // Another server name whose command is CBM's binary.
   return /^\s*\[mcp_servers\.[^\]]+\][^[]*?^\s*command\s*=\s*"[^"]*codebase-memory-mcp(?:\.exe)?"/m.test(text);
+}
+
+/**
+ * The files OpenCode reads its configuration from, as its discovery does
+ * (2.4.x, core/src/config/discovery.ts): the system's folder, the user's
+ * (OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode or ~/.config/opencode),
+ * the file OPENCODE_CONFIG names and, with `folder`, opencode.json(c) and
+ * .opencode/opencode.json(c) in it and in every folder above it, up to the root.
+ * `env` is the app's, which may not be the one OpenCode runs with: with
+ * OPENCODE_CONFIG_DIR set, the usual folder is read as well.
+ */
+function opencodeConfigFiles({ env = process.env, home = os.homedir(), platform = process.platform, folder = null } = {}) {
+  const inFolder = dir => [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
+  const absolute = value => (typeof value === 'string' && path.isAbsolute(value) ? value : null);
+  const system = platform === 'darwin' ? '/Library/Application Support/opencode'
+    : platform === 'win32' ? path.join(env.ProgramData || 'C:\\ProgramData', 'opencode') : '/etc/opencode';
+  const usual = path.join(absolute(env.XDG_CONFIG_HOME) || path.join(home, '.config'), 'opencode');
+  const users = [...new Set([absolute(env.OPENCODE_CONFIG_DIR), usual].filter(Boolean))];
+  const files = [...inFolder(system), ...users.flatMap(user => [path.join(user, 'config.json'), ...inFolder(user)])];
+  if (absolute(env.OPENCODE_CONFIG)) files.push(env.OPENCODE_CONFIG);
+  for (let dir = folder ? path.resolve(folder) : null; dir; dir = path.dirname(dir) === dir ? null : path.dirname(dir)) {
+    files.push(...inFolder(dir), ...inFolder(path.join(dir, '.opencode')));
+  }
+  return files;
+}
+
+const CBM_BINARY = new RegExp(`^${SERVER_NAME}(\\.exe)?$`, 'i');
+
+/** Does a command (OpenCode's is a list) run CBM's binary? */
+function runsCbm(command) {
+  const words = Array.isArray(command) ? command : typeof command === 'string' ? command.split(/\s+/) : [];
+  return words.some(word => typeof word === 'string' && CBM_BINARY.test(word.split(/[\\/]/).pop()));
+}
+
+/** A configuration's MCP servers, in OpenCode 1.x's form (mcp.<name>) and 2.x's (mcp.servers.<name>). */
+function opencodeServers(config) {
+  const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const mcp = isObject(config) && isObject(config.mcp) ? config.mcp : null;
+  if (!mcp) return [];
+  return [...Object.entries(isObject(mcp.servers) ? mcp.servers : {}), ...Object.entries(mcp).filter(([name]) => name !== 'servers')];
+}
+
+/**
+ * Whether OpenCode's configuration has a codebase-memory-mcp server: by its
+ * name, or another name whose command is CBM's binary. The user's own (and
+ * the system's), and with `folder` also the project's. A server the user
+ * turned off counts: Switchboard never turns it on again. Read only; a file
+ * that cannot be read or is not JSON (with comments) counts as none.
+ */
+function opencodeRegistered({ env = process.env, home = os.homedir(), readFile = fs.readFileSync, folder = null, platform = process.platform } = {}) {
+  const texts = opencodeConfigFiles({ env, home, platform, folder }).map((file) => {
+    try { return readFile(file, 'utf8'); } catch { return null; }
+  });
+  if (typeof env.OPENCODE_CONFIG_CONTENT === 'string') texts.push(env.OPENCODE_CONFIG_CONTENT);
+  return texts.some((text) => {
+    if (typeof text !== 'string') return false;
+    const config = jsonc.parse(text, [], { allowTrailingComma: true });
+    return opencodeServers(config).some(([name, server]) => name === SERVER_NAME || runsCbm(server?.command));
+  });
 }
 
 /**
@@ -283,6 +343,7 @@ module.exports = {
   registeredServer,
   codexConfigPath,
   codexRegistered,
+  opencodeRegistered,
   locateCbm,
   assetFor,
   checksumFor,

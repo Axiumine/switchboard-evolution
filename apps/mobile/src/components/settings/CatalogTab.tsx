@@ -273,10 +273,10 @@ function HarnessControls(props: ControlProps) {
 }
 
 /**
- * A text, path or number field. It keeps what is typed until its editing
- * ends, even when the value changes elsewhere meanwhile; then it saves, and
- * shows the value read back: the one saved, or the one in force when nothing
- * was saved (unchanged or refused).
+ * A text, path or number field; several lines for the guard's rules. It keeps
+ * what is typed until its editing ends, even when the value changes elsewhere
+ * meanwhile; then it saves, and shows the value read back: the one saved, or
+ * the one in force when nothing was saved (unchanged or refused).
  */
 function TextControl(props: ControlProps) {
   const { field, info, notes, change } = props;
@@ -320,9 +320,11 @@ function TextControl(props: ControlProps) {
           onEndEditing={(e) => end(e.nativeEvent.text)}
           placeholder={PLACEHOLDERS[field.key]}
           keyboardType={field.kind === 'int' ? 'number-pad' : 'default'}
-          returnKeyType="done"
+          // Return starts a new line in a text of several lines (the guard's rules): leaving the field saves it.
+          multiline={field.multiline}
+          returnKeyType={field.multiline ? 'default' : 'done'}
           maxLength={field.maxLength}
-          mono={field.kind === 'path'}
+          mono={field.kind === 'path' || field.multiline}
           accessibilityLabel={field.label}
         />
       </View>

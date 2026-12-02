@@ -328,7 +328,7 @@ test('the Starred section keeps the order it was dragged into; one starred since
 
 // --- A project's drawer: its pinned sessions first, in the order they were dragged into ---
 
-function groupingContext({ states = {} } = {}) {
+function groupingContext({ states = {}, sessions = [] } = {}) {
   const context = vm.createContext({
     PinnedOrder: require('../public/pinned-order'),
     sessionEventTime: s => s.time,
@@ -336,7 +336,10 @@ function groupingContext({ states = {} } = {}) {
     trackColors: () => ({ fg: '#fff' }),
     projectSessionsAll: p => [...p.sessions, ...p.tracks.flatMap(t => t.sessions)],
     Date: class extends Date { static now() { return Date.parse('2026-11-25T12:00:00'); } },
+    // "Launched by" reads every session the window knows (app.js), through session-launches.js.
+    sessionMap: new Map(sessions.map(s => [s.sessionId, s])), cleanDisplayName: name => name, escapeHtml: String, escapeAttr: String,
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/session-launches.js'), 'utf8'), context);
   vm.runInContext(between('function startOfDay(', '/**\n * A project\'s sessions as one list'), context);
   return context;
 }
@@ -352,7 +355,7 @@ const drawerProject = () => {
 };
 
 test('every grouping puts the pinned sessions first, in their order, and leaves them out of the groups under', () => {
-  for (const mode of ['time', 'track', 'state']) {
+  for (const mode of ['time', 'track', 'state', 'launcher']) {
     const groups = plain(groupingContext({ states: { api: 'running' } }).groupSessions(drawerProject(), mode));
     assert.equal(groups[0].key, 'pinned', mode);
     assert.equal(groups[0].title, 'Pinned');
@@ -362,6 +365,30 @@ test('every grouping puts the pinned sessions first, in their order, and leaves 
     assert.deepEqual(below.filter(id => id.includes('pin')), [], `${mode}: not listed twice`);
     assert.ok(!below.includes('gone') && !groups[0].sessions.some(s => s.sessionId === 'gone'), 'an archived one stays with the archived');
   }
+});
+
+test('a drawer grouped by who launched them: a launcher with what it launched, those of a launcher elsewhere, then the others', () => {
+  const now = Date.parse('2026-11-25T11:00:00');
+  const s = (sessionId, extra = {}) => ({ sessionId, time: now, ...extra });
+  // The launcher of `api-fix` is in another project: its group is still named after it.
+  const elsewhere = s('lead-x', { name: 'Plan the release' });
+  const project = {
+    id: 'p1',
+    sessions: [s('lead', { name: 'Fix parser', time: now - 3000 }), s('tests', { launchedBy: 'lead', time: now - 1000 }), s('loose', { time: now }),
+      s('pin', { starred: 1, launchedBy: 'lead' }), s('old', { time: now - 9e8 })],
+    tracks: [{ id: 't1', name: 'API', sessions: [s('api-fix', { launchedBy: 'lead-x', time: now - 2000 }), s('review', { launchedBy: 'lead', time: now - 4000 })] }],
+  };
+  const all = [...project.sessions, ...project.tracks[0].sessions, elsewhere];
+  const groups = plain(groupingContext({ sessions: all }).groupSessions(project, 'launcher'));
+  assert.deepEqual(groups.map(g => [g.key, g.title, g.sessions.map(x => x.sessionId)]), [
+    ['pinned', 'Pinned', ['pin']],
+    ['lead', 'Fix parser and the sessions it started', ['tests', 'lead', 'review']],
+    ['lead-x', 'Plan the release and the sessions it started', ['api-fix']],
+    ['none', 'Not started by a session', ['loose', 'old']],
+  ]);
+  const combo = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  assert.match(combo, /<select id="projects-group-select"[^>]*>[\s\S]*<option value="launcher">Launched by<\/option>\s*<\/select>/);
+  assert.match(source, /const GROUP_MODES = \[\['time', 'Time'\], \['track', 'Track'\], \['state', 'State'\], \['launcher', 'Launched by'\]\];/);
 });
 
 test('a drawer with no pinned session has no Pinned group', () => {

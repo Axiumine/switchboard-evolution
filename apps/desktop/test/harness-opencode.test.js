@@ -446,6 +446,19 @@ test('OSC 7501 records map onto busy, attention and idle', () => {
   assert.equal(opencode.parseStatusReport('state=clear').state, 'idle');
 });
 
+test("the id in a record is the session's, as OpenCode writes it: a long or unusual id becomes a hash", () => {
+  // OpenCode's TUI keeps an id of up to 32 letters, digits and _ . + -, and puts ses_ and 16 hex digits of its SHA-256 for any other.
+  const hashed = id => `ses_${require('node:crypto').createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+  const own = opencode.newSessionId();
+  assert.equal(opencode.statusId(own), own, "Switchboard's own ids are kept");
+  assert.equal(opencode.statusId('ses_' + 'a'.repeat(28)), 'ses_' + 'a'.repeat(28), '32 characters');
+  assert.equal(opencode.statusId('ses_' + 'a'.repeat(29)), hashed('ses_' + 'a'.repeat(29)), '33 characters');
+  assert.equal(opencode.statusId('ses_a/b'), hashed('ses_a/b'));
+  assert.equal(opencode.statusId('a.b+c-d_e'), 'a.b+c-d_e');
+  assert.equal(opencode.statusId(''), null);
+  assert.equal(opencode.statusId(null), null);
+});
+
 test('OSC 7501 queries, other programs\' records and junk are ignored', () => {
   assert.equal(opencode.parseStatusReport('?'), null);
   assert.equal(opencode.parseStatusReport('state=working:app=someone-else'), null);
@@ -550,4 +563,32 @@ test('an unreadable database is an error, not an empty one', () => {
   assert.equal(opencode.readLaunchSignals('ses_a'), null);
   assert.equal(opencode.sessionStamp({ sessionId: 'ses_a' }), null);
   assert.equal(opencode.readSessionFile('ses_a', 'opencode/p1'), null);
+});
+
+// --- Who calls Switchboard's tools (opencode-caller.js) ---
+
+test('the session that started a subagent, and the folder a session is in, are read without changing anything', () => {
+  addSession({ id: 'ses_main', directory: '/Users/demo/app' });
+  addSession({ id: 'ses_child', parent: 'ses_main', directory: '/Users/demo/app' });
+  db.prepare(`INSERT INTO session_v2 (id, project_id, fork_session_id, slug, directory, version, time_created, time_updated)
+    VALUES ('ses_fork', 'p1', 'ses_main', 's', '/Users/demo/app/sub', '2.4.1', 1, 1)`).run();
+  assert.equal(opencode.parentSessionId('ses_child'), 'ses_main');
+  assert.equal(opencode.parentSessionId('ses_main'), null, 'a main session has none');
+  assert.equal(opencode.parentSessionId('ses_fork'), null, 'a fork is not a subagent');
+  assert.equal(opencode.parentSessionId('ses_unknown'), null, 'nor has a session that is not there');
+  assert.equal(opencode.sessionFolder('ses_fork'), '/Users/demo/app/sub');
+  assert.equal(opencode.sessionFolder('ses_unknown'), null);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM session_v2').get().n, 3);
+});
+
+test('a database that cannot be read, or is not there, is an error: nobody may guess who calls', () => {
+  const broken = path.join(dir, 'broken.db');
+  fs.writeFileSync(broken, 'this is not a database, just bytes '.repeat(200));
+  setEnv('OPENCODE_DB', broken);
+  const unread = err => !(err instanceof TypeError);
+  assert.throws(() => opencode.parentSessionId('ses_child'), unread);
+  assert.throws(() => opencode.sessionFolder('ses_child'), unread);
+  setEnv('OPENCODE_DB', path.join(dir, 'none.db'));
+  assert.throws(() => opencode.parentSessionId('ses_child'), unread);
+  assert.throws(() => opencode.sessionFolder('ses_child'), unread);
 });

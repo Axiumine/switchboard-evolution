@@ -17,6 +17,7 @@ Switchboard is a desktop app that puts every Claude Code, Codex and OpenCode ses
 - [Features at a glance](#features-at-a-glance)
 - [Sessions](#sessions)
 - [Projects](#projects)
+- [Sessions that start sessions](#sessions-that-start-sessions)
 - [Project Tasks and Server Logs](#project-tasks-and-server-logs)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Development](#development)
@@ -51,6 +52,7 @@ In a terminal, `-h` or `--help` lists the program's options and `-v` or `--versi
 | Session names from `/rename` | ✅ | — | ✅ (OpenCode's own titles) |
 | IDE emulation (diff review) | ✅ | — | — |
 | Plans and memory files | ✅ | — | — |
+| [Tools to start and message sessions](#sessions-that-start-sessions) | ✅ | ✅ | ✅ (2.4.1 or newer) |
 
 Sessions from all the CLIs show side by side: as cards in the Session Overview, which can group them by CLI, and in the Projects tab's session drawers, each row marked with its CLI's logo. A fork runs on the CLI that wrote the session being forked.
 
@@ -77,6 +79,7 @@ Turn any CLI off under **CLI Agents** in Settings. A switched-off CLI is not sca
 - **Node Knowledge tab** — The project's repositories as code graphs ([codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp)): architecture, search, call traces, the impact of a change, Cypher queries, decision records, coverage, the 3D Lens, and the graph's tools in the project's agent sessions.
 - **Project tasks and server logs** — Run `.vscode/tasks.json` commands and keep their logs beside your sessions.
 - **Scheduled tasks** — Start a session with a prompt on a timer, in a project, a track, or any folder.
+- **Sessions that start sessions** — Sessions get tools to start other sessions in your projects, wait for them, read them and message them as a squad, and **New squad…** starts a lead, developers and a reviewer on a goal ([details, limits and risks](#sessions-that-start-sessions)).
 - **Plans and memory** (Claude only) — Browse and edit plan files and `CLAUDE.md` in one place. Plans can be grouped by project, folder or date, filtered by project, folder, date or session, and sorted by edit date, creation date or title.
 - **Activity stats** — Heatmap of your coding activity across all projects.
 
@@ -294,6 +297,141 @@ The **Node Knowledge** tab shows each attached folder as a code graph, built and
 - **Settings** — **Use the code graph** keeps the project's indexes fresh as its repositories change (a commit, a checkout, saved files), writes a *Code graph* section into the managed block of `CLAUDE.md` and `AGENTS.md`, and gives the project's Claude and Codex sessions CBM's MCP server on their command line when the agent has none of its own (with all tools, the analysis ones, or the scout ones). Also how much to read, cross-repo linking, sharing a folder's graph with the team (`.codebase-memory/graph.db.zst`), re-index and delete.
 
 **Ask an agent** starts a session on CBM's graph-first exploration or change-review prompt. Settings › Node Knowledge shows the program in use and CBM's own settings (watchers, automatic indexing, limits, the Lens and its port), and can run CBM's installer for every agent after showing what it would change. A paired phone has the same tab, but the Lens and these global settings.
+
+## Sessions that start sessions
+
+Every Claude Code, Codex and OpenCode session that Switchboard starts gets **Switchboard's tools**: with them, the agent in the session can start other sessions in your projects, list them, read them, wait for them, stop the ones it started, and message them. A session started this way appears in its project's Sessions tab like any other, marked with the session that started it. The ideas come from [crew](https://github.com/mrfoxes/crew) (MIT), built into Switchboard rather than used as a dependency.
+
+### Settings
+
+Settings › Agents › **Sessions started by sessions**:
+
+| Setting | Default | What it does |
+|---|---|---|
+| Let sessions start other sessions | on, per folder | Sessions get Switchboard's tools to start sessions in your projects, read them and message them. |
+| Most sessions one session can start | 6 (1–20) | Counts every session it has started, including those that have ended. |
+| Most levels of sessions started by sessions | 2 (1–5) | With 2, the sessions your session starts can start sessions too, and those cannot. With 1, a session started by another session cannot start more. |
+| Most sessions started by sessions running at once | 10 (1–50) | Across all projects. Sessions you start yourself do not count. |
+| Hold dangerous commands in Claude sessions started by sessions | off | The command guard: see [below](#the-command-guard-claude-only). |
+| Commands to hold (one regular expression per line; empty for the built-in list) | empty | The guard's rules. Start an exception with `!`, a comment with `#`. |
+
+Turned off for a folder, its sessions do not get the tools ("Switchboard's tools are turned off for this folder." for a session already running there), and no session can start one there ("Starting sessions is turned off for this folder."). A paired phone shows and changes the same settings. The limits stop runaway chains, not spending: every session started uses its CLI's tokens.
+
+### The tools
+
+| Tool | What it does |
+|---|---|
+| `list_projects` | The projects that are not archived, with their folders, tracks, and where a new session starts in each. |
+| `list_sessions` | The sessions of the caller's squad, with their state (`starting`, `working`, `waiting` for you, `idle`, `exited`, `closed`), status and claimed files; or, with `scope: "project"`, up to 50 sessions of its project, the running ones first, with their rows only. |
+| `start_session` | Starts a session with a prompt (up to 100,000 characters). It runs in the caller's project, track, folder and CLI unless the agent names others: a project and a track by name or id, a folder Switchboard knows (a folder of a project, or one that already has sessions), `claude`, `codex` or `opencode`, a model and an effort, a name in the squad, and a new git worktree (`worktree`). It returns once the session has started. |
+| `read_session` | The last 1 to 50 messages (5 by default) of a session of the squad: text only, without tool calls or reasoning. |
+| `wait_for_sessions` | Waits until one of up to 10 sessions of the squad is done (idle after working, or ended), for at most 570 seconds (300 by default). |
+| `stop_session` | Stops a session the caller started, or one those started. The sessions it started keep running. |
+| `send_message` | A message to a session of the squad by its name, to `parent`, to `all`, or to `owner` (you). |
+| `read_messages` | The caller's unread messages, those sent to it and to `all`. |
+| `set_status` | What the caller works on, the files it changes, what comes next and what blocks it, for the squad to see. |
+| `claim_files`, `release_files` | Claims files (5 to 480 minutes, 60 by default) so that the squad knows who edits them, and releases them. |
+
+The CLIs see the server as `switchboard_evolution`, so Claude's tools are named `mcp__switchboard_evolution__start_session` and so on. The server's instructions tell the agent how to use them: give a started session a self-contained prompt, call `list_sessions` before trying a `start_session` again whose answer it did not get, and run `read_messages` when a message line arrives.
+
+### A session started by a session
+
+It starts exactly as a session you start in the same folder: the folder's settings and permissions, the project's attached folders, the project's own files (Claude's and Codex's settings, hooks and MCP servers, OpenCode's configuration and plugins), and the `local.env.sh` files the session's shell sources before its CLI starts. The agent chooses only where it runs, the CLI, the model, the effort, its name and a worktree; never its permissions, and never options such as Skip permissions, the sandbox, the approval policy, custom arguments or a pre-launch command.
+
+- **The prompt** reaches the new session after a first line `Task:`, so the CLI reads all of it as text: a prompt that starts with `/review`, `/model` or an option is sent as words, not run.
+- **A CLI turned off** in Settings › CLI Agents cannot be started: "Codex is turned off in Switchboard's settings."
+- **A caller filed in no project** that runs inside a project's root folder counts as in that project: the sessions it starts get that project's attached folders and `local.env.sh` files, which the caller does not have.
+- **One at a time**: starts by agents run one after the other in the whole app, so two calls together never go over a limit or share a name. A launch that never ends, such as a slow `git worktree add`, holds the later starts of all agents until it ends.
+- **While herdr-core reconnects**, a start is refused: "Switchboard is reconnecting to herdr-core. Try again in a few seconds." After six failed tries to reconnect, agents still get this answer, although only an app restart helps.
+- **A worktree**: with `worktree` (a branch name of letters, digits and `. _ / -`, up to 100 characters), Switchboard first makes a new branch and a new git worktree of the folder's repository, as the Worktrees tab does: in the folder its template names, with the files its settings copy, attached to the project, and trusted for Claude Code as a folder you attach. Unlike the tab, it copies no `.env` files besides what those settings name, and it does not run the post-create command. The session then starts in the worktree, whose path is in the result, with the settings of the folder it started from, not those of the new folder, which has none of its own (for Claude, its own Worktree option is turned off, so no second worktree is made inside this one). The folder must be one of the project's repositories: "A worktree needs a project folder that is a git repository." A failed launch can leave its new worktree attached to the project, and a retry on the same branch is then refused.
+
+### Squads
+
+A session you start and every session started from it, at any level, form a **squad**. The first is its `lead`; each other one has a name of its own in the squad, chosen by the agent or `<cli>-<n>` (`claude-1`, `codex-2`). `lead`, `all`, `owner` and `parent` cannot be chosen. A session alone becomes the lead of a squad of its own when it first starts a session, sends a message, sets its status or claims files. An agent reads, waits for and messages only its own squad, and stops only the sessions that descend from it. That goes by who started a session, not by who uses it now: an agent can stop a session of its squad that you have reopened and are working in.
+
+In the app:
+
+- A session's row (sidebar, drawer, track card) and its card in the Session Overview show `↳ <launcher> · <name in the squad>` for a session another one started, and `⇢ n` for a session of yours that started others.
+- A session's menu has **Open launching session**, **Launched sessions** and, in a squad, **Squad messages**.
+- The Session Overview and the drawers can group by **Launched by**: "<title> and the sessions it started", "Started by <title>", and "Not started by a session" last.
+- On a paired phone, the row has the same `↳` chip, and the session's screen says **Launched by <title>** under its header, which opens that session.
+
+### Messages
+
+Messages are Markdown files, one per message and numbered, in the data folder (`~/.switchboard/squads/<squad>/`), next to `story.md` (the members, their state, status and claimed files, and every message in order), which **Squad messages** opens. The text of a message never goes into a terminal: the recipient gets one line, such as
+
+```
+switchboard: message 0007 from reviewer. Run the read_messages tool.
+```
+
+- **Claude and Codex**: the line is typed into the terminal only when the session is idle (1.5 seconds after it became idle, or after the message if it already was), is not waiting for you, and has no draft of yours in its input; Enter follows 80 ms later. If the session does not start working within 8 seconds, the line is typed once more; then it waits for the next time the session is idle. A draft counts from the first character you type until Enter, Ctrl-C or Ctrl-U, so a draft you deleted by hand holds the line until Enter. If the first line was typed but its Enter was lost, the input can hold the line twice. One line waits per session: a newer one replaces it, and `read_messages` reads them all.
+- **OpenCode**: never typed into its terminal. The line is sent through OpenCode's service as a prompt, only after the service says the session is idle, so a draft does not hold it.
+- **`owner`** wakes no session: you get a notification, "Message for you: <subject>", on the computer and on paired phones.
+- **`all`** wakes every other session of the squad that has the tools. A message to one session without them is refused: "That session does not have Switchboard's tools, so it cannot read messages."
+- **Claimed files** are a note to the squad: a claim is recorded even when another session holds the file (the answer lists the conflicts), and nothing stops an edit.
+
+### Ready-made squads
+
+**New squad…** in a project's menu opens the **New squad** dialog: a **Preset**, the **Goal**, the **Track**, a **CLI** for each member, and **Start squad**.
+
+| Preset | Members |
+|---|---|
+| pair | lead (Claude), reviewer (Codex) |
+| trio | lead (Claude), dev1 (Codex), reviewer (Claude) |
+| star | lead (Claude), dev1 (Claude), dev2 (Codex), reviewer (Codex) |
+
+Any member can run Claude, Codex or OpenCode instead. The sessions start where the project's or the track's sessions start, with the folder's settings, the lead first; the others are recorded as started by the lead, so they are its squad. Each one's first prompt is its role's text with the goal and the squad: the lead splits the goal and gives each developer a task by message, the developers claim the files they edit and report "Done:" to the lead, and the reviewer reviews what it is asked to and edits nothing. That prompt is the text of its role, so it gets no `Task:` line. A squad needs the tools in its folder ("Switchboard's tools are turned off for this folder." otherwise). If a member cannot start, the ones after it do not either; the ones already started keep running, and the app says which one failed. A squad's lead and members count as sessions started by a session: they get the command guard when it is on, and they are refused while herdr-core reconnects. The members use up the lead's limits.
+
+### The command guard (Claude only)
+
+Off by default. When **Hold dangerous commands in Claude sessions started by sessions** is on, each Claude session that a session starts, and every Claude session of a ready-made squad (its lead too), gets a `PreToolUse` hook for the Bash tool, passed with `--settings`; nothing else of its start changes. The hook holds a command that matches a rule, and Claude gets "Switchboard holds this command in sessions started by sessions: <rule>". A session you resume or fork later is your own start, and gets no hook.
+
+- The built-in list (from crew's) holds commands that touch work that is not the session's own in a shared working tree (`git add -A`, `git commit -a` or `--amend`, `git stash`, `restore`, `clean`, `rebase`, `pull`, `merge`, `checkout`, `switch`, `reset`, `git worktree remove`), formatters run over a whole tree, history that cannot be taken back (force pushes, deleting `main` or `master`, `filter-branch`), `kill`, `sudo`, `rm -r` and `find -delete`.
+- Rules of your own replace the list. A line that is not a regular expression is refused when it is saved, and left out by the guard. If the rules cannot be read at all, the guard holds every Bash command.
+- **Codex** has no such hook: Codex does not run a hook passed on its command line, which stays untrusted. Its folder's sandbox and approval policy apply. **OpenCode** has no guard either (no plugin, no rule and no file is added to your OpenCode configuration): its own permissions apply.
+- The hook runs the app's own program as Node (`ELECTRON_RUN_AS_NODE=1`) on a script inside the app, so the app's RunAsNode fuse must stay on. Its command is written for a POSIX shell.
+
+### Claude, Codex and OpenCode
+
+- **Claude** gets the tools through `--mcp-config`: a file of its own in the app's user data folder (`session-mcp/`, readable only by you), with its token, next to the code graph's server when there is one. Nothing is approved in advance: Claude asks for the tools as its permission mode says. A call can last up to 660 seconds. Claude Code's documentation says that in an interactive session a call longer than 2 minutes moves to the background and its result arrives later; this was not tried.
+- **Codex** gets them with `-c mcp_servers.switchboard_evolution.*` options, and its token in an environment variable with a new random name at each start. **All of Switchboard's tools are approved in advance in Codex** (`default_tools_approval_mode="approve"`), even with the approval policy `never`; the code graph's are not. So a Codex session that is read-only and never asks can start a session with the folder's own permissions, which may be wider than its own, and the limits on the number of sessions do not stop that. Turn the tools off for a folder where this matters.
+- **OpenCode** needs OpenCode 2.4.1 or newer, whose service has the `client-mcp` route: otherwise its sessions start as before, without the tools, and the app says once per service "Switchboard's tools need OpenCode 2.4.1 or newer." The other sessions can still start, read, wait for and stop it. See [OpenCode](#opencode) below.
+
+### OpenCode
+
+OpenCode 2 connects its MCP servers to its shared service, not to one session, so a token per session cannot work there. Instead, Switchboard connects to the service itself (`client-mcp`) and offers it the tools; each call carries the id of the OpenCode session that makes it, which tells Switchboard who calls. Switchboard reads the service's registration and password from OpenCode's state folder, keeps the password in memory only, and never starts, stops or replaces the service.
+
+- **The first turn.** With the tools on, a model or an effort chosen, or the code graph to add, the session starts through a small launch script, inside the session's own shell: the script starts the service there if it is not running, and waits up to 3 seconds while the app connects, creates the session, writes Switchboard's instructions into it, and lets it start. With a chosen model or effort it waits up to 10 seconds, and does not open OpenCode without the app ("Switchboard could not set the model for this OpenCode session, so it was not started."). The script is not used on Windows or in WSL, with `--server` or `--standalone` in the custom arguments, below 2.4.1, or when your shell's `opencode` is an alias or a function: then the session starts as before, without the tools. If you have turned OpenCode's service off, the script does not start it, and the session has no tools.
+- **Its name** is `switchboard_evolution`, or `switchboard_evolution_<6 characters>` for a copy of the app with another data folder, so that two copies never take each other's calls. Where your configuration already has a server with that name, Switchboard uses `<name>_app` in that folder. With Code Mode (on by default), the agent reaches the tools through `execute`.
+- **The instructions** are written into each session (an experimental route of OpenCode's), again at each resume, and taken away when the tools are turned off. In the trials, a session that had them kept them in its first system prompt, with a note. Subagents do not get them.
+- **When the tools can be missing for a moment**: at the first turn if the app is late or after an update, and right after OpenCode's service restarts, the model gets "Unknown tool". After a restart it may also repeat an action, `start_session` too; the limits still apply.
+- **Sessions opened outside Switchboard** in the same folder see the tools, but their calls are refused: "This session was not started by Switchboard, so it cannot use these tools." Each folder connected this way takes about 12 MB in the service (one measurement) and stays loaded there.
+- **The accepted risk.** The service has one password for every session, and any command that runs as you can read it. With it, a program could write to another session and have it use the tools, which Switchboard then takes as that session's calls, or connect another server under Switchboard's name. The session's id does not protect against this. Turn the tools off for a folder where this matters.
+- **Project files.** A plugin written into a folder's `.opencode` while any OpenCode session is open there runs at once: that is OpenCode's own behaviour. Once, in a trial, OpenCode 2.4.3 switched a session to one of OpenCode's free models in a project with OpenCode settings of its own; why is not known.
+- **Stop** (the button, and `stop_session`) interrupts the session and its subagents in the service, checks that they stopped, and then closes the terminal: closing OpenCode's terminal alone does not stop its agent. It does not delete sessions, stop the service, or stop the sessions it started with `start_session`. If the stop cannot be confirmed, `stop_session` says "Switchboard could not confirm that this session stopped." Automations the session created are left as they are: the answer says how many are still active, or "not checked". A session started without the launch script is stopped in the service of OpenCode's default state folder. After the app restarts, `stop_session` on an OpenCode session that ended before the restart, or that herdr-core lost, can answer that it stopped while its agent goes on in the service.
+- **States**: only OpenCode's status reports for that session count, and the waits and the messages also ask the service; an error of the service is never taken for idle.
+- **Model and effort** (`provider/model`, and one of the model's variants) are checked with the service first: "OpenCode has no model named "<model>" for this folder. Available: …" or "The model "<model>" has no effort named "<effort>". Available: …".
+- **The code graph.** In a project with the code graph on, an OpenCode session whose configuration has no codebase-memory-mcp gets it too: Switchboard adds the server to the service for that folder (another experimental route), using the CBM the app found, and adds it again after the service restarts and every 5 minutes. The graph belongs to the folder, so the other OpenCode sessions open there see it too. While Switchboard is closed, after a restart of the service or when the folder is unloaded, it is missing until the app opens again. Below 2.4.1, or without the route, the session starts without it and the app logs it once. On a folder's first load the app waits about a second before it adds the server, so the graph can miss the first prompt. A server already in your configuration, yours or one turned off, is never replaced or turned on, and turning the graph off takes away only what this run of the app added.
+
+### Tokens and the port
+
+The server listens on 127.0.0.1 only, at `/mcp`, and refuses a request from a web page (`Origin`) or with another `Host`. Each Claude or Codex session has its own token, renewed at each start or resume; the database keeps only its SHA-256, so a session herdr-core kept running is still known after a restart. A session's token works only while that session is open with the tools on, and only for what its own tools may do. Switchboard adds the server's address to `NO_PROXY` and `no_proxy`, so a proxy in the environment does not see the calls; a proxy set in a project's Claude settings, and macOS's system proxy, were not tried.
+
+The limits of this:
+
+- **Any program that runs as you can read a token**: Claude's in its file, Codex's in the session's environment. Codex also passes the variable to the commands its agent runs, and writes its value into `~/.codex/shell_snapshots/`. A project that decides what Codex runs or reads can expose it too: on Linux, a trusted project's `model_instructions_file = "/proc/self/environ"` sends Codex's whole environment, the token included, to the model.
+- **The port** is chosen at the first start and saved, because sessions that herdr-core keeps running keep its address. If it is taken at the next start, another one is chosen, and the sessions that kept running lose the tools until they are resumed. While Switchboard is closed (or after its server failed to start, or a quit was cancelled late), another program could listen on that port and collect the tokens that kept sessions send; if it frees the port before Switchboard starts again, those tokens still work while their sessions run with the tools on.
+
+### The risk of identical starts
+
+Because a session that an agent starts is started exactly as yours, an agent that can write in a project's folder, even from inside a sandbox, can change a file that a new session then runs outside that sandbox: a hook or a setting in `.claude/` or `.codex/`, an OpenCode plugin, or a `local.env.sh`, which the new session's shell sources before its CLI starts. In Codex, `start_session` is approved in advance, so the agent can do both without asking. These files were a risk before, but a new session needed you, a schedule or the phone to start it. Turn **Let sessions start other sessions** off for a folder where this matters.
+
+### Versions tried, and what was not tried
+
+- The CLIs tried: Claude Code 2.1.332, Codex 0.172.0, and OpenCode 2.4.1 and 2.4.3. These are the versions tried, not the oldest that work. Forks need Claude Code 2.0.73 or newer, because Switchboard chooses a fork's id when it starts it.
+- The CLIs were tried outside the app, in a sandbox and in Linux containers, mostly with a fake local model (Claude Code also with a real one in the first checks; Codex and OpenCode only with fake ones): the tools over HTTP and through OpenCode's service, the tokens, the first prompt and its `Task:` line, the code graph in OpenCode, Stop, states, model and effort. The command guard's hook was tried with Claude Code and the development Electron. Messages, status and claims, worktrees and ready-made squads were tried only with the app's own tests, and nothing was tried in the app itself, in a packaged build (where the guard's script runs from inside the app), with sessions that herdr-core kept running across a restart, or on a phone.
+- **Linux** refuses one argument longer than about 128 KB, so a very long prompt, even under the limit of 100,000 characters, can keep a session from starting.
+- **Windows**: in `cmd.exe` a new line ends the command, so an agent's prompt would be cut after its `Task:` line, and a squad's first prompts after their first line. This comes from reading the code and was not tried. The guard's hook was not tried on Windows, and OpenCode gets no tools there.
 
 ## Project Tasks and Server Logs
 

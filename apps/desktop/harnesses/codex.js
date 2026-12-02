@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const { scanLines } = require('../jsonl-scan');
 const { messageWindowsOf, messageWindowColumns } = require('../message-windows');
+const { SERVER_NAME } = require('../session-mcp-config');
 
 const id = 'codex';
 const label = 'Codex';
@@ -197,6 +198,44 @@ function transcriptPath({ sessionFile }) {
 // with one, so this is the line between what the user said and what the CLI
 // said on their behalf.
 const INJECTED_RE = /^\s*<[a-z_]+>/;
+// The project's AGENTS.md comes without a tag.
+const AGENTS_RE = /^# AGENTS\.md instructions for [^\n]+\n\n<INSTRUCTIONS>/;
+
+/** Would this user message be taken for codex's own text? Only when it does not say who wrote it (userText). */
+function isInjectedText(text) {
+  return INJECTED_RE.test(text) || AGENTS_RE.test(text);
+}
+
+const USER_KIND = 'user.text';
+
+/**
+ * Who wrote each part of a message, as codex 0.172.0 says it: USER_KIND is the
+ * user, and every other kind in a user message is codex itself. Null when the
+ * message does not say it, as in older records.
+ */
+function contentKinds(payload) {
+  const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds;
+  return Array.isArray(kinds) && kinds.every(kind => typeof kind === 'string') ? kinds : null;
+}
+
+/**
+ * What the user wrote in a user message, or null when codex wrote it. The index
+ * and the viewer both ask here, so there is only one rule; `textOf` is how each
+ * of them reads the text of a content. When the kinds do not match the parts,
+ * the whole message is kept: losing what the user wrote is worse than showing
+ * too much.
+ */
+function userText(payload, textOf) {
+  const { content } = payload;
+  const kinds = contentKinds(payload);
+  if (!kinds) {
+    const text = textOf(content);
+    return isInjectedText(text) ? null : text;
+  }
+  if (!kinds.includes(USER_KIND)) return null;
+  const isMatch = Array.isArray(content) && content.length === kinds.length;
+  return textOf(isMatch ? content.filter((_part, i) => kinds[i] === USER_KIND) : content);
+}
 
 /**
  * Is this rollout a sub-agent thread rather than a conversation the user had?
@@ -211,8 +250,7 @@ function isSubagentMeta(payload) {
     || !!payload.agent_nickname;
 }
 
-function messageText(payload) {
-  const content = payload?.content;
+function messageText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
@@ -274,8 +312,8 @@ function readSessionFile(filePath, folder) {
       const role = payload.role;
       if (role !== 'user' && role !== 'assistant') return; // 'developer' is CLI scaffolding
 
-      const text = messageText(payload);
-      if (role === 'user' && INJECTED_RE.test(text)) return;
+      const text = role === 'user' ? userText(payload, messageText) : messageText(payload.content);
+      if (text === null) return;
 
       // Settings, usage records and injected context can be appended when an
       // old thread is opened. Only conversation messages advance its date.
@@ -321,6 +359,11 @@ function partsText(parts) {
   return parts.map(p => (p && typeof p.text === 'string' ? p.text : '')).join('');
 }
 
+/** Is this answer the summary of a compaction? Codex writes it as one, and then at the end of the compaction's message. */
+function isSummary(text, compacted) {
+  return !!text.trim() && typeof compacted.message === 'string' && compacted.message.endsWith(text);
+}
+
 /**
  * A rollout rewritten as the records the JSONL viewer renders.
  *
@@ -329,25 +372,47 @@ function partsText(parts) {
  * tool_use block, its output a tool_result keyed by the same call id, and a
  * reasoning summary a thinking block.
  *
- * Developer-role messages and tag-wrapped user turns are dropped for the same
- * reason readSessionFile drops them — they are the CLI talking to the model,
- * not conversation.
+ * Developer-role messages and what codex wrote in the user's place are dropped
+ * for the same reason readSessionFile drops them — they are the CLI talking to
+ * the model, not conversation. An error that ended a turn is only in an event.
+ *
+ * The viewers do not use two fields, which are for lastMessages
+ * (session-control.js): `isAuthorKnown`, when the message says who wrote it,
+ * and an answer's `isCompactSummary`.
  */
 function toViewerEntries(entries) {
   const out = [];
+  let lastAnswer = null; // when it is the last item of its turn so far
   for (const entry of entries || []) {
-    if (!entry || entry.type !== 'response_item') continue;
-    const p = entry.payload;
+    const p = entry?.payload;
     if (!p) continue;
     const timestamp = entry.timestamp;
+
+    if (entry.type === 'compacted') {
+      if (lastAnswer && isSummary(lastAnswer.message.content[0].text, p)) lastAnswer.isCompactSummary = true;
+      continue;
+    }
+    if (entry.type === 'event_msg') {
+      if (p.type === 'task_started' || p.type === 'task_complete') lastAnswer = null;
+      const text = p.type === 'task_complete' ? p.error?.message : null;
+      if (typeof text === 'string' && text.trim()) {
+        out.push({ type: 'assistant', timestamp, message: { role: 'assistant', content: [{ type: 'text', text }] }, isApiErrorMessage: true });
+      }
+      continue;
+    }
+    if (entry.type !== 'response_item') continue;
+    lastAnswer = null;
 
     if (p.type === 'message') {
       const role = p.role;
       if (role !== 'user' && role !== 'assistant') continue;
-      const text = partsText(p.content);
+      const text = role === 'user' ? userText(p, partsText) : partsText(p.content);
       if (!text) continue;
-      if (role === 'user' && INJECTED_RE.test(text)) continue;
-      out.push({ type: role, timestamp, message: { role, content: [{ type: 'text', text }] } });
+      const message = { role, content: [{ type: 'text', text }] };
+      if (typeof p.id === 'string' && p.id) message.id = p.id;
+      const item = { type: role, timestamp, message, ...(contentKinds(p) && { isAuthorKnown: true }) };
+      out.push(item);
+      if (role === 'assistant') lastAnswer = item;
       continue;
     }
 
@@ -584,6 +649,26 @@ function readModelCatalog() {
 }
 
 /**
+ * What codex's config says of one MCP server, as [key, value]: reached by its
+ * URL, or started as a program. Nothing for one that has neither. A token is
+ * never a value here, only the name of the variable that has it. JSON strings,
+ * numbers and arrays of strings are valid TOML values.
+ */
+function mcpServerSettings({ name, url, command, args, bearerTokenEnvVar, toolTimeoutSec, approvalMode }) {
+  if (typeof url === 'string' && url) {
+    return [
+      ['url', url],
+      ...(bearerTokenEnvVar ? [['bearer_token_env_var', String(bearerTokenEnvVar)]] : []),
+      ...(Number.isFinite(toolTimeoutSec) ? [['tool_timeout_sec', toolTimeoutSec]] : []),
+      // Codex then asks about none of its tools. For Switchboard's own only.
+      ...(name === SERVER_NAME && approvalMode === 'approve' ? [['default_tools_approval_mode', approvalMode]] : []),
+    ];
+  }
+  if (typeof command !== 'string' || !command) return [];
+  return [['command', command], ['args', Array.isArray(args) ? args.map(String) : []]];
+}
+
+/**
  * Argv for the codex binary.
  *
  * `codex resume <id>` accepts the same flags as a fresh launch, so the option
@@ -636,14 +721,14 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
     if (REASONING_EFFORTS.has(options.codexEffort)) {
       args.push('-c', `model_reasoning_effort="${options.codexEffort}"`);
     }
-    // MCP servers for this session only (the project's code graph, when codex
-    // has none of its own: knowledge.js sessionLaunch). JSON strings and
-    // arrays of strings are valid TOML values.
+    // MCP servers for this session only: the project's code graph, when codex
+    // has none of its own (knowledge.js sessionLaunch), and Switchboard's tools
+    // (session-mcp-config.js).
     for (const server of Array.isArray(options.mcpServers) ? options.mcpServers : []) {
-      if (!server || !/^[A-Za-z0-9_-]{1,64}$/.test(String(server.name)) || typeof server.command !== 'string' || !server.command) continue;
-      const serverArgs = Array.isArray(server.args) ? server.args.map(String) : [];
-      args.push('-c', `mcp_servers.${server.name}.command=${JSON.stringify(server.command)}`);
-      args.push('-c', `mcp_servers.${server.name}.args=${JSON.stringify(serverArgs)}`);
+      if (!server || !/^[A-Za-z0-9_-]{1,64}$/.test(String(server.name))) continue;
+      for (const [key, value] of mcpServerSettings(server)) {
+        args.push('-c', `mcp_servers.${server.name}.${key}=${JSON.stringify(value)}`);
+      }
     }
     // --add-dir names extra writable roots, and codex refuses to start when
     // the sandbox cannot grant them ("effective permissions do not allow

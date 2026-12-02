@@ -68,6 +68,8 @@ test('a split keeps CLI, folder, project and track and drops worktree, fork and 
     runtime: 'codex', codexModel: 'gpt-demo', codexSandbox: 'workspace-write', projectId: 'p', trackId: 't',
     worktree: true, worktreeName: 'wt-1', forkFrom: 'S0', resumeExisting: true,
     scheduleId: 'sch-1', unattended: true, initialPrompt: 'Work on the todo', planItem: { line: 3 },
+    // Who launched the session belongs to that launch: a split has no parent.
+    launch: { launchedBy: 'S0', squadId: 'sq', squadName: 'codex-1' },
   };
   // The project a session is launched with can be a whole sidebar folder: only where it goes is kept.
   context.rememberLaunchSpec('S1', { projectPath: APP, projectId: 'p', trackId: 't', projectName: 'Demo', sessions: [{}] }, launched);

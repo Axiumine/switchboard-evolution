@@ -27,7 +27,9 @@
 //     prev is optional cached parser state; harnesses may ignore it.
 //   titleIndexPath()           optional external title-index path
 //   readSessionTitles()        optional Map<sessionId, title> from that index
-//   buildLaunchArgs({ sessionId, isNew, options }) → argv after the binary
+//   buildLaunchArgs({ sessionId, isNew, options, settings }) → argv after the binary
+//     settings (Claude) is the --settings object of a session that another one
+//     started (launched-settings.js), and only main.js sets it.
 //
 // A harness that keeps its sessions in a database rather than one file each
 // (OpenCode) also exports the stamps the indexer would otherwise get from the

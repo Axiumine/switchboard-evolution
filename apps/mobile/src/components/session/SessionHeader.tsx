@@ -5,7 +5,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HeaderButton } from '@/components/HeaderButton';
 import { STATE_COLORS } from '@/components/SessionRow';
-import type { SessionState } from '@/sessions/model';
+import { useOpenSession } from '@/projects/open-session';
+import { launcherOf } from '@/sessions/launches';
+import { sessionTitle, type Session, type SessionState } from '@/sessions/model';
+import { useLaunchIndex } from '@/sessions/useLaunchIndex';
 import { chrome, colors, spacing } from '@/theme';
 
 export type SessionTab = 'chat' | 'terminal';
@@ -52,11 +55,31 @@ export function SegmentedControl({ tab, onChange, waiting, compact, iconsOnly }:
 }
 
 /**
- * A session's header: back, its state dot, title and a subtitle that says
- * what it does, the session actions; under it Chat | Terminal (not for a
- * plain terminal, which has no chat).
+ * "Launched by {title}" under a session's header, when another session
+ * started it: a tap opens that one (in the project's Session tab inside a
+ * project, else on its own screen). Nothing for the others.
  */
-export function SessionHeader({ title, subtitle, state, onMore, tab, onTab, showTabs }: {
+export function LaunchedBy({ session }: { session: Session | undefined }) {
+  const launches = useLaunchIndex();
+  const openSession = useOpenSession();
+  const launcher = session ? launcherOf(session, launches) : null;
+  if (!launcher) return null;
+  const text = `Launched by ${sessionTitle(launcher)}`;
+  return (
+    <Pressable onPress={() => openSession(launcher.sessionId)} style={({ pressed }) => [styles.launched, pressed && styles.launchedPressed]} accessibilityRole="link" accessibilityLabel={text}>
+      <Text style={styles.launchedText} numberOfLines={1}>{text}</Text>
+      <Ionicons name="chevron-forward" size={14} color={colors.textDim} />
+    </Pressable>
+  );
+}
+
+/**
+ * A session's header: back, its state dot, title and a subtitle that says
+ * what it does, the session actions; under it the session that started it,
+ * when another one did, and Chat | Terminal (not for a plain terminal, which
+ * has no chat).
+ */
+export function SessionHeader({ title, subtitle, state, onMore, tab, onTab, showTabs, session }: {
   title: string;
   subtitle: string;
   state: SessionState;
@@ -64,6 +87,8 @@ export function SessionHeader({ title, subtitle, state, onMore, tab, onTab, show
   tab: SessionTab;
   onTab: (tab: SessionTab) => void;
   showTabs: boolean;
+  /** The session shown, for the link to the one that started it. */
+  session?: Session;
 }) {
   const { top } = useSafeAreaInsets();
   const dot = STATE_COLORS[state];
@@ -80,6 +105,7 @@ export function SessionHeader({ title, subtitle, state, onMore, tab, onTab, show
         </View>
         {onMore ? <View style={styles.more}><HeaderButton icon="ellipsis-horizontal" accessibilityLabel="Session actions" onPress={onMore} /></View> : null}
       </View>
+      <LaunchedBy session={session} />
       {showTabs ? (
         <View style={styles.tabs}>
           <SegmentedControl tab={tab} onChange={onTab} waiting={state === 'attention'} />
@@ -99,6 +125,9 @@ const styles = StyleSheet.create({
   subtitle: { color: chrome.header.faint, fontSize: 12, lineHeight: 16 },
   more: { marginStart: spacing.sm },
   tabs: { height: 54, paddingHorizontal: spacing.lg, paddingBottom: 7, justifyContent: 'center' },
+  launched: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 32, paddingHorizontal: spacing.lg },
+  launchedPressed: { backgroundColor: 'rgba(255,255,255,0.05)' },
+  launchedText: { flexShrink: 1, color: colors.accent, fontSize: 13, fontWeight: '600' },
   segments: { height: 40, flexDirection: 'row', backgroundColor: colors.background, borderRadius: 12, padding: 3, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   segmentsCompact: { height: 34, borderRadius: 10 },
   segment: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, borderRadius: 9 },

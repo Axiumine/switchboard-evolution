@@ -75,6 +75,19 @@ test('turns: user and assistant text only, a run of one role as one turn, the la
   assert.deepEqual(turnsFromEntries(entries, 0), []);
 });
 
+test('turns: the pieces of Claude\'s own requests are left out', () => {
+  const blob = (role, text) => ({ type: 'api-request-blob', sessionId: 's', hash: 'ab12', message: { role, content: [{ type: 'text', text }] } });
+  assert.deepEqual(turnsFromEntries([
+    { type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'Add a login page' } },
+    blob('user', 'Add a login page'), blob('system', 'Rules'), blob('assistant', 'An earlier answer'),
+    blob('user', 'The user sent a new message while you were working:\nUse tabs'),
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } },
+    { message: { role: 'user', content: 'A record without a type' } },
+  ], 10), [
+    { role: 'user', text: 'Add a login page' }, { role: 'assistant', text: 'Done.' }, { role: 'user', text: 'A record without a type' },
+  ]);
+});
+
 function fakeDeps(over = {}) {
   const calls = [];
   const hidden = [];

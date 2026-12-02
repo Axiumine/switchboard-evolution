@@ -29,7 +29,7 @@
 const SESSION_LAUNCH_SPECS_KEY = 'sessionLaunchSpecs.v1';
 const SESSION_LAUNCH_SPECS_MAX = 200;
 // Options of one launch only: a split never repeats them.
-const LAUNCH_SPEC_ONE_OFF = ['worktree', 'worktreeName', 'forkFrom', 'resumeExisting', 'scheduleId', 'unattended', 'initialPrompt', 'planItem'];
+const LAUNCH_SPEC_ONE_OFF = ['worktree', 'worktreeName', 'forkFrom', 'resumeExisting', 'scheduleId', 'unattended', 'initialPrompt', 'planItem', 'launch'];
 
 const isLaunchSpecObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 

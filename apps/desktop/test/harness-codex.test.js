@@ -89,6 +89,113 @@ test('injected user turns never become the summary', () => {
   }
 });
 
+test('one rule says what codex wrote in the user\'s place, for the index and the viewer', () => {
+  const texts = {
+    '<environment_context>\n  <cwd>/p</cwd>\n</environment_context>': true,
+    '<recommended_plugins>x</recommended_plugins>': true,
+    '<turn_aborted>\nx': true,
+    '<task>Fix the login</task>': true,
+    ' \n\t<task>Fix the login</task>': true,
+    'Task:\n<task>Fix the login</task>': false,
+    '<Task>Fix the login</Task>': false,
+    '<TASK>Fix the login</TASK>': false,
+    '<task id="1">Fix the login</task>': false,
+    'Fix <task>this</task>': false,
+    'Fix the login': false,
+  };
+  for (const [text, injected] of Object.entries(texts)) {
+    withFixture({ [NAME]: rollout({ cwd: '/p', turns: [['user', text], ['assistant', 'done']] }) }, (dir) => {
+      const file = path.join(dir, NAME);
+      assert.equal(codex.readSessionFile(file, 'f') === null, injected, text);
+      const records = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.deepEqual(codex.toViewerEntries(records).map(e => e.message.content[0].text), injected ? ['done'] : [text, 'done']);
+    });
+  }
+});
+
+// Codex 0.172.0 says who wrote each part of a message. The shapes are the real
+// ones, and the texts are made up.
+const AGENTS_TEXT = '# AGENTS.md instructions for /Users/demo/app\n\n<INSTRUCTIONS>\nBe brief.\n\n</INSTRUCTIONS>';
+const ENVIRONMENT = '<environment_context>\n  <cwd>/Users/demo/app</cwd>\n</environment_context>';
+
+/** A user message with these texts. `kinds` is what it says of them; nothing when it is undefined. */
+function userMessage(texts, kinds, fields = {}) {
+  const content = Array.isArray(texts) ? texts.map(text => ({ type: 'input_text', text })) : texts;
+  const said = kinds === undefined ? {} : { internal_chat_message_metadata_passthrough: {
+    turn_id: 't1', create_time: 1767261600.5, content_item_kinds: kinds, content_item_metadata: [{ provenance: { type: 'user' } }],
+  } };
+  return { timestamp: '2026-01-01T10:00:02.000Z', ordinal: 3, type: 'response_item',
+    payload: { type: 'message', id: 'msg_1', role: 'user', content, ...said, ...fields } };
+}
+
+/** What the index and the viewer make of these records, in a session with one answer. */
+function readBoth(...records) {
+  const all = [
+    { timestamp: '2026-01-01T10:00:00.000Z', type: 'session_meta', payload: { id: ID, cwd: '/Users/demo/app' } },
+    ...records,
+    { timestamp: '2026-01-01T10:00:03.000Z', type: 'response_item', payload: { type: 'message', id: 'msg_2', role: 'assistant',
+      content: [{ type: 'output_text', text: 'Done.' }], internal_chat_message_metadata_passthrough: { turn_id: 't1', content_item_kinds: ['unknown'] } } },
+  ];
+  return withFixture({ [NAME]: all.map(record => JSON.stringify(record)).join('\n') + '\n' }, (dir) => {
+    const row = codex.readSessionFile(path.join(dir, NAME), 'f');
+    const viewer = codex.toViewerEntries(all).map(entry => entry.message.content[0].text);
+    return { title: row && row.summary, count: row && row.messageCount, searched: row && row.textContent, viewer };
+  });
+}
+
+test('who wrote a message is what it says, for the index and the viewer', () => {
+  const codexOwn = { title: null, count: null, searched: null, viewer: ['Done.'] };
+  const typed = (text, searched = text) => ({ title: searched.slice(0, 120), count: 2, searched: `${searched}\nDone.`, viewer: [text, 'Done.'] });
+  for (const text of ['<task>Fix it</task> please', ENVIRONMENT, AGENTS_TEXT, 'Fix it']) {
+    assert.deepEqual(readBoth(userMessage([text], ['user.text'])), typed(text), text);
+    for (const kind of ['environments.environment_context', 'agents_md.instructions', 'skills.selected_skill_instructions', 'generic.turn_aborted', 'shell.user_command', 'unknown', 'User.Text', '']) {
+      assert.deepEqual(readBoth(userMessage([text], [kind])), codexOwn, `${kind}: ${text}`);
+    }
+  }
+  assert.deepEqual(readBoth(userMessage(['Ordinary-looking system instructions'], [])), codexOwn);
+  // In one message, only the parts that a person wrote.
+  const parts = ['agents_md.instructions', 'user.text', 'environments.environment_context', 'user.text'];
+  assert.deepEqual(readBoth(userMessage([AGENTS_TEXT, '<b>Fix', ENVIRONMENT, ' it</b>'], parts)), typed('<b>Fix it</b>', '<b>Fix\n it</b>'));
+  // When they do not match its parts, all of it: what a person wrote must not be lost.
+  for (const kinds of [['user.text', 'environments.environment_context', 'unknown'], ['user.text'], ['unknown', 'unknown', 'user.text']]) {
+    assert.deepEqual(readBoth(userMessage([ENVIRONMENT, 'Fix it'], kinds)), typed(`${ENVIRONMENT}Fix it`, `${ENVIRONMENT}\nFix it`), kinds.join());
+  }
+  assert.deepEqual(readBoth(userMessage([ENVIRONMENT, 'Fix it'], ['unknown'])), codexOwn);
+  assert.deepEqual(readBoth(userMessage('<task>Fix it</task>', ['user.text'])), { ...typed('<task>Fix it</task>') }, 'a text that is not in parts');
+});
+
+test('kinds that are not a list of texts count as missing', () => {
+  const own = { title: null, count: null, searched: null, viewer: ['Done.'] };
+  const damaged = [undefined, null, 'user.text', 7, true, {}, { 0: 'user.text', length: 1 }, [7], [null], ['user.text', 7], [['user.text']]];
+  const read = (text, message) => [readBoth(message([text])), text];
+  const makers = [
+    ...damaged.map(kinds => texts => userMessage(texts, kinds === undefined ? null : kinds)),
+    texts => userMessage(texts),
+    ...[null, 'user.text', 7, [], ['user.text'], {}].map(value => texts => userMessage(texts, undefined, { internal_chat_message_metadata_passthrough: value })),
+  ];
+  for (const message of makers) {
+    for (const text of ['<task>Fix it</task>', ENVIRONMENT, AGENTS_TEXT]) assert.deepEqual(read(text, message)[0], own, text);
+    const { title, count, viewer } = readBoth(message(['Fix it']));
+    assert.deepEqual([title, count, viewer], ['Fix it', 2, ['Fix it', 'Done.']]);
+  }
+});
+
+test('AGENTS.md is never a session\'s title or one of its messages', () => {
+  const expected = { title: 'Fix it', count: 2, searched: 'Fix it\nDone.', viewer: ['Fix it', 'Done.'] };
+  const kinds = ['agents_md.instructions', 'environments.environment_context'];
+  assert.deepEqual(readBoth(userMessage([AGENTS_TEXT, ENVIRONMENT], kinds), userMessage(['Fix it'], ['user.text'])), expected);
+  assert.deepEqual(readBoth(userMessage([AGENTS_TEXT, ENVIRONMENT]), userMessage(['Fix it'])), expected, 'an older one');
+  assert.deepEqual(readBoth(userMessage([AGENTS_TEXT]), userMessage([ENVIRONMENT]), userMessage(['Fix it'])), expected, 'in two messages');
+  // Only its exact start, in an older record.
+  for (const text of [
+    '# AGENTS.md instructions are unclear: what does <INSTRUCTIONS> mean?', '# AGENTS.md instructions for me\n<INSTRUCTIONS>',
+    '# AGENTS.md instructions for \n\n<INSTRUCTIONS>', ` ${AGENTS_TEXT}`, `Read this:\n${AGENTS_TEXT}`, '# AGENTS.md instructions for a\nb\n\n<INSTRUCTIONS>',
+  ]) {
+    assert.deepEqual(readBoth(userMessage([text])).viewer, [text, 'Done.']);
+    assert.equal(readBoth(userMessage([text])).count, 2);
+  }
+});
+
 test('a session with no user turn is skipped', () => {
   // Launched, then abandoned before saying anything — nothing to show.
   withFixture({ [NAME]: rollout({ cwd: '/p', turns: [] }) }, (dir) => {
@@ -656,6 +763,36 @@ test('non-conversation records are skipped, and junk does not throw', () => {
   assert.deepEqual(codex.toViewerEntries([]), []);
 });
 
+test('the error that ended a turn is an answer in the viewer, and not a message in the index', () => {
+  const end = payload => ({ timestamp: '2026-01-01T10:00:04.000Z', ordinal: 9, type: 'event_msg', payload: { type: 'task_complete', turn_id: 't1', last_agent_message: null, ...payload } });
+  const error = { message: '{"error": {"message": "Too long"}}', codex_error_info: 'other' };
+  assert.deepEqual(codex.toViewerEntries([end({ error })]), [{
+    type: 'assistant', timestamp: '2026-01-01T10:00:04.000Z', isApiErrorMessage: true,
+    message: { role: 'assistant', content: [{ type: 'text', text: error.message }] },
+  }]);
+  const typed = userMessage(['Fix it'], ['user.text']);
+  assert.deepEqual(readBoth(typed, end({ error })), { title: 'Fix it', count: 2, searched: 'Fix it\nDone.', viewer: ['Fix it', error.message, 'Done.'] });
+  for (const none of [undefined, null, 'text', {}, { message: '' }, { message: ' ' }, { message: 7 }]) assert.deepEqual(codex.toViewerEntries([end({ error: none })]), []);
+  assert.deepEqual(codex.toViewerEntries([end({ type: 'task_started', error }), { ...end({ error }), type: 'other' }, { type: 'event_msg', payload: null }, { type: 'event_msg', payload: 'task_complete' }]), []);
+});
+
+test('each message has its record\'s id, and what else is new is not shown', () => {
+  const message = (id, role, text) => responseItem({ type: 'message', id, role, content: [{ type: 'text', text }] });
+  const out = codex.toViewerEntries([message('msg_u', 'user', 'Hi'), message('msg_a', 'assistant', 'Hello')]);
+  assert.deepEqual(out.map(entry => entry.message.id), ['msg_u', 'msg_a']);
+  for (const none of [undefined, null, '', 7, {}, ['msg']]) {
+    assert.deepEqual(codex.toViewerEntries([message(none, 'assistant', 'Hello')]), [
+      { type: 'assistant', timestamp: '2026-08-26T10:00:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Hello' }] } },
+    ], 'as it was');
+  }
+  // A summary is still in the viewer, the same as any other answer except for its mark.
+  const summary = message('msg_s', 'assistant', 'All done.');
+  const [plain] = codex.toViewerEntries([summary]);
+  assert.deepEqual(codex.toViewerEntries([summary, { type: 'compacted', payload: { message: 'Summary:\nAll done.' } }]), [{ ...plain, isCompactSummary: true }]);
+  // Nothing else has an id: the phone and the viewer use the ids of tool calls and of whole entries.
+  for (const entry of out) assert.equal('uuid' in entry || 'id' in entry, false);
+});
+
 test('timestamps are carried through for the viewer to show', () => {
   const out = codex.toViewerEntries([
     responseItem({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'x' }] }, '2026-08-26T12:34:56Z'),
@@ -709,4 +846,38 @@ test('MCP servers for one session become -c overrides with TOML values, and odd 
     'mcp_servers.codebase-memory-mcp.command="/opt/cbm/codebase-memory-mcp"',
     'mcp_servers.codebase-memory-mcp.args=["--tool-profile=scout"]',
   ]);
+});
+
+test('an MCP server with a URL gets its address, the variable with its token, its timeout and its approval mode', () => {
+  const codexHarness = require('../harnesses/codex');
+  const overridesOf = (mcpServers, rest = {}) => codexHarness.buildLaunchArgs({ sessionId: 'x', isNew: true, options: { mcpServers }, ...rest })
+    .filter((a, i, args) => args[i - 1] === '-c' && a.startsWith('mcp_servers.'));
+  const switchboard = {
+    name: 'switchboard_evolution', url: 'http://127.0.0.1:47000/mcp', bearerTokenEnvVar: 'SWITCHBOARD_MCP_TOKEN', toolTimeoutSec: 660, approvalMode: 'approve',
+  };
+  const graph = { name: 'codebase-memory-mcp', command: '/opt/cbm/codebase-memory-mcp', args: [] };
+  const expected = [
+    'mcp_servers.switchboard_evolution.url="http://127.0.0.1:47000/mcp"',
+    'mcp_servers.switchboard_evolution.bearer_token_env_var="SWITCHBOARD_MCP_TOKEN"',
+    'mcp_servers.switchboard_evolution.tool_timeout_sec=660',
+    'mcp_servers.switchboard_evolution.default_tools_approval_mode="approve"',
+  ];
+  assert.deepEqual(overridesOf([graph, switchboard]), [
+    'mcp_servers.codebase-memory-mcp.command="/opt/cbm/codebase-memory-mcp"',
+    'mcp_servers.codebase-memory-mcp.args=[]',
+    ...expected,
+  ], 'the graph has no approval mode, and switchboard no command');
+  assert.deepEqual(overridesOf([switchboard], { isNew: false }), expected, 'a resumed session');
+  assert.deepEqual(overridesOf([{ name: 'plain', url: 'http://127.0.0.1:1/mcp' }]), ['mcp_servers.plain.url="http://127.0.0.1:1/mcp"']);
+  assert.deepEqual(overridesOf([
+    { ...switchboard, name: 'bad name]' }, { ...switchboard, url: '' }, { ...switchboard, url: 7 }, { name: 'nothing' },
+  ]), [], 'odd names and servers without an address are left out');
+  // Pre-approved tools are for switchboard alone.
+  // Not the graph's, nor one of the user's, whatever it is called.
+  for (const name of ['other', 'switchboard', 'switchboard-evolution', 'Switchboard_Evolution', 'switchboard_evolution2']) {
+    assert.ok(!overridesOf([{ ...graph, approvalMode: 'approve' }, { ...switchboard, name }]).some(a => a.includes('approval')), name);
+  }
+  for (const approvalMode of ['auto', 'never', true, undefined]) {
+    assert.deepEqual(overridesOf([{ ...switchboard, approvalMode }]), expected.slice(0, 3), String(approvalMode));
+  }
 });

@@ -317,6 +317,18 @@ db.exec(`
   // A pinned session's place among its project's pinned ones, from a drag
   // (pinned-order.js). Null until the first drag, and again once unpinned.
   if (!cols.has('pinRank')) db.exec('ALTER TABLE session_meta ADD COLUMN pinRank INTEGER');
+  // The session that launched this one, and the squad it was launched into
+  // (session-control.js). controlTokenHash is the hash of the secret the
+  // session's tools authenticate with; the secret itself is never stored, and
+  // the hash never leaves the main process.
+  if (!cols.has('launchedBy')) db.exec('ALTER TABLE session_meta ADD COLUMN launchedBy TEXT');
+  if (!cols.has('squadId')) db.exec('ALTER TABLE session_meta ADD COLUMN squadId TEXT');
+  if (!cols.has('squadName')) db.exec('ALTER TABLE session_meta ADD COLUMN squadName TEXT');
+  if (!cols.has('controlTokenHash')) db.exec('ALTER TABLE session_meta ADD COLUMN controlTokenHash TEXT');
+  // 1 while an OpenCode session has Switchboard's instructions in OpenCode
+  // (opencode-tools.js): only such a session is asked to drop them when it is
+  // resumed with the tools off. Keyed by OpenCode's own id.
+  if (!cols.has('opencodeText')) db.exec('ALTER TABLE session_meta ADD COLUMN opencodeText INTEGER');
 }
 {
   // Sessions pinned before tints existed, or by an older Switchboard sharing
@@ -571,6 +583,33 @@ const stmts = {
     INSERT INTO session_meta (sessionId, projectId, trackId) VALUES (?, ?, ?)
     ON CONFLICT(sessionId) DO UPDATE SET projectId = excluded.projectId, trackId = excluded.trackId
   `),
+  // Who launched a session and its squad. Only these columns are written, so
+  // the name, the star and the filing stay.
+  launchSet: db.prepare(`
+    INSERT INTO session_meta (sessionId, launchedBy, squadId, squadName) VALUES (?, ?, ?, ?)
+    ON CONFLICT(sessionId) DO UPDATE SET launchedBy = excluded.launchedBy, squadId = excluded.squadId, squadName = excluded.squadName
+  `),
+  tokenHashSet: db.prepare(`
+    INSERT INTO session_meta (sessionId, controlTokenHash) VALUES (?, ?)
+    ON CONFLICT(sessionId) DO UPDATE SET controlTokenHash = excluded.controlTokenHash
+  `),
+  tokenHashOwner: db.prepare('SELECT sessionId FROM session_meta WHERE controlTokenHash = ?'),
+  opencodeTextSet: db.prepare(`
+    INSERT INTO session_meta (sessionId, opencodeText) VALUES (?, 1)
+    ON CONFLICT(sessionId) DO UPDATE SET opencodeText = 1
+  `),
+  opencodeTextClear: db.prepare('UPDATE session_meta SET opencodeText = NULL WHERE sessionId = ?'),
+  tokenHashClear: db.prepare('UPDATE session_meta SET controlTokenHash = NULL WHERE controlTokenHash = ?'),
+  tokenHashClearAll: db.prepare('UPDATE session_meta SET controlTokenHash = NULL WHERE controlTokenHash IS NOT NULL'),
+  launchMove: db.prepare(`
+    INSERT INTO session_meta (sessionId, launchedBy, squadId, squadName, controlTokenHash) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(sessionId) DO UPDATE SET launchedBy = excluded.launchedBy, squadId = excluded.squadId,
+      squadName = excluded.squadName, controlTokenHash = excluded.controlTokenHash
+  `),
+  launchClear: db.prepare('UPDATE session_meta SET launchedBy = NULL, squadId = NULL, squadName = NULL, controlTokenHash = NULL WHERE sessionId = ?'),
+  launchChildrenRekey: db.prepare('UPDATE session_meta SET launchedBy = ? WHERE launchedBy = ?'),
+  launchCount: db.prepare('SELECT COUNT(*) AS n FROM session_meta WHERE launchedBy = ?'),
+  squadMembers: db.prepare('SELECT sessionId, squadName, launchedBy FROM session_meta WHERE squadId = ? ORDER BY rowid'),
   assignmentClearProject: db.prepare('UPDATE session_meta SET projectId = NULL, trackId = NULL WHERE projectId = ?'),
   assignmentClearTrack: db.prepare('UPDATE session_meta SET trackId = NULL WHERE trackId = ?'),
   // Plan links
@@ -1047,6 +1086,62 @@ function rekeyScheduleSession(fromId, toId) {
   rekeyScheduleSessionTx(fromId, toId);
 }
 
+function setSessionLaunch(sessionId, { launchedBy, squadId, squadName } = {}) {
+  stmts.launchSet.run(sessionId, launchedBy || null, squadId || null, squadName || null);
+}
+
+function setControlTokenHash(sessionId, hash) {
+  stmts.tokenHashSet.run(sessionId, hash || null);
+}
+
+/** The session a token hash belongs to, or null. An empty hash belongs to nobody. */
+function sessionIdForTokenHash(hash) {
+  if (!hash) return null;
+  return stmts.tokenHashOwner.get(hash)?.sessionId || null;
+}
+
+/** One token stops working, whatever its session's id is by now. */
+function clearControlTokenHash(hash) {
+  if (hash) stmts.tokenHashClear.run(hash);
+}
+
+/** Every token stops working, until its session gets a new one. */
+function clearControlTokenHashes() {
+  stmts.tokenHashClearAll.run();
+}
+
+/** Whether an OpenCode session has Switchboard's instructions (opencode-tools.js). Only this column is written. */
+function setOpencodeText(sessionId, written) {
+  if (written) stmts.opencodeTextSet.run(sessionId);
+  else stmts.opencodeTextClear.run(sessionId);
+}
+
+// A session whose id changes (codex learns its real id late; claude forks or
+// accepts a plan) keeps who launched it, its squad and its token, and the
+// sessions it launched keep pointing at it. The values move, never copy, so a
+// token hash is on one row only.
+const rekeySessionLaunchTx = db.transaction((fromId, toId) => {
+  const row = stmts.get.get(fromId);
+  if (row && (row.launchedBy || row.squadId || row.squadName || row.controlTokenHash)) {
+    stmts.launchMove.run(toId, row.launchedBy, row.squadId, row.squadName, row.controlTokenHash);
+    stmts.launchClear.run(fromId);
+  }
+  stmts.launchChildrenRekey.run(toId, fromId);
+});
+
+function rekeySessionLaunch(fromId, toId) {
+  if (fromId === toId) return;
+  rekeySessionLaunchTx(fromId, toId);
+}
+
+function countLaunchedBy(sessionId) {
+  return stmts.launchCount.get(sessionId).n;
+}
+
+function squadMembers(squadId) {
+  return stmts.squadMembers.all(squadId);
+}
+
 function setSessionAssignment(sessionId, projectId, trackId) {
   stmts.assignmentSet.run(sessionId, projectId || null, trackId || null);
 }
@@ -1095,6 +1190,8 @@ module.exports = {
   getImportedScheduleFiles, importLegacySchedule,
   recordScheduleRun, rekeyScheduleSession,
   setSessionAssignment, copySessionAssignment, moveSessionAssignment,
+  setSessionLaunch, setControlTokenHash, sessionIdForTokenHash, clearControlTokenHash, clearControlTokenHashes, rekeySessionLaunch, countLaunchedBy, squadMembers,
+  setOpencodeText,
   insertPlanLink, listPlanLinks, rekeyPlanLinks,
   closeDb,
   DATA_DIR,

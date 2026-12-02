@@ -27,6 +27,7 @@ import { groupProjects, projectRowStats, projectSessions, rollupState, type Proj
 import { openSessionFromTabs } from '@/projects/open-session';
 import { useSessionMemory } from '@/processes/session-memory';
 import { act, useMinute, useProjectPlan, useProjectTree } from '@/projects/queries';
+import { launchIndex, launchLabel } from '@/sessions/launches';
 import { relativeTime, rowState, type Folder, type Session } from '@/sessions/model';
 import { isLive, projectSearchResults, runningAmong } from '@/sessions/search-stop';
 import { useSessionSearch } from '@/sessions/useSessionSearch';
@@ -73,6 +74,8 @@ export default function ProjectsScreen() {
   // The folders of the Sessions tab, for the sessions no project claims.
   const folders = useQuery({ queryKey: ['projects'], queryFn: () => request<Folder[]>('get-projects', [false]), enabled: online });
   const otherAll = useMemo(() => sessionsWithoutProject(folders.data || [], projects), [folders.data, projects]);
+  // Who started each session, when another session did.
+  const launches = useMemo(() => launchIndex(folders.data || []), [folders.data]);
   // Archived sessions come with the full tree, read only while a drawer is open.
   const anyDrawer = Object.keys(ui.expanded).length > 0 || Object.values(ui.searchOverride).some(Boolean);
   const treeAll = useQuery({
@@ -201,6 +204,7 @@ export default function ProjectsScreen() {
             onPress={(session) => openSession(session, item.project)}
             onLongPress={setActionsFor}
             handle={ordered}
+            launch={launchLabel(item.session, launches)}
           />
         );
         if (!ordered || !item.project) return row;
@@ -234,6 +238,7 @@ export default function ProjectsScreen() {
               onPress={(session) => openSession(session, item.project)}
               onLongPress={setActionsFor}
               onLeaveOut={(session) => leaveOut({ sessionId: session.sessionId })}
+              launch={launchLabel(item.session, launches)}
             />
           </View>
         );

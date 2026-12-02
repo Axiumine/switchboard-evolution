@@ -174,9 +174,9 @@ test('resume with config shows and passes the settings of the CLI that wrote the
   assert.equal(options.chrome, undefined);
 });
 
-test('OpenCode offers auto-approve and the common launch prefix, not extra directories', () => {
+test('OpenCode offers auto-approve, its model and effort, and the common launch prefix, not extra directories', () => {
   const keys = SessionConfig.fieldsFor('opencode').map(f => f.key);
-  assert.deepEqual(keys, ['dangerouslySkipPermissions', 'preLaunchCmd']);
+  assert.deepEqual(keys, ['dangerouslySkipPermissions', 'opencodeModel', 'opencodeEffort', 'preLaunchCmd']);
   const auto = SessionConfig.fieldsFor('opencode')[0];
   assert.equal(auto.type, 'boolean');
   assert.ok(!auto.hidden, 'shown in the form');
@@ -185,5 +185,22 @@ test('OpenCode offers auto-approve and the common launch prefix, not extra direc
   assert.ok(SessionConfig.fieldsFor('claude').some(f => f.key === 'addDirs'));
   assert.throws(() => SessionConfig.normalizeOverrides('opencode', { addDirs: '/x' }), /Unsupported/);
   assert.deepEqual(SessionConfig.resolveOptions('opencode', { dangerouslySkipPermissions: true, addDirs: '/x', codexModel: 'm' }, {}),
-    { dangerouslySkipPermissions: true, preLaunchCmd: '' });
+    { dangerouslySkipPermissions: true, opencodeModel: '', opencodeEffort: '', preLaunchCmd: '' });
+});
+
+test("OpenCode's model and effort are options of its own, blank for OpenCode's default, as text", () => {
+  const fields = Object.fromEntries(SessionConfig.fieldsFor('opencode').map(field => [field.key, field]));
+  assert.deepEqual(Object.keys(fields), ['dangerouslySkipPermissions', 'opencodeModel', 'opencodeEffort', 'preLaunchCmd']);
+  for (const key of ['opencodeModel', 'opencodeEffort']) {
+    assert.equal(fields[key].type, 'text', key);
+    assert.equal(fields[key].default, '', key);
+    assert.equal(fields[key].more, true, `${key} waits behind More options`);
+  }
+  assert.deepEqual(SessionConfig.resolveOptions('opencode', {}, {}), { dangerouslySkipPermissions: false, opencodeModel: '', opencodeEffort: '', preLaunchCmd: '' });
+  assert.deepEqual(SessionConfig.normalizeOverrides('opencode', { opencodeModel: ' openrouter/meta/llama-3 ', opencodeEffort: 'high' }),
+    { opencodeModel: 'openrouter/meta/llama-3', opencodeEffort: 'high' });
+  assert.throws(() => SessionConfig.normalizeOverrides('opencode', { opencodeModel: 'p/m\nx' }), /single line/);
+  // Claude's and Codex's model fields are not OpenCode's.
+  assert.throws(() => SessionConfig.normalizeOverrides('opencode', { model: 'opus' }), /Unsupported/);
+  assert.throws(() => SessionConfig.normalizeOverrides('claude', { opencodeModel: 'p/m' }), /Unsupported/);
 });

@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { StringDecoder } = require('string_decoder');
+const { tokensIn, withoutSecrets } = require('./session-mcp-config');
 
 const KIND = { DATA: 0, CREDIT: 1, CLOSE: 2, RESIZE: 3, FOCUS: 4, FACTS: 5, AUTOMATIC_INPUT: 6 };
 const GENERATION = 1;
@@ -105,27 +106,119 @@ function frameBytes(channel, kind, payload = Buffer.alloc(0)) {
   return Buffer.concat([head, payload]);
 }
 
+/** A part of an error with each of its texts and names cleaned, at any depth. */
+function cleanPart(part, clean) {
+  if (typeof part === 'string') return clean(part);
+  if (Array.isArray(part)) return part.map(inside => cleanPart(inside, clean));
+  if (!part || typeof part !== 'object') return part;
+  return Object.fromEntries(Object.entries(part).map(([name, value]) => [clean(name), cleanPart(value, clean)]));
+}
+
+/**
+ * The error of an answer. It may quote a terminal's environment and labels, and
+ * is logged and shown: no token, or hash of one, may be in it. `clean` takes
+ * them out part by part, because in the JSON text it could break an escape.
+ */
+function answerError(said, clean) {
+  try {
+    const error = cleanPart(said, clean);
+    return Object.assign(new Error(error.message || 'hc error'), { kind: error.data?.kind, data: error.data });
+  } catch { // too deep, or a message that cannot become text
+    return new Error("herdr-core's error could not be read");
+  }
+}
+
+/** For an answer that cannot be read. It may have been a success: the core may have done what was asked. */
+function unreadableAnswer() {
+  return Object.assign(new Error("herdr-core's answer could not be read"), { sent: true });
+}
+
+/** The object that a message is, or null when it cannot be parsed or is something else. */
+function parseMessage(text) {
+  try {
+    const msg = JSON.parse(text);
+    return typeof msg === 'object' && !Array.isArray(msg) ? msg : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What comes after `"name":` in a message that cannot be parsed, or ''. Only a
+ * name of the message itself counts, not one in a text, an object or a list in it.
+ */
+function afterName(text, name) {
+  let depth = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    if (text[at] === '{' || text[at] === '[') depth += 1;
+    else if (text[at] === '}' || text[at] === ']') depth -= 1;
+    else if (text[at] === '"') {
+      const start = at + 1;
+      for (at = start; at < text.length && text[at] !== '"'; at += 1) if (text[at] === '\\') at += 1;
+      const value = depth === 1 && text.slice(start, at) === name && /^"\s*:\s*(\S.*)/.exec(text.slice(at, at + 100));
+      if (value) return value[1];
+    }
+  }
+  return '';
+}
+
+/** The id in a message that cannot be parsed, or undefined. It must be complete: a part of it is another call's. */
+function readId(text) {
+  const id = /^\d+(?=\s*[,}])/.exec(afterName(text, 'id'));
+  return id ? Number(id[0]) : undefined;
+}
+
 /**
  * One connection. `input`/`output` are the core's stdin/stdout (a child
- * process by default; tests pass streams). Emits 'notification' and 'close'.
+ * process by default; tests pass streams). `readError` returns an error safe to show. Emits 'notification' and 'close'.
  */
-function createWire({ input, output, onClose = () => {} }) {
+function createWire({ input, output, onClose = () => {}, readError = error => answerError(error, withoutSecrets) }) {
   const ev = new EventEmitter();
   const pending = new Map();
   const listeners = new Map();
   const backlog = new Map();
+  // How many answers did not say whose they were, and the calls that waited when they came.
+  let ownerless = 0;
+  const maybeOwners = new Set();
   let nextId = 1;
   let framed = false;
   let closed = false;
   let buf = Buffer.alloc(0);
 
-  function deliver(msg) {
-    if (msg.id !== undefined && msg.id !== null && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(Object.assign(new Error(msg.error.message || 'hc error'), { kind: msg.error.data?.kind, data: msg.error.data }));
+  /** Take a call that is over off the list. */
+  function take(id) {
+    const call = pending.get(id);
+    pending.delete(id);
+    maybeOwners.delete(id);
+    return call;
+  }
+
+  /** Once only as many calls are left as there are answers without an owner, they are theirs. */
+  function settleOwners() {
+    if (maybeOwners.size > ownerless) return;
+    ownerless = 0;
+    for (const id of [...maybeOwners]) take(id).reject(unreadableAnswer());
+  }
+
+  /** Whatever a message holds, its own call ends, and nothing else does. */
+  function receive(text) {
+    const msg = parseMessage(text);
+    // The reply to hello {framed: true} is the last plain line.
+    if (msg?.result?.framed) framed = true;
+    const id = msg ? msg.id : readId(text);
+    if (pending.has(id)) {
+      const { resolve, reject } = take(id);
+      if (!msg) reject(unreadableAnswer());
+      else if (msg.error) reject(readError(msg.error));
       else resolve(msg.result);
-    } else if (msg.method) ev.emit('notification', msg);
+      settleOwners();
+    } else if (msg) {
+      if (msg.method) ev.emit('notification', msg);
+    } else if (id === undefined && !afterName(text, 'method')) {
+      ownerless += 1;
+      for (const waiting of pending.keys()) maybeOwners.add(waiting);
+      settleOwners();
+    }
   }
 
   output.on('data', (chunk) => {
@@ -136,12 +229,7 @@ function createWire({ input, output, onClose = () => {} }) {
         if (nl < 0) return;
         const line = buf.subarray(0, nl).toString('utf8').trim();
         buf = buf.subarray(nl + 1);
-        if (!line) continue;
-        let msg;
-        try { msg = JSON.parse(line); } catch { continue; }
-        // The reply to hello {framed: true} is the last plain line.
-        if (msg.result && msg.result.framed) framed = true;
-        deliver(msg);
+        if (line.startsWith('{')) receive(line); // any other line is not a message
         continue;
       }
       if (buf.length < 9) return;
@@ -152,7 +240,7 @@ function createWire({ input, output, onClose = () => {} }) {
       const payload = Buffer.from(buf.subarray(9, 9 + len));
       buf = buf.subarray(9 + len);
       if (channel === 0 && kind === KIND.DATA) {
-        try { deliver(JSON.parse(payload.toString('utf8'))); } catch {}
+        try { receive(payload.toString('utf8')); } catch {}
         continue;
       }
       // A stream's first frames come in the same read as the attach reply,
@@ -169,8 +257,10 @@ function createWire({ input, output, onClose = () => {} }) {
   const finish = (reason) => {
     if (closed) return;
     closed = true;
-    for (const { reject } of pending.values()) reject(Object.assign(new Error('hc connection closed'), { kind: 'disconnected' }));
+    // These were sent: the core may have done what they ask.
+    for (const { reject } of pending.values()) reject(Object.assign(new Error('hc connection closed'), { kind: 'disconnected', sent: true }));
     pending.clear();
+    maybeOwners.clear();
     onClose(reason);
     ev.emit('close', reason);
   };
@@ -195,7 +285,7 @@ function createWire({ input, output, onClose = () => {} }) {
           if (framed) input.write(frameBytes(0, KIND.DATA, Buffer.from(text, 'utf8')));
           else input.write(text + '\n');
         } catch (err) {
-          pending.delete(id);
+          take(id);
           reject(err);
         }
       });
@@ -237,6 +327,7 @@ class HcPty {
     this._decoder = new StringDecoder('utf8');
     this._exited = false;
     this._detached = false;
+    this._wasAttached = false;
     this._killWhenStarted = false;
   }
 
@@ -300,11 +391,13 @@ class HcPty {
     this._engine._call('terminal.label', { terminal: this.address, labels: sent }).catch(() => {});
   }
 
+  /** `resumed`: by a reconnection, after a drop. It is part of it, so it cannot wait for it to end. */
   async _attach({ history = 0, resumed = false } = {}) {
     const result = await this._engine._call('terminal.attach', {
       terminal: this.address, cols: this.cols, rows: this.rows, history, resumed,
-    });
+    }, { wait: !resumed });
     if (this._detached) { this._engine._wire().closeChannel(result.channel); return; }
+    this._wasAttached = true;
     this.channel = result.channel;
     if (result.terminal?.pid) this.pid = result.terminal.pid;
     if (result.terminal?.foreground?.name) this._foreground = result.terminal.foreground.name;
@@ -330,25 +423,44 @@ class HcPty {
     }
   }
 
-  _finish({ exit_code: exitCode = null, signal = null } = {}) {
+  /**
+   * The end, for Switchboard. `lost` when the program may go on in hc, out of
+   * reach until the next start: what it uses must stay.
+   */
+  _finish({ exit_code: exitCode = null, signal = null, lost = false } = {}) {
     if (this._exited) return;
     this._exited = true;
     this._engine._forget(this);
     const tail = this._decoder.end();
     if (tail) this._emitData(tail);
     // node-pty reports a signal kill as exitCode 0 plus the signal.
-    const info = { exitCode: exitCode ?? 0, signal: signal ?? undefined };
+    const info = { exitCode: exitCode ?? 0, signal: signal ?? undefined, ...(lost && { lost }) };
     for (const fn of [...this._exitListeners]) fn(info);
   }
 
   _failStart(err) {
     const message = `\r\n\x1b[31mSwitchboard could not start this terminal in herdr-core: ${err.message}\x1b[0m\r\n`;
     this._emitData(message);
-    this._finish({ exit_code: 1 });
+    // With an address, the program was started. Then it is over only if hc no longer has it.
+    const lost = this.address ? err.kind !== 'not_found' : !!err.sent;
+    this._finish({ exit_code: 1, lost });
   }
 }
 
 // --- The engine ---
+
+/** The error of a start whose environment had a token, as it can be shown: only what the app uses of it. */
+function startError(err, clean) {
+  return Object.assign(new Error(clean(err.message)), { kind: err.kind, sent: err.sent });
+}
+
+/**
+ * Is a listed terminal's program known to be over? Only these words are known
+ * to mean it. A program with any other state or reason, or none, may be running.
+ */
+function hasEnded(record) {
+  return record?.state === 'finished' && (!record.reason || record.reason === 'killed');
+}
 
 /**
  * Start a connection to Switchboard's hc session. `connect` makes the stdio
@@ -356,12 +468,50 @@ class HcPty {
  * cannot be reached or speaks another protocol generation.
  */
 async function createHcEngine({ binary, env, log = console, connect } = {}) {
+  // Every token a terminal was started with: the core may quote it at any time, also once its program has ended.
+  const tokens = new Set();
+  const clean = text => withoutSecrets(text, tokens);
+  // The first inventory determines whether this core kept terminals from an
+  // earlier app process. Their credentials cannot be recovered for redaction.
+  const launched = new Map(); // address -> credential hash of a launch by this engine
+  const withheld = 'herdr-core diagnostic withheld';
+  function readError(error, trust) {
+    if (trust.known) return answerError(error, clean);
+    const safe = new Error(withheld);
+    // The engine uses this protocol value to distinguish ended terminals.
+    if (error?.data?.kind === 'not_found') safe.kind = 'not_found';
+    return safe;
+  }
   const open = connect || (() => {
     const child = spawn(binary, ['connect'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-    child.stderr.on('data', d => log.warn?.(`[hc] ${String(d).trim()}`));
     child.on('error', err => log.error?.('[hc] connect failed', err));
-    return { input: child.stdin, output: child.stdout, kill: () => child.kill() };
+    return { input: child.stdin, output: child.stdout, stderr: child.stderr, kill: () => child.kill() };
   });
+  function readDiagnostics(stderr, trust) {
+    // A diagnostic can arrive in several writes. Clean whole lines and discard
+    // oversized ones rather than logging an incomplete credential.
+    let pending = '';
+    let oversized = false;
+    let privateLine = false;
+    function finishLine() {
+      if (oversized) log.warn?.('[hc] oversized diagnostic omitted');
+      else if (pending.trim()) log.warn?.(`[hc] ${privateLine || !trust.known ? withheld : clean(pending).trim()}`);
+      pending = '';
+      oversized = false;
+      privateLine = false;
+    }
+    stderr.setEncoding('utf8');
+    stderr.on('data', chunk => {
+      const lines = chunk.split('\n');
+      for (const [i, part] of lines.entries()) {
+        if (i) finishLine();
+        if (part && !trust.known) privateLine = true;
+        if (pending.length + part.length > 65536) oversized = true;
+        if (!oversized) pending += part;
+      }
+    });
+    stderr.on('end', finishLine);
+  }
 
   const live = new Map(); // address -> HcPty
   let wire = null;
@@ -369,19 +519,46 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
   let closing = false;
   let reconnecting = null;
   let info = null;
+  let listed = null; // what the last terminal.list answered, whatever it is
 
+  let inventory;
   async function dial() {
+    const replacing = !!wire;
+    const trust = { known: false };
     conn = open();
-    const next = createWire({ input: conn.input, output: conn.output, onClose: () => onDrop(next) });
+    if (conn.stderr) readDiagnostics(conn.stderr, trust);
+    const next = createWire({ input: conn.input, output: conn.output, readError: error => readError(error, trust), onClose: () => onDrop(next) });
+    let first = true;
+    let sawUnknown = false;
+    function observe(records) {
+      if (!Array.isArray(records) || !records.every(record => {
+        // A terminal this engine started without a token is stored as null.
+        return launched.has(record?.address) && launched.get(record.address) === (record.labels?.tokenHash ?? null);
+      })) sawUnknown = true;
+      if (sawUnknown) trust.known = false;
+    }
+    inventory = async () => {
+      const initial = first;
+      first = false;
+      const result = await next.call('terminal.list', { labels: { app: APP_LABEL } });
+      observe(result?.terminals);
+      if (initial && !sawUnknown) trust.known = true;
+      return result;
+    };
     wire = next;
     const hello = await next.hello();
     if (hello.generation !== GENERATION) {
       next.end();
-      throw new Error(`hc speaks protocol generation ${hello.generation}, Switchboard speaks ${GENERATION}`);
+      const generation = Number.isSafeInteger(hello.generation) ? hello.generation : 'unknown';
+      throw new Error(`hc speaks protocol generation ${generation}, Switchboard speaks ${GENERATION}`);
     }
     info = { version: hello.core?.version || null };
     const sub = await next.call('events.subscribe', { labels: { app: APP_LABEL } });
+    observe(sub.terminals);
     for (const record of sub.terminals || []) applyRecord(record);
+    if (replacing) {
+      try { await inventory(); } catch { /* Continue reattaching with private diagnostics. */ }
+    }
     if (sub.channel !== null && sub.channel !== undefined) {
       const decoder = new StringDecoder('utf8');
       let pendingText = '';
@@ -418,8 +595,10 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
     else if (type === 'removed') pty._finish({});
   }
 
+  // A drop during a reconnection is for that one to deal with. Another one next
+  // to it would connect too, and attach every terminal a second time.
   function onDrop(dropped) {
-    if (closing || dropped !== wire) return;
+    if (closing || reconnecting || dropped !== wire) return;
     log.warn?.('[hc] connection lost; reconnecting');
     reconnecting = reconnect();
   }
@@ -430,11 +609,20 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
       if (closing) return;
       try {
         await dial();
-        for (const pty of [...live.values()]) {
-          pty.channel = null;
+        // A terminal not attached yet is left out: its first attach waits for this to end.
+        const attached = [...live.values()].filter(pty => pty._wasAttached);
+        // All at once: on this connection, an old number may be another terminal's.
+        for (const pty of attached) pty.channel = null;
+        for (const pty of attached) {
           await pty._attach({ resumed: true }).catch(err => {
             if (err.kind === 'not_found') pty._finish({});
           });
+        }
+        if (closing) return;
+        if (wire.closed) {
+          // It had connected, so this is a new drop: the tries start over, and what waits goes on waiting.
+          log.warn?.('[hc] connection lost; reconnecting');
+          return reconnect();
         }
         log.info?.('[hc] reconnected');
         reconnecting = null;
@@ -444,24 +632,29 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
       }
     }
     // hc is gone for good: whatever it ran is out of reach.
-    for (const pty of [...live.values()]) pty._finish({});
+    for (const pty of [...live.values()]) pty._finish({ lost: true });
   }
 
   await dial();
 
   const engine = {
     get version() { return info?.version; },
+    /** Would a request made now be sent without waiting for a reconnection? A drop not noticed yet does not show. */
+    isConnected: () => !reconnecting && !wire.closed,
     _wire: () => wire,
-    _call: async (method, params) => {
-      if (reconnecting) await reconnecting;
+    _call: async (method, params, { wait = true } = {}) => {
+      if (reconnecting && wait) await reconnecting;
       return wire.call(method, params);
     },
     _forget: (pty) => { if (pty.address && live.get(pty.address) === pty) live.delete(pty.address); },
 
     /** Start a program in a new hc terminal; returns at once, like node-pty. */
-    spawn(file, args, { cwd, env: termEnv = {}, cols = 120, rows = 30, labels = {} } = {}) {
+    spawn(file, args, { cwd, env: termEnv = {}, cols = 120, rows = 30, labels = {}, privateToken } = {}) {
       const allLabels = { app: APP_LABEL, ...Object.fromEntries(Object.entries(labels).filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => [k, String(v)])) };
       const pty = new HcPty(engine, { cols, rows, labels: allLabels });
+      const ownTokens = tokensIn(termEnv);
+      if (privateToken) ownTokens.push(privateToken);
+      for (const token of ownTokens) tokens.add(token); // before anything is sent
       (async () => {
         // Labels added right after spawn (e.g. by relabel) go out with the run.
         await null;
@@ -471,21 +664,32 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
         });
         pty.address = run.address;
         pty.pid = run.pid || null;
+        launched.set(run.address, ownTokens.length ? allLabels.tokenHash : null);
         live.set(run.address, pty);
         if (pty._killWhenStarted) { pty.kill(); }
         await pty._attach({ history: 0 });
       })().catch(err => {
-        log.error?.('[hc] could not start a terminal', err);
-        pty._failStart(err);
+        const shown = ownTokens.length ? startError(err, clean) : err;
+        log.error?.('[hc] could not start a terminal', shown);
+        pty._failStart(shown);
       });
       return pty;
     },
 
     /** The live terminals Switchboard started (in this hc session), with their labels. */
     async list() {
-      const result = await engine._call('terminal.list', { labels: { app: APP_LABEL } });
+      listed = null;
+      if (reconnecting) await reconnecting;
+      const result = await inventory();
+      listed = result.terminals;
       return (result.terminals || []).filter(t => t.state === 'live' && !t.reason);
     },
+
+    /**
+     * Every record of the last list(), without its filter, except those known to
+     * have ended: what they use must stay. Null when there was no list in the answer.
+     */
+    mayBeRunning: () => (Array.isArray(listed) ? listed.filter(record => !hasEnded(record)) : null),
 
     /** View a terminal found by list(): its screen and history come first. */
     async adopt(record, { cols = record.cols || 120, rows = record.rows || 30, history = 1000 } = {}) {

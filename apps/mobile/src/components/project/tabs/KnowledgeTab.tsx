@@ -4,7 +4,7 @@ import { Alert, ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
 import { KButton, KCard, KEmpty, KError, KLoading, KSection, KSeg, kstyles, SymbolRow, Chips } from '@/components/knowledge/parts';
 import { AdrView, CompareView, CoverageView, ImpactView, openSymbol, QueryView, SearchView, TraceView } from '@/components/knowledge/views';
 import { Sheet } from '@/components/Sheet';
-import { chooseFolder, folderLabel, linkableFolders, worktreeNote } from '@/knowledge/model';
+import { agentGraphNote, chooseFolder, folderLabel, linkableFolders, worktreeNote } from '@/knowledge/model';
 import { knowledgeAction, SLOW_TIMEOUT_MS, useKnowledgeQuery, useKnowledgeStatus, useKnowledgeSupported, type KnowledgeFolder, type KnowledgeStatus } from '@/knowledge/queries';
 import type { Project } from '@/projects/model';
 import { KNOWLEDGE_VIEWS, parseKnowledgeView, type KnowledgeView } from '@/projects/tabs';
@@ -205,8 +205,9 @@ function SettingsView({ project, status }: { project: Project; status: Knowledge
         <>
           <KSection>Agents</KSection>
           <KCard>
-            <Text style={[kstyles.help, styles.pad]}>Claude Code: {status.agents.claude === 'global' ? 'has it in its own config' : 'gets it per session from the computer'}</Text>
-            <Text style={[kstyles.help, styles.pad]}>Codex: {status.agents.codex === 'global' ? 'has it in its own config' : 'gets it per session from the computer'}</Text>
+            <Text style={[kstyles.help, styles.pad]}>Claude Code: {agentGraphNote('claude', status.agents.claude)}</Text>
+            <Text style={[kstyles.help, styles.pad]}>Codex: {agentGraphNote('codex', status.agents.codex)}</Text>
+            {status.agents.opencode !== undefined ? <Text style={[kstyles.help, styles.pad]}>OpenCode: {agentGraphNote('opencode', status.agents.opencode)}</Text> : null}
           </KCard>
         </>
       ) : null}

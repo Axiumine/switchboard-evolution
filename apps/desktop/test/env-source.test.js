@@ -75,3 +75,24 @@ test('zsh: the folder wins over the project and the startup files, and VAR=value
 test('bash: the same through a login profile', { skip: !have('/bin/bash') && 'no bash' }, () => {
   assert.deepEqual(runSession('/bin/bash', '.bash_profile'), ['folder', 'exported', 'kept']);
 });
+
+test('loopback bypass extends proxy exclusions after the project environment loads', () => {
+  const { loopbackProxyPrefix } = require('../shell-profiles');
+  const shell = '/bin/sh';
+  const run = spawnSync(shell, ['-c',
+    'NO_PROXY=upper.example; no_proxy=lower.example; ' +
+    loopbackProxyPrefix(shell, '127.0.0.1:8081') + 'printenv NO_PROXY; printenv no_proxy; printenv HTTP_PROXY' ,
+  ], { env: { PATH: process.env.PATH, HTTP_PROXY: 'http://proxy.example:8080' }, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, 'upper.example,127.0.0.1:8081\nlower.example,127.0.0.1:8081\nhttp://proxy.example:8080\n');
+});
+
+test('loopback bypass preserves the standalone wildcard after shell startup', () => {
+  const { loopbackProxyPrefix } = require('../shell-profiles');
+  const shell = '/bin/sh';
+  const run = spawnSync(shell, ['-c',
+    "NO_PROXY='*'; " + loopbackProxyPrefix(shell, '127.0.0.1') + 'printenv NO_PROXY; printenv no_proxy',
+  ], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, '*\n*\n');
+});

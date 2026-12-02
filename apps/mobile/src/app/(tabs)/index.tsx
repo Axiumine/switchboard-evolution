@@ -14,6 +14,7 @@ import { projectSessions } from '@/projects/model';
 import { openSessionFromTabs } from '@/projects/open-session';
 import { useSessionMemory } from '@/processes/session-memory';
 import { useProjectTree } from '@/projects/queries';
+import { launchIndex, launchLabel } from '@/sessions/launches';
 import { useSessionListPrefs } from '@/sessions/list-prefs';
 import { buildSections, rowState, shortProjectPath, type Folder, type Session } from '@/sessions/model';
 import { isLive, runningAmong } from '@/sessions/search-stop';
@@ -44,6 +45,8 @@ export default function SessionsScreen() {
     enabled: online,
   });
   const allSessions = useMemo(() => (projects.data || []).flatMap((f) => f.sessions), [projects.data]);
+  // Who started each session, when another session did.
+  const launches = useMemo(() => launchIndex(projects.data || []), [projects.data]);
   // Full-text search on the computer, over what was said, plus titles; the X leaves results out.
   const { query, setQuery, search, searching, matchIds, excludedSessions, leftOut, leaveOut, restore } = useSessionSearch('sessions', allSessions);
   const sections = useMemo(() => {
@@ -78,9 +81,10 @@ export default function SessionsScreen() {
         folder={groupByFolders ? undefined : shortProjectPath(item.projectPath)}
         project={projectOf.get(item.sessionId)?.name}
         ram={memory.get(item.sessionId)}
+        launch={launchLabel(item, launches)}
       />
     ),
-    [live, notices, reviewing, open, showActions, searching, leaveOutRow, groupByFolders, projectOf, memory],
+    [live, notices, reviewing, open, showActions, searching, leaveOutRow, groupByFolders, projectOf, memory, launches],
   );
 
   const pull = usePullRefresh(() => projects.refetch());

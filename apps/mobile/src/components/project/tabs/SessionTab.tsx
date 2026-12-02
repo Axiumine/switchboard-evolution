@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { SessionBody } from '@/components/session/SessionBody';
-import { SegmentedControl } from '@/components/session/SessionHeader';
+import { LaunchedBy, SegmentedControl } from '@/components/session/SessionHeader';
 import { useSessionData, useSessionView } from '@/components/session/useSessionData';
 import { SessionActions } from '@/components/SessionActions';
 import { STATE_COLORS } from '@/components/SessionRow';
@@ -95,6 +95,7 @@ function EmbeddedSession({ sessionId, view: askedView, active, actionsOpen, onCl
         </View>
         {isTerminal ? null : <SegmentedControl tab={view} onChange={showView} waiting={state === 'attention'} compact iconsOnly={width < 460} />}
       </View>
+      <LaunchedBy session={session} />
       <SessionBody data={data} view={view} onView={showView} terminalOpened={terminalOpened} onResume={resume} onFork={fork} visible={active && focused} />
       <SessionActions
         session={sheetSession}

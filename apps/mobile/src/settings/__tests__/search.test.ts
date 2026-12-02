@@ -46,6 +46,12 @@ const global: GlobalSettingsInfo = {
     terminalEngine: 'hc',
     projectsRoot: '',
     mcpEmulation: false,
+    agentSessions: true,
+    agentSessionsMaxChildren: 6,
+    agentSessionsMaxDepth: 2,
+    agentSessionsMaxRunning: 10,
+    agentSessionsGuard: false,
+    agentSessionsForbid: '',
     editorPrefs: { minimap: true, stickyScroll: true, whitespace: false, vim: false },
     languageServers: true,
   },
@@ -108,6 +114,23 @@ describe('settingsEntries', () => {
   it('says which engine runs the sessions beside Terminal Engine', () => {
     const row = settingsEntries(tabs, all).find((e) => e.id === 'terminalEngine');
     expect(row?.description).toContain('Now: herdr-core 0.6.1');
+  });
+
+  it('finds the settings of sessions started by sessions, last in Agents, with the desktop\'s words', () => {
+    const rows = settingsEntries(tabs, all);
+    expect(rows.filter((e) => e.tab === 'agents').slice(-6).map((e) => [e.id, e.title, e.where])).toEqual([
+      ['agentSessions', 'Let sessions start other sessions', 'Agents › Sessions started by sessions'],
+      ['agentSessionsMaxChildren', 'Most sessions one session can start', 'Agents › Sessions started by sessions'],
+      ['agentSessionsMaxDepth', 'Most levels of sessions started by sessions', 'Agents › Sessions started by sessions'],
+      ['agentSessionsMaxRunning', 'Most sessions started by sessions running at once', 'Agents › Sessions started by sessions'],
+      ['agentSessionsGuard', 'Hold dangerous commands in Claude sessions started by sessions', 'Agents › Sessions started by sessions'],
+      ['agentSessionsForbid', 'Commands to hold (one regular expression per line; empty for the built-in list)', 'Agents › Sessions started by sessions'],
+    ]);
+    expect(rows.find((e) => e.id === 'agentSessionsGuard')?.description).toBe('Checks Claude sessions only. Codex and OpenCode sessions started by sessions are not checked.');
+    expect(rows.find((e) => e.id === 'agentSessions')?.description).toBe('Sessions get Switchboard\'s tools to start sessions in your projects, read them and message them.');
+    expect(rows.find((e) => e.id === 'agentSessionsMaxChildren')?.description).toBe('Counts every session it has started, including those that have ended.');
+    expect(rows.find((e) => e.id === 'agentSessionsMaxDepth')?.description).toBe('With 1, a session started by another session cannot start more.');
+    expect(rows.find((e) => e.id === 'agentSessionsMaxRunning')?.description).toBe('Across all projects. Sessions you start yourself do not count.');
   });
 
   it('says the tab and the section, once when they are named the same', () => {
