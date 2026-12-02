@@ -245,7 +245,7 @@
 .ov-chip:empty,
 .ov-chip[hidden] { display: none; }
 /* Who launched the session, or how many it launched (session-launches.js), tinted as on the rows. */
-.ov-chip.ov-chip-launch { color: #9aa4ff; background: rgba(128,136,255,0.12); font-family: inherit; }
+.ov-chip.ov-chip-launch { color: color-mix(in srgb, var(--accent) 75%, white); background: rgb(from var(--accent) r g b / 0.12); font-family: inherit; }
 /* The grid view's buttons sit after the spacer, not pushed by their own margin. */
 .ov-card .grid-card-commands-btn,
 .ov-card .grid-card-improve-btn,

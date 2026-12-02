@@ -9048,8 +9048,8 @@ body.sidebar-window #sidebar-collapse-btn { display: none; }
   text-transform: none;
   letter-spacing: 0;
   font-weight: 600;
-  color: #9aa4ff;
-  background: rgba(128,136,255,0.12);
+  color: color-mix(in srgb, var(--accent) 75%, white);
+  background: rgb(from var(--accent) r g b / 0.12);
   max-width: 180px;
 }
 .session-launch-chip { display: inline-flex; margin-left: 6px; min-width: 0; }
