@@ -1352,3 +1352,28 @@ test('an id is claimed in the same step that adds its session to the list, and t
   assert.equal(main.split('sessionTransitions.init(').length, 2);
   assert.ok(main.includes('\nsessionTransitions.init('), 'while main.js loads, before any session is added');
 });
+
+test("an OpenCode session gets the code graph's server that knowledge.js gives its project, at its launch and when herdr-core kept it", async () => {
+  const app = startApp(DESKTOP);
+  try {
+    const server = { name: 'codebase-memory-mcp', config: { type: 'local', command: ['/opt/cbm/codebase-memory-mcp'] } };
+    const graphs = [];
+    const kept = [];
+    app.context.knowledge = {
+      sessionLaunch: (projectId, harnessId) => (harnessId === 'opencode' && projectId === 'p1' ? { opencodeServer: server } : {}),
+      sessionEnded() {},
+    };
+    // A launch in a project reads its context and records where it is filed (projects.test.js has those).
+    app.context.projects = { ...app.context.projects, launchContext: () => null, envFilesFor: async () => [], recordLaunchAssignment: () => null };
+    app.context.opencodeTools = {
+      plan(input) { graphs.push(input.graph); return { tools: false, script: null }; },
+      started: () => null, discard() {},
+      adopted: (id, _session, _labels, extra) => kept.push([id, extra === undefined ? 'nothing given' : extra.graph]),
+    };
+    await app.open('opencode-p1', { runtime: 'opencode', projectId: 'p1' });
+    await app.open('opencode-alone', { runtime: 'opencode' });
+    await app.adopt({ sid: 'ses_kept', runtime: 'opencode', projectId: 'p1' }, { sid: 'ses_alone', runtime: 'opencode' });
+    assert.deepEqual(graphs, [server, null]);
+    assert.deepEqual(kept, [['ses_kept', server], ['ses_alone', null]]);
+  } finally { app.close(); }
+});

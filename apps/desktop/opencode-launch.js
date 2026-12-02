@@ -19,8 +19,10 @@
 // or a function called opencode, which the script could not run. Meanwhile the
 // app connects, sets the model and effort that were chosen (a new session gets
 // them in the one request that creates it, a resumed one before OpenCode opens
-// it), writes its instructions, and then creates `ready`. Only after `recent`
-// does the script wait for it, then it runs OpenCode with exec:
+// it), writes its instructions, adds the code graph's server for the folder
+// (design 5d, when the graph is on and OpenCode has no CBM of its own), and
+// then creates `ready`. Only after `recent` does the script wait for it, then
+// it runs OpenCode with exec:
 //   optional  3 s at most, then OpenCode starts anyway
 //   required  (a model or effort was chosen) 10 s at most; without `ready`,
 //             OpenCode does not start, and the session ends with exit status 1
@@ -43,6 +45,9 @@ const STATE_POLL_MS = 50;
 const RETRY_MS = 100;
 // How long the list of models may be waited for, when it does not have the chosen one yet.
 const CHOICE_WAIT_MS = 3000;
+// The code graph's server (opencode-graph.js) is waited for as long as an optional start waits at most,
+// and `ready` comes this long before that: it never delays a start more, nor makes it fail.
+const GRAPH_SPARE_MS = 100;
 const MAX_STATE_BYTES = 4096;
 const LAUNCH_FOLDER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -290,14 +295,19 @@ function parseState(text) {
  *   the folder's list, unless that was done before the start with the service of
  *   the state folder the script names (`isChecked`, `checkedIn`) → for
  *   a resumed session, while it is idle, its new model → for a new one, one POST
- *   that creates it, with its model and effort → its instructions (`tools`) → `ready`
+ *   that creates it, with its model and effort (not for the code graph alone:
+ *   OpenCode creates it, as without the script) → its instructions (`tools`) → `ready`
+ * The code graph's server (`graph`) is asked for as soon as the folder is known,
+ * alongside the rest, and waited for before `ready` only while an optional
+ * start would wait: it never fails the start.
  * Nothing is created after the deadline, which starts when the script has spoken.
  *   connect(stateHome)  { service, sessions, attach(directory) → real folder | null,
- *                       ready(folder), instructions(folder), tooOld() }
+ *                       ready(folder), instructions(folder), tooOld(),
+ *                       graph(folder) → a promise, or null when the folder must not be named }
  *   signal              aborted when the session ends
  */
 async function prepareOpencodeLaunch(
-  { launchFolder, openCodeId, directory, isNew, tools, model, variant, isChecked = false, checkedIn = null, deadlineMs, signal },
+  { launchFolder, openCodeId, directory, isNew, tools, graph = false, model, variant, isChecked = false, checkedIn = null, deadlineMs, signal },
   { fs: files = fs, timers, connect, realpath = fs.realpathSync },
 ) {
   // `refusal`: the sentence for whoever chose a name that the service does not have.
@@ -328,11 +338,13 @@ async function prepareOpencodeLaunch(
       await sleep(Math.min(RETRY_MS, left()));
     }
   };
-  /** A promise's value, or false once the time is over. */
-  const inTime = promise => new Promise((resolve) => {
-    const timer = timers.setTimeout(() => resolve(false), Math.max(0, left()));
+  /** A promise's value, or false once the time is over (`spareMs` before the deadline, and at most `forMs` from now). */
+  const inTime = (promise, { spareMs = 0, forMs = Infinity } = {}) => new Promise((resolve) => {
+    const timer = timers.setTimeout(() => resolve(false), Math.max(0, Math.min(left() - spareMs, forMs)));
     promise.then((value) => { timers.clearTimeout(timer); resolve(value); }, () => resolve(false));
   });
+  const graphUntil = timers.now() + OPTIONAL_DEADLINE_MS - GRAPH_SPARE_MS;
+  let graphDone = null;
 
   // Connected in any case: the tools may still come later, from this service.
   const link = connect(state.stateHome);
@@ -354,9 +366,14 @@ async function prepareOpencodeLaunch(
     if (support !== 'yes') return failed('the service did not say in time whether it has the route');
     folder = link.attach(directory);
     if (!folder) return failed('the folder is not there');
+    if (graph) graphDone = link.graph(folder);
     if (!(await inTime(link.ready(folder)))) return failed('the tools were not ready in time');
   } else {
     try { folder = realpath(directory); } catch { return failed('the folder is not there'); }
+    if (graph) {
+      graphDone = link.graph(folder);
+      if (!graphDone) return failed('the folder must not be named');
+    }
   }
   // A session that has ended meanwhile gets nothing more.
   if (signal?.aborted) return failed('the session ended');
@@ -378,7 +395,7 @@ async function prepareOpencodeLaunch(
       if (!set.ok) return failed(set.error);
     }
   }
-  if (isNew) {
+  if (isNew && (tools || model !== undefined || variant !== undefined)) {
     if (left() <= 0) return failed('it was too late to create the session');
     const created = await link.sessions.create({ id: openCodeId, directory: folder, model, variant });
     if (!created.ok) return failed(created.error);
@@ -387,6 +404,7 @@ async function prepareOpencodeLaunch(
     const written = await link.sessions.setInstructions(openCodeId, folder, link.instructions(folder));
     if (!written.ok) return failed(written.error);
   }
+  if (graphDone) await inTime(Promise.resolve(graphDone), { spareMs: GRAPH_SPARE_MS, forMs: graphUntil - timers.now() });
   if (signal?.aborted) return failed('the session ended');
   if (left() <= 0) return failed('it was too late to start OpenCode');
   try {

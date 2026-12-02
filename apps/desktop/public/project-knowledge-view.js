@@ -596,6 +596,25 @@ function knSwitchHtml(id, on, label) {
   return `<label class="ws-check ws-check--switch"><input type="checkbox" class="ws-switch-input" id="${id}"${on ? ' checked' : ''}><span class="ws-switch"></span>${label ? escapeHtml(label) : ''}</label>`;
 }
 
+/**
+ * The Agents card's rows: how Claude Code, Codex and OpenCode get the graph,
+ * 'global' (their own config), 'session' (Switchboard adds it) or none (no CBM).
+ */
+function knAgentRowsHtml(agents, enabled) {
+  const names = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
+  return Object.entries(names).map(([id, name]) => {
+    const how = agents?.[id];
+    // OpenCode's goes into its shared service, for the folder, and needs its route (opencode-graph.js).
+    const given = id === 'opencode'
+      ? "Switchboard adds the server to OpenCode's service, for the folder of each of this project's sessions."
+      : 'Switchboard gives this project\'s sessions the server on their command line.';
+    const text = how === 'global' ? `${name} has codebase-memory-mcp in its own config: every session sees the graph.`
+      : how === 'session' ? `${name} has no codebase-memory-mcp of its own: ${enabled ? given : 'with the code graph on, Switchboard gives this project\'s sessions the server.'}${id === 'opencode' ? ' Needs OpenCode 2.4.1 or newer.' : ''}`
+      : 'Needs codebase-memory-mcp.';
+    return `<div class="ws-row"><div class="ws-row-k"><b>${name}</b><span>${escapeHtml(text)}</span></div><div class="ws-row-v"><span class="kn-label${how === 'global' ? '' : ' kn-label--muted'}">${how === 'global' ? 'Its own' : how === 'session' ? 'Per session' : '—'}</span></div></div>`;
+  }).join('');
+}
+
 function renderKnowledgeSettings(project, view, body) {
   const s = knState(project);
   const status = s.status || {};
@@ -624,7 +643,7 @@ function renderKnowledgeSettings(project, view, body) {
     <div class="ws-sec"><span>Code graph</span><span class="ws-saved" id="kn-set-saved">${PICONS.check(11)}<span>Saved</span></span></div>
     <div class="ws-card">
       <div class="ws-row">
-        <div class="ws-row-k"><b>Use the code graph</b><span>On in new projects. Index the project folder and the attached folders (each one that joins it, and those without a graph when you turn this on), one graph each, with a folder inside another left out of the one around it, keep the graphs fresh as the repositories change, tell its agents about them (a Code graph section in CLAUDE.md and AGENTS.md), and give its Claude and Codex sessions the graph's tools. A worktree that joins the project gets a graph of its own, deleted when it leaves.</span></div>
+        <div class="ws-row-k"><b>Use the code graph</b><span>On in new projects. Index the project folder and the attached folders (each one that joins it, and those without a graph when you turn this on), one graph each, with a folder inside another left out of the one around it, keep the graphs fresh as the repositories change, tell its agents about them (a Code graph section in CLAUDE.md and AGENTS.md), and give its Claude, Codex and OpenCode sessions the graph's tools. A worktree that joins the project gets a graph of its own, deleted when it leaves.</span></div>
         <div class="ws-row-v">${knSwitchHtml('kn-set-enabled', settings.enabled)}</div>
       </div>
       <div class="ws-row">
@@ -643,14 +662,7 @@ function renderKnowledgeSettings(project, view, body) {
 
     <div class="ws-sec">Agents</div>
     <div class="ws-card">
-      ${['claude', 'codex'].map(id => {
-        const how = status.agents?.[id];
-        const name = id === 'claude' ? 'Claude Code' : 'Codex';
-        const text = how === 'global' ? `${name} has codebase-memory-mcp in its own config: every session sees the graph.`
-          : how === 'session' ? `${name} has no codebase-memory-mcp of its own: ${settings.enabled ? 'Switchboard gives this project\'s sessions the server on their command line.' : 'with the code graph on, Switchboard gives this project\'s sessions the server.'}`
-          : 'Needs codebase-memory-mcp.';
-        return `<div class="ws-row"><div class="ws-row-k"><b>${name}</b><span>${text}</span></div><div class="ws-row-v"><span class="kn-label${how === 'global' ? '' : ' kn-label--muted'}">${how === 'global' ? 'Its own' : how === 'session' ? 'Per session' : '—'}</span></div></div>`;
-      }).join('')}
+      ${knAgentRowsHtml(status.agents, settings.enabled)}
       <div class="ws-row">
         <div class="ws-row-k"><b>Tools in the sessions</b><span>When Switchboard adds the server: all of CBM's tools, only those that read and analyse, or the few that search and trace.</span></div>
         <div class="ws-row-v"><select class="ws-select" id="kn-set-profile">${KnowledgeModel.TOOL_PROFILES.map(p => `<option value="${p.id}"${p.id === settings.toolProfile ? ' selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}</select></div>

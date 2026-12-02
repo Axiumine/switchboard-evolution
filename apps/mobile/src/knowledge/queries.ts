@@ -59,7 +59,8 @@ export type KnowledgeStatus = {
     download: { step: string; error: string | null } | null;
   };
   client: { running: boolean; error: string | null; halted: boolean };
-  agents: { claude: string | null; codex: string | null } | null;
+  // How each agent gets the graph: 'global', 'session' or null. A desktop without OpenCode's graph sends no `opencode`.
+  agents: { claude: string | null; codex: string | null; opencode?: string | null } | null;
   settings: KnowledgeSettings;
   folders: KnowledgeFolder[];
   error: string | null;

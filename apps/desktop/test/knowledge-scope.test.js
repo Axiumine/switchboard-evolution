@@ -101,6 +101,7 @@ const fakeLocator = {
   SERVER_NAME: 'codebase-memory-mcp',
   registeredServer: () => null,
   codexRegistered: () => false,
+  opencodeRegistered: () => false,
   MIN_VERSION: [0, 12, 1],
   CBM_VERSION: '0.12.1',
   RELEASE_PAGE: 'https://example.invalid/releases',

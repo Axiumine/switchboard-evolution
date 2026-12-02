@@ -61,6 +61,19 @@ function isConfigured(answer, name) {
 }
 
 /**
+ * Has the folder a server with this name already, by either answer? Null when
+ * /api/mcp cannot tell: not 200, or with `strict`, not its list. A
+ * configuration that cannot be read leaves /api/mcp's answer alone. The tools'
+ * name and the code graph (opencode-graph.js) both ask this.
+ */
+async function hasServerIn(service, folder, name, { strict = false } = {}) {
+  const listed = await service.request('GET', '/api/mcp', { directory: folder });
+  if (listed.status !== 200 || (strict && !Array.isArray(listed.body?.data))) return null;
+  const configured = await service.request('GET', '/api/config', { directory: folder });
+  return hasServer(listed.body, name) || (configured.status === 200 && isConfigured(configured.body, name));
+}
+
+/**
  *   service      createOpencodeService's, for one state folder
  *   handleRpc    createRpcHandler's
  *   callerOf(meta, folder)  { ok: true, callerId } or { ok: false, error }, for each call
@@ -97,10 +110,8 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
    * that cannot be read leaves /api/mcp's answer alone, as before.
    */
   async function nameIn(folder) {
-    const listed = await service.request('GET', '/api/mcp', { directory: folder });
-    if (listed.status !== 200) return null;
-    const configured = await service.request('GET', '/api/config', { directory: folder });
-    const isTaken = hasServer(listed.body, name) || (configured.status === 200 && isConfigured(configured.body, name));
+    const isTaken = await hasServerIn(service, folder, name);
+    if (isTaken === null) return null;
     return isTaken ? `${name}${CONFIG_CLASH}` : name;
   }
 
@@ -308,4 +319,4 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
   return { retain, release, ready, serverName: folder => entryOf(folder)?.name ?? null, close };
 }
 
-module.exports = { createOpencodeMcpHost, socketOptions, LINGER_MS };
+module.exports = { createOpencodeMcpHost, hasServerIn, socketOptions, LINGER_MS };

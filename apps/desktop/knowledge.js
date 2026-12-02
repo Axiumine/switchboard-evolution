@@ -125,7 +125,7 @@ const CONFIG_DEFAULTS = {
 };
 const CONFIG_DEFAULTS_KEY = 'knowledge-config-defaults';
 
-let db, log, projects, client, locator, emit, runConfig, fetchImpl, now, timers, watchRepo, syncBrief, cbmDir, runInstall, runGit;
+let db, log, projects, client, locator, emit, runConfig, fetchImpl, now, timers, watchRepo, syncBrief, cbmDir, runInstall, runGit, onGraphOff;
 let keepAlive = null;
 const jobs = new Map(); // folderPath → { projectId, name, state, mode, startedAt, finishedAt, error, kind, again }
 const refreshTimers = new Map(); // folderPath → timeout
@@ -156,6 +156,8 @@ function init(ctx) {
   cbmDir = ctx.cbmDir || null;
   runInstall = ctx.runInstall || defaultRunInstall;
   runGit = ctx.runGit || defaultRunGit;
+  // The graph turned off for a project: (projectId, its folders), for what OpenCode's service was given.
+  onGraphOff = ctx.onGraphOff || (() => {});
   jobs.clear();
   reconciling = Promise.resolve();
   moduleCache.clear();
@@ -261,6 +263,10 @@ function setSettings(projectId, patch) {
   const settings = settingsFor(projectId);
   watchEnabledFolders();
   if (current.enabled !== settings.enabled || current.crossRepo !== settings.crossRepo) briefChanged(projectId);
+  // Turned off: what Switchboard added to OpenCode's service for its folders goes, where it is certainly its own.
+  if (current.enabled && !settings.enabled) {
+    try { onGraphOff(projectId, knowledgeFolders(projectId).map(f => f.path)); } catch (err) { log.warn?.('[knowledge] could not take the graph away from OpenCode', err.message); }
+  }
   // Turned on: the folders without a graph are read now, the project folder first.
   if (!current.enabled && settings.enabled) {
     for (const f of knowledgeFolders(projectId)) if (!settings.indexed[f.path]) autoIndex(projectId, f.path);
@@ -1795,7 +1801,11 @@ function profileArgs(profile) {
   return profile === 'analysis' || profile === 'scout' ? [`--tool-profile=${profile}`] : [];
 }
 
-/** How each agent gets CBM: 'global' (its own config has it), 'session' (Switchboard adds it), or null (no CBM to run). */
+/**
+ * How each agent gets CBM: 'global' (its own config has it), 'session'
+ * (Switchboard adds it), or null (no CBM to run). OpenCode's own config is
+ * the user's; a project's is read for each folder (opencode-graph.js).
+ */
 function agentsStatus() {
   // ~/.claude.json can be large and is read again only every few seconds.
   if (agentsCache && now() - agentsCache.at < AGENTS_TTL_MS) return agentsCache.value;
@@ -1804,6 +1814,7 @@ function agentsStatus() {
   const value = {
     claude: locator.registeredServer() ? 'global' : usable ? 'session' : null,
     codex: locator.codexRegistered() ? 'global' : usable ? 'session' : null,
+    opencode: locator.opencodeRegistered() ? 'global' : usable ? 'session' : null,
   };
   agentsCache = { at: now(), value };
   return value;
@@ -1814,7 +1825,9 @@ function agentsStatus() {
  * that starts it: nothing when the graph is off or the agent already has the
  * server in its own config; else { mcpConfig, claudeServers } (Claude: a JSON
  * file for --mcp-config, and its servers, for a config that has others too:
- * session-mcp-config.js) or { mcpServers } (Codex: -c overrides).
+ * session-mcp-config.js), { mcpServers } (Codex: -c overrides) or
+ * { opencodeServer } (OpenCode: added to its shared service for the session's
+ * folder, opencode-graph.js).
  */
 function sessionLaunch(projectId, harnessId) {
   if (!projectId) return {};
@@ -1845,6 +1858,10 @@ function sessionLaunch(projectId, harnessId) {
   if (harnessId === 'codex') {
     if (agents.codex === 'global') return {};
     return { mcpServers: [{ name: locator.SERVER_NAME, command: found.path, args }] };
+  }
+  if (harnessId === 'opencode') {
+    if (agents.opencode === 'global') return {};
+    return { opencodeServer: { name: locator.SERVER_NAME, config: { type: 'local', command: [found.path, ...args] } } };
   }
   return {};
 }

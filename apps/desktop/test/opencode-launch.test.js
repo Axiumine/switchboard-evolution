@@ -476,6 +476,7 @@ function fakeTimers() {
 function fakeLink(steps, {
   support = 'yes', discovered = true, isReady = true, created = true, put = true, slow = {},
   chosen = ({ model, variant }) => ({ ok: true, model: model ?? 'p/default', variant }), now = 'idle', modelSet = true,
+  graph = async () => 'added',
 } = {}) {
   const later = async (what) => { if (slow[what]) await slow[what](); };
   return {
@@ -494,6 +495,8 @@ function fakeLink(steps, {
     async ready(folder) { steps.push(['ready?', folder]); await later('ready'); return isReady; },
     instructions: folder => `Instructions for ${folder}`,
     tooOld() { steps.push('too old'); },
+    // The code graph's server for the folder (opencode-graph.js ensure), or null when the folder must not be named.
+    graph(folder) { steps.push(['graph', folder]); return graph(folder); },
   };
 }
 
@@ -504,6 +507,10 @@ const READY = `${LAUNCH_FOLDER}/ready`;
 function prepare({ files = { [STATE]: '/Users/demo/.local/state\nrecent\n' }, link = {}, input = {}, timers = fakeTimers() } = {}) {
   const steps = [];
   const fsFake = fakeFiles(files);
+  // When each file was written, on the fake clock.
+  const writtenAt = [];
+  const write = fsFake.writeFileSync;
+  fsFake.writeFileSync = (...args) => { writtenAt.push(timers.now()); return write(...args); };
   const connected = [];
   const result = prepareOpencodeLaunch({
     launchFolder: LAUNCH_FOLDER, openCodeId: 'ses_a', directory: '/Users/demo/app', isNew: true,
@@ -512,7 +519,7 @@ function prepare({ files = { [STATE]: '/Users/demo/.local/state\nrecent\n' }, li
     fs: fsFake, timers, realpath: folder => `${folder}-real`,
     connect(stateHome) { connected.push(stateHome); steps.push('connect'); return fakeLink(steps, link); },
   });
-  return { result, steps, fs: fsFake, timers, connected };
+  return { result, steps, fs: fsFake, timers, connected, writtenAt };
 }
 
 test('the order of a first turn: connection, one POST for a new session, the instructions, then ready', async () => {
@@ -598,6 +605,66 @@ test('a resumed session gets its model before OpenCode opens it, and only while 
   const unset = prepare({ input: { isNew: false, model: 'p/m', deadlineMs: 9500 }, link: { modelSet: false } });
   assert.deepEqual(await unset.result, { ok: false, error: 'not set' });
   assert.deepEqual(unset.fs.writes, []);
+});
+
+test('the code graph is asked for as soon as the folder is known, with the tools or without them, and a new session is not created for it alone', async () => {
+  const withTools = prepare({ input: { graph: true } });
+  assert.deepEqual(await withTools.result, { ok: true });
+  assert.deepEqual(withTools.steps, [
+    'connect', 'discover', 'route', ['attach', '/Users/demo/app'], ['graph', '/Users/demo/app-real'], ['ready?', '/Users/demo/app-real'],
+    ['POST', { id: 'ses_a', directory: '/Users/demo/app-real', model: undefined, variant: undefined }],
+    ['PUT', 'ses_a', '/Users/demo/app-real', 'Instructions for /Users/demo/app-real'],
+  ]);
+  assert.deepEqual(withTools.fs.writes, [[READY, 0o600]]);
+
+  // The tools off for the folder (agentSessions), the graph on: OpenCode creates its session itself, as without the script.
+  for (const isNew of [true, false]) {
+    const alone = prepare({ input: { tools: false, graph: true, isNew } });
+    assert.deepEqual(await alone.result, { ok: true });
+    assert.deepEqual(alone.steps, ['connect', 'discover', ['graph', '/Users/demo/app-real']], `new: ${isNew}`);
+    assert.deepEqual(alone.fs.writes, [[READY, 0o600]]);
+  }
+  // With a model too: the graph first, then the model's own steps.
+  const model = prepare({ input: { tools: false, graph: true, model: 'p/m', isChecked: true, checkedIn: '/Users/demo/.local/state', deadlineMs: 9500 } });
+  assert.deepEqual(await model.result, { ok: true });
+  assert.deepEqual(model.steps, ['connect', 'discover', ['graph', '/Users/demo/app-real'], ['POST', { id: 'ses_a', directory: '/Users/demo/app-real', model: 'p/m', variant: undefined }]]);
+  // Without it, nothing of the graph.
+  const none = prepare();
+  await none.result;
+  assert.equal(none.steps.some(step => step[0] === 'graph'), false);
+});
+
+test('the code graph never delays the start beyond the deadline of an optional start, and never fails it', async () => {
+  // A slow service: ready is written before the deadline anyway, optional and required.
+  for (const [deadlineMs, extra] of [[2500, {}], [9500, { model: 'p/m', isChecked: true, checkedIn: '/Users/demo/.local/state' }]]) {
+    for (const tools of [true, false]) {
+      const timers = fakeTimers();
+      const run = prepare({ timers, input: { graph: true, tools, deadlineMs, ...extra }, link: { graph: () => new Promise(() => {}) } });
+      await timers.advance(deadlineMs + 1000);
+      assert.deepEqual(await run.result, { ok: true }, `${deadlineMs}, tools ${tools}`);
+      assert.deepEqual(run.fs.writes, [[READY, 0o600]]);
+      // Never longer than an optional start would wait, also for a required one.
+      assert.ok(run.writtenAt[0] < 2500, `ready at ${run.writtenAt[0]} ms`);
+    }
+  }
+  // A graph that is quick does not wait at all.
+  const quick = fakeTimers();
+  const fast = prepare({ timers: quick, input: { graph: true } });
+  await quick.advance(0);
+  assert.deepEqual(await fast.result, { ok: true });
+  assert.deepEqual(fast.writtenAt, [0]);
+  // A service without the route, or any other failure of the graph: the start goes on.
+  for (const answer of ['unavailable', 'present']) {
+    const run = prepare({ input: { graph: true, tools: false }, link: { graph: async () => answer } });
+    assert.deepEqual(await run.result, { ok: true }, answer);
+  }
+  const rejected = prepare({ input: { graph: true }, link: { graph: () => Promise.reject(new Error('no')) } });
+  assert.deepEqual(await rejected.result, { ok: true });
+  // A folder that must not be named (protected-launch.js, the second check): no ready, and nothing after it.
+  const refused = prepare({ input: { graph: true, tools: false }, link: { graph: () => null } });
+  assert.equal((await refused.result).ok, false);
+  assert.deepEqual(refused.steps, ['connect', 'discover', ['graph', '/Users/demo/app-real']]);
+  assert.deepEqual(refused.fs.writes, []);
 });
 
 test('if any step fails, ready is never created', async () => {

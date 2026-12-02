@@ -1,11 +1,13 @@
 // Switchboard's tools for OpenCode sessions, as the app runs them (design 5b),
-// and what the app asks OpenCode's service about them (5c). main.js only calls
+// what the app asks OpenCode's service about them (5c), and the code graph's
+// server it adds to the service for their folders (5d). main.js only calls
 // this: open-terminal (checkChoice, plan, command, discard, started), the
 // sessions herdr-core kept (adopted), their ends (exited), their new ids
-// (rekey), their moves (checkMoves), the settings (settingsChanged), the Stop
-// of a session (stop), what a session does for the waits (state) and the quit
-// (close). The parts are in opencode-service.js, opencode-mcp-host.js,
-// opencode-caller.js, opencode-sessions.js and opencode-launch.js.
+// (rekey), their moves (checkMoves), the settings (settingsChanged), the code
+// graph turned off (graphOff), the Stop of a session (stop), what a session
+// does for the waits (state) and the quit (close). The parts are in
+// opencode-service.js, opencode-mcp-host.js, opencode-caller.js,
+// opencode-sessions.js, opencode-launch.js and opencode-graph.js.
 //
 // Each OpenCode session that is open in the app has `session.opencode`:
 //   openCodeId    the id OpenCode knows it by, chosen by the app for a new one
@@ -29,6 +31,11 @@
 //   refused       the sentence, when that check found OpenCode settings
 //   refusedFolders  the real folders it moved to that the check refused
 //   usesModel     a model or effort was chosen for this start
+//   graph         the code graph's server to add for its folder (knowledge.js
+//                 sessionLaunch), or null
+//   graphFolder   the folder it holds in its service's graph once it was asked
+//                 for, which it lets go at its end
+// The code graph does not follow a move: it stays in the folder it was added for.
 // Only for a session with the tools, or a chosen model, does the app ask the
 // service what it does (usesService). The Stop button is the user's own choice:
 // it stops any OpenCode session the app opened in a service of 2.4.1 or newer,
@@ -49,6 +56,8 @@ const { createOpencodeService, isRecentVersion } = require('./opencode-service')
 const { createOpencodeSessions, SESSION_ID, NOT_CHECKED } = require('./opencode-sessions');
 const { createOpencodeCaller } = require('./opencode-caller');
 const { createOpencodeMcpHost } = require('./opencode-mcp-host');
+const { createOpencodeGraph } = require('./opencode-graph');
+const { opencodeRegistered } = require('./cbm-locator');
 const { opencodeSettingsError } = require('./protected-launch');
 const {
   OPTIONAL_DEADLINE_MS, REQUIRED_DEADLINE_MS, ensureWrapper, createLaunchFolder, removeLaunchFolder, removeLaunchFolders,
@@ -98,18 +107,21 @@ function instructionsFor(name) {
  *   checkFolder(folder)   that check (protected-launch.js): its sentence, or null
  *   hasRegistration(stateHome)  whether a service is registered there at all: without
  *                         one, a TUI runs its own server, which ends with it
+ *   hasGraph(folder)      whether OpenCode's configuration has CBM for that folder
+ *                         (cbm-locator.js), the user's or the project's
  */
 function createOpencodeTools({
   dataDir, home, env = process.env, platform = process.platform, harness, handleRpc, checkCaller, settingsFor, sessions, emit,
   texts, log, refuse, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
-  makeService = createOpencodeService, makeHost = createOpencodeMcpHost, prepare = prepareOpencodeLaunch,
+  makeService = createOpencodeService, makeHost = createOpencodeMcpHost, makeGraph = createOpencodeGraph, prepare = prepareOpencodeLaunch,
   checkFolder = folder => opencodeSettingsError({ folder, fs, paths: path }),
   hasRegistration = stateHome => fs.existsSync(path.join(stateHome, 'opencode', 'service.json')),
+  hasGraph = folder => opencodeRegistered({ env, home, folder }),
 }) {
   const name = serverName(dataDir, home);
   const launchDir = path.join(dataDir, 'opencode-launch');
   const defaultStateHome = path.isAbsolute(env.XDG_STATE_HOME || '') ? env.XDG_STATE_HOME : path.join(home, '.local', 'state');
-  const links = new Map(); // state folder → { service, sessions, host, isTold }
+  const links = new Map(); // state folder → { service, sessions, host, graph, isTold }
   const stateHomes = new Map(); // OpenCode id → where its launch script said its service is, for a stop after its end
   let isClosed = false;
   let holders = 0;
@@ -150,7 +162,8 @@ function createOpencodeTools({
     if (!link) {
       const service = makeService({ stateHome, log });
       const host = makeHost({ service, handleRpc, callerOf: resolveCaller, name, WebSocket, realpath, timers, log });
-      link = { service, sessions: createOpencodeSessions({ service, timers }), host, isTold: false };
+      const graph = makeGraph({ service, registered: hasGraph, realpath, timers, log });
+      link = { service, sessions: createOpencodeSessions({ service, timers }), host, graph, isTold: false };
       links.set(stateHome, link);
     }
     return link;
@@ -271,13 +284,37 @@ function createOpencodeTools({
     letGo(own);
   }
 
-  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32', isProtected = false, usesModel = false } = {}) {
+  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32', isProtected = false, usesModel = false, graph = null } = {}) {
     holders += 1;
     return {
       openCodeId, key, holder: `opencode-${holders}`, stateHome, folders: [], tools: false, hasText: false,
       launchFolder, canHaveTools, isMoving: false, isTooOld: false, ended: new AbortController(), isProtected, refused: null, isChecked: false,
-      refusedFolders: new Set(), usesModel,
+      refusedFolders: new Set(), usesModel, graph: canHaveTools ? graph : null, graphFolder: null,
     };
+  }
+
+  // --- The code graph (design 5d; opencode-graph.js) ---
+
+  /** Its server for the session's folder, in the service of its state folder, once. Resolves what ensure says. */
+  function ensureGraph(own, link, folder) {
+    if (!own.graph || own.graphFolder || isClosed) return Promise.resolve('unavailable');
+    own.graphFolder = folder;
+    return link.graph.ensure(folder, own.graph);
+  }
+
+  /**
+   * After the start: without the script, picked up again, or a preparation
+   * that did not get to it. Like the tools, never for a folder the second
+   * check of a session that another one started refuses.
+   */
+  function graphLater(session, own) {
+    if (!own.graph || own.graphFolder || own.isTooOld || isClosed || recheck(session, own)) return;
+    ensureGraph(own, linkFor(own.stateHome), session.projectPath);
+  }
+
+  function letGraphGo(own) {
+    if (own.graphFolder) links.get(own.stateHome)?.graph.release(own.graphFolder);
+    own.graphFolder = null;
   }
 
   // --- A session that another one started (protected-launch.js) ---
@@ -351,22 +388,25 @@ function createOpencodeTools({
   /**
    * How an OpenCode session starts, decided right before its process: { error }
    * when it must not start, or the plan for command and started. Only a session
-   * with the tools, or with a model or effort, starts through the script.
-   * `choice` is checkChoice's.
+   * with the tools, the code graph's server to add, or a model or effort, starts
+   * through the script. `choice` is checkChoice's; `graph` is knowledge.js
+   * sessionLaunch's opencodeServer, or null.
    */
-  function plan({ launchId, projectPath, isNew, options, shell, choice = null }) {
+  function plan({ launchId, projectPath, isNew, options, shell, choice = null, graph = null }) {
     const asked = chosenIn(options);
     const mode = asked.model || asked.variant ? 'required' : 'optional';
     const { model, variant } = choice?.isChecked ? choice : asked;
     const canHaveTools = platform !== 'win32' && !runsOwnServer(options?.customArgs);
     const tools = canHaveTools && !!settingsFor(projectPath).agentSessions;
+    // A server of its own (--server, --standalone, Windows) is not the shared service.
+    const graphServer = canHaveTools && graph ? graph : null;
     // Only main.js sets `launch`, for a session that another one asked for.
     const isProtected = !!options?.launch;
     const decided = {
-      openCodeId: launchId, isNew, tools, canHaveTools, mode, model, variant, isChecked: !!choice?.isChecked,
+      openCodeId: launchId, isNew, tools, graph: graphServer, canHaveTools, mode, model, variant, isChecked: !!choice?.isChecked,
       checkedIn: choice?.isChecked ? choice.stateHome ?? null : null, script: null, launchFolder: null, isProtected,
     };
-    if (!tools && mode === 'optional') return decided;
+    if (!tools && !graphServer && mode === 'optional') return decided;
     // An effort alone is for a model: a new session's would be the folder's, which the service did not give.
     if (mode === 'required' && isNew && !model) return { error: NOT_STARTED };
     if (!canUseScript({ shell, platform, customArgs: options?.customArgs })) return mode === 'required' ? { error: NOT_STARTED } : decided;
@@ -409,6 +449,8 @@ function createOpencodeTools({
         },
       },
       attach: directory => (recheck(session, own) ? null : attach(own, link, directory)),
+      // Its first request names the folder too: the check comes first.
+      graph: folder => (recheck(session, own) ? null : ensureGraph(own, link, folder)),
       ready: folder => link.host.ready(folder),
       instructions: folder => instructionsFor(link.host.serverName(folder) ?? name),
       tooOld: () => tooOld(link, session),
@@ -424,20 +466,22 @@ function createOpencodeTools({
   function started(key, session, decided) {
     const own = makeOwn(key, decided.openCodeId, {
       launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools, isProtected: decided.isProtected, usesModel: decided.mode === 'required',
+      graph: decided.graph,
     });
     session.opencode = own;
     if (decided.tools) giveTools(own);
     else if (!decided.isNew && decided.canHaveTools && hasRecordedText(decided.openCodeId)) takeAwayOldText(session, own);
     if (!decided.script) {
-      if (!decided.tools) return null;
+      if (!decided.tools && !own.graph) return null;
       // The first request comes now, while open-terminal still waits for this: it tells the caller.
       if (recheck(session, own)) return Promise.resolve({ ok: false, error: own.refused });
-      attachLater(session, own);
+      if (decided.tools) attachLater(session, own);
+      graphLater(session, own);
       return null;
     }
     const done = prepare({
       launchFolder: decided.launchFolder, openCodeId: decided.openCodeId, directory: session.projectPath,
-      isNew: decided.isNew, tools: decided.tools, model: decided.model, variant: decided.variant, isChecked: decided.isChecked, checkedIn: decided.checkedIn,
+      isNew: decided.isNew, tools: decided.tools, graph: !!own.graph, model: decided.model, variant: decided.variant, isChecked: decided.isChecked, checkedIn: decided.checkedIn,
       deadlineMs: decided.mode === 'required' ? REQUIRED_DEADLINE_MS : OPTIONAL_DEADLINE_MS, signal: own.ended.signal,
     }, { timers, realpath, connect: stateHome => connectFor(session, own, stateHome) }).then((result) => {
       if (own.refused) {
@@ -450,6 +494,8 @@ function createOpencodeTools({
       // An optional start goes on without the guarantee: the tools, and the text of a
       // resumed session, can still come at a later step. Not where they cannot work.
       if (decided.mode === 'optional' && decided.tools && session.opencode === own && !own.isTooOld) attachLater(session, own);
+      // So can the code graph, when the preparation did not get to it.
+      if (decided.mode === 'optional' && session.opencode === own) graphLater(session, own);
       // A name the service does not have is said as it is; any other failure as the design says.
       return { ok: false, error: result.refusal || NOT_STARTED };
     });
@@ -542,10 +588,14 @@ function createOpencodeTools({
 
   // --- Afterwards ---
 
-  /** A session herdr-core kept running: its tools come back as its folder's setting says. */
-  function adopted(key, session, labels = {}) {
+  /**
+   * A session herdr-core kept running: its tools come back as its folder's
+   * setting says, and the code graph's server (`graph`, as for a launch) is
+   * made sure of again: the service may have lost it while the app was closed.
+   */
+  function adopted(key, session, labels = {}, { graph = null } = {}) {
     const stateHome = path.isAbsolute(String(labels.opencodeState || '')) ? labels.opencodeState : defaultStateHome;
-    const own = makeOwn(key, session.pendingLaunch?.tag || key, { stateHome });
+    const own = makeOwn(key, session.pendingLaunch?.tag || key, { stateHome, graph });
     stateHomes.set(own.openCodeId, stateHome);
     session.opencode = own;
     if (own.canHaveTools && settingsFor(session.projectPath).agentSessions) {
@@ -555,6 +605,7 @@ function createOpencodeTools({
       // It had them when the app quit: its text must not say that it still has.
       takeAwayOldText(session, own);
     }
+    graphLater(session, own);
   }
 
   /** It ended (or the app quits without herdr-core). What a newer process of it holds stays. */
@@ -564,6 +615,7 @@ function createOpencodeTools({
     session.opencode = null;
     own.ended.abort();
     letGo(own);
+    letGraphGo(own);
     // Its id stays known: OpenCode may still make its calls, which are told that it is not open.
     removeLaunchFolder(own.launchFolder);
   }
@@ -642,14 +694,38 @@ function createOpencodeTools({
     removeLaunchFolders(launchDir, folder => !kept.has(folder));
   }
 
-  /** The app quits: every connection closes. herdr-core's sessions get their tools back at the next start. */
+  /**
+   * The code graph turned off for these folders (knowledge.js): it is taken
+   * away there, and from the sessions in them, where this run added it to the
+   * same service and OpenCode's configuration has no CBM (opencode-graph.js).
+   * The sessions run on.
+   */
+  function graphOff(folders) {
+    const reals = folders.map(folder => realOrNull(folder) ?? folder);
+    const isIn = folder => reals.some(real => folder === real || folder.startsWith(real.endsWith(path.sep) ? real : real + path.sep));
+    const gone = new Set(reals);
+    for (const session of liveSessions()) {
+      const own = session.opencode;
+      const real = own.graphFolder && (realOrNull(own.graphFolder) ?? own.graphFolder);
+      if (!real || !isIn(real)) continue;
+      gone.add(real);
+      own.graph = null;
+      own.graphFolder = null;
+    }
+    for (const link of links.values()) for (const folder of gone) link.graph.remove(folder);
+  }
+
+  /** The app quits: every connection closes, and the graphs stop. herdr-core's sessions get both back at the next start. */
   function close() {
     isClosed = true;
-    for (const link of links.values()) link.host.close();
+    for (const link of links.values()) {
+      link.host.close();
+      link.graph.close();
+    }
   }
 
   return {
-    checkChoice, plan, command, discard, started, adopted, exited, rekey, settingsChanged, checkMoves, removeOldLaunches, close, state, stop, stopEnded,
+    checkChoice, plan, command, discard, started, adopted, exited, rekey, settingsChanged, checkMoves, removeOldLaunches, graphOff, close, state, stop, stopEnded,
   };
 }
 

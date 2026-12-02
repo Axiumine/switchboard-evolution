@@ -63,6 +63,7 @@ function makeTools(t, {
   const timers = fakeTimers();
   const isReady = new Map(); // folder → a promise ready() resolves with, else true at once
   const refused = []; // what open-terminal's caller is no longer there to hear: (key, session, sentence)
+  const graphs = []; // the code graph of each service (opencode-graph.js), with what it was asked
   const tools = createOpencodeTools({
     dataDir, home: HOME, env: {}, platform, timers, log, refuse: (...args) => refused.push(args),
     hasRegistration: () => registered(),
@@ -108,6 +109,17 @@ function makeTools(t, {
       hosts.push(host);
       return host;
     },
+    makeGraph({ service, registered }) {
+      const graph = {
+        service, registered, calls: [],
+        ensure(folder, server) { graph.calls.push(['ensure', folder, server]); return Promise.resolve('added'); },
+        release(folder) { graph.calls.push(['release', folder]); },
+        remove(folder) { graph.calls.push(['remove', folder]); return Promise.resolve(true); },
+        close() { graph.calls.push(['close']); },
+      };
+      graphs.push(graph);
+      return graph;
+    },
     prepare(input, deps) {
       const entry = { input, deps, result: null };
       entry.done = new Promise((resolve) => { entry.finish = resolve; });
@@ -115,12 +127,12 @@ function makeTools(t, {
       return entry.done;
     },
   });
-  return { tools, dataDir, events, record, hosts, services, sessions, prepared, log, timers, isReady, texts, refused };
+  return { tools, dataDir, events, record, hosts, services, sessions, prepared, log, timers, isReady, texts, refused, graphs };
 }
 
 /** What open-terminal does for an OpenCode session: plan, start, then register it. */
-function launch(made, { key = 'temp-1', launchId = 'ses_new', projectPath = APP, isNew = true, options = {}, shell = '/bin/zsh', choice } = {}) {
-  const plan = made.tools.plan({ launchId, projectPath, isNew, options, shell, choice });
+function launch(made, { key = 'temp-1', launchId = 'ses_new', projectPath = APP, isNew = true, options = {}, shell = '/bin/zsh', choice, graph } = {}) {
+  const plan = made.tools.plan({ launchId, projectPath, isNew, options, shell, choice, graph });
   if (plan.error) return { plan };
   // As open-terminal has it: a new session waits for OpenCode's row.
   const session = liveSession(projectPath, { pendingLaunch: isNew ? { tag: launchId } : null });
@@ -189,7 +201,7 @@ test('at the launch the id is tracked at once, before any re-key, and the prepar
   assert.equal(waited, null, 'an optional start is not waited for');
   const [{ input, deps }] = made.prepared;
   assert.deepEqual({ ...input, signal: undefined }, {
-    launchFolder: plan.launchFolder, openCodeId: 'ses_new', directory: APP, isNew: true, tools: true,
+    launchFolder: plan.launchFolder, openCodeId: 'ses_new', directory: APP, isNew: true, tools: true, graph: false,
     model: undefined, variant: undefined, isChecked: false, checkedIn: null, deadlineMs: 2500, signal: undefined,
   });
   // The call of a session that OpenCode knows by its chosen id, while the app still has it under its temporary key.
@@ -983,4 +995,139 @@ test('stop_session on a session whose terminal has ended: the same stop in the s
   // A service that does not answer: not confirmed.
   const down = makeTools(t, { registered: () => true, discovered: () => false, reason: 'unreachable' });
   assert.deepEqual(await meanwhile(down, down.tools.stopEnded('ses_gone', APP)), { stopped: false, automations: 'not checked' });
+});
+
+// --- The code graph (design 5d; opencode-graph.js) ---
+
+const GRAPH = { name: 'codebase-memory-mcp', config: { type: 'local', command: ['/opt/cbm/codebase-memory-mcp'] } };
+
+test('the code graph alone, with the tools off, starts through the script, and the preparation adds it for the folder of the service the script names', async (t) => {
+  const made = makeTools(t, { settings: { [APP]: false } });
+  const { plan, session } = launch(made, { graph: GRAPH });
+  assert.deepEqual([plan.mode, plan.tools, plan.graph], ['optional', false, GRAPH]);
+  assert.ok(plan.script, 'through the script');
+  assert.equal(made.prepared[0].input.graph, true);
+  assert.equal(made.prepared[0].input.tools, false);
+  const link = made.prepared[0].deps.connect('/Users/demo/state');
+  assert.equal(await link.graph(APP), 'added');
+  assert.deepEqual(made.graphs.map(graph => [graph.service.stateHome, graph.calls]), [['/Users/demo/state', [['ensure', APP, GRAPH]]]]);
+  assert.equal(made.hosts[0].held.size, 0, "the tools' connection is not made");
+  // Its end lets the folder go; nothing is taken away.
+  made.tools.exited(session);
+  assert.deepEqual(made.graphs[0].calls, [['ensure', APP, GRAPH], ['release', APP]]);
+  // Without the graph and the tools: as before, no script.
+  const none = launch(makeTools(t, { settings: { [APP]: false } }), { graph: null });
+  assert.deepEqual([none.plan.script, none.plan.graph], [null, null]);
+});
+
+test('the code graph never goes to a service of its own: not with --server or --standalone, nor on Windows', (t) => {
+  const made = makeTools(t, { settings: { [APP]: false } });
+  for (const customArgs of ['--standalone', '--server http://127.0.0.1:1']) {
+    const plan = made.tools.plan({ launchId: 'ses_a', projectPath: APP, isNew: true, options: { customArgs }, shell: '/bin/zsh', graph: GRAPH });
+    assert.deepEqual([plan.graph, plan.script], [null, null], customArgs);
+  }
+  const windows = makeTools(t, { platform: 'win32' });
+  const plan = windows.tools.plan({ launchId: 'ses_a', projectPath: 'C:\\app', isNew: true, options: {}, shell: 'C:\\x\\powershell.exe', graph: GRAPH });
+  assert.deepEqual([plan.graph, plan.script], [null, null]);
+});
+
+test('without the script the graph comes after the start; a session herdr-core kept gets it back; the quit closes it and takes nothing away', async (t) => {
+  const made = makeTools(t, { settings: { [APP]: false } });
+  const plan = made.tools.plan({ launchId: 'ses_f', projectPath: APP, isNew: true, options: {}, shell: '/opt/none/fish', graph: GRAPH });
+  assert.deepEqual([plan.script, plan.graph], [null, GRAPH]);
+  const session = liveSession(APP, { pendingLaunch: { tag: 'ses_f' } });
+  made.sessions.set('f', session);
+  assert.equal(made.tools.started('f', session, plan), null, 'nothing to wait for');
+  await settle();
+  assert.deepEqual(made.graphs.map(graph => [graph.service.stateHome, graph.calls]), [[STATE_HOME, [['ensure', APP, GRAPH]]]]);
+
+  const kept = liveSession(APP);
+  made.sessions.set('ses_kept', kept);
+  made.tools.adopted('ses_kept', kept, { opencodeState: '/Users/demo/state' }, { graph: GRAPH });
+  await settle();
+  assert.deepEqual(made.graphs[1].calls, [['ensure', APP, GRAPH]]);
+  assert.equal(made.graphs[1].service.stateHome, '/Users/demo/state');
+  // One without the graph is not touched.
+  const plain = liveSession(APP);
+  made.sessions.set('ses_plain', plain);
+  made.tools.adopted('ses_plain', plain, { opencodeState: '/Users/demo/other' }, { graph: null });
+  assert.equal(made.graphs.length, 2);
+
+  made.tools.close();
+  for (const graph of made.graphs) assert.deepEqual(graph.calls.at(-1), ['close']);
+  assert.equal(made.graphs.some(graph => graph.calls.some(([call]) => call === 'remove')), false);
+});
+
+test('a preparation that never got to the graph (no service in time) still adds it at a later step; a required start that fails does not', async (t) => {
+  const made = makeTools(t, { settings: { [APP]: false } });
+  launch(made, { graph: GRAPH });
+  made.prepared[0].deps.connect(STATE_HOME);
+  made.prepared[0].finish({ ok: false, error: 'the service was not found in time' });
+  await settle();
+  assert.deepEqual(made.graphs[0].calls, [['ensure', APP, GRAPH]]);
+  // Once only, also when the preparation did get to it.
+  const once = makeTools(t, { settings: { [APP]: false } });
+  launch(once, { graph: GRAPH });
+  await once.prepared[0].deps.connect(STATE_HOME).graph(APP);
+  once.prepared[0].finish({ ok: false, error: 'it was too late to start OpenCode' });
+  await settle();
+  assert.deepEqual(once.graphs[0].calls, [['ensure', APP, GRAPH]]);
+  // A required start that fails is ended by open-terminal: nothing more for it.
+  const required = makeTools(t, { settings: { [APP]: false } });
+  const { waited } = launch(required, { graph: GRAPH, options: { opencodeModel: 'p/m' } });
+  required.prepared[0].deps.connect(STATE_HOME);
+  required.prepared[0].finish({ ok: false, error: 'the model' });
+  await waited;
+  await settle();
+  assert.deepEqual(required.graphs[0]?.calls ?? [], []);
+});
+
+test('a session that another one started: the graph names its folder only after the second check, and never a folder it refused', async (t) => {
+  const folder = projectFolder(t);
+  const made = makeTools(t, { settings: { [folder]: false } });
+  const { session } = launch(made, { projectPath: folder, options: BY_A_SESSION, graph: GRAPH });
+  fs.writeFileSync(path.join(folder, 'opencode.json'), '{}'); // after the start's own check
+  const link = made.prepared[0].deps.connect(STATE_HOME);
+  assert.equal(link.graph(folder), null, 'no request for the folder');
+  made.prepared[0].finish({ ok: false, error: 'the folder must not be named' });
+  await settle();
+  assert.deepEqual(made.graphs[0].calls, []);
+  assert.deepEqual(made.refused, [['temp-1', session, SETTINGS(folder)]]);
+  // Without the script: the check comes first, while open-terminal still waits.
+  const fish = makeTools(t, { settings: { [folder]: false } });
+  const plan = fish.tools.plan({ launchId: 'ses_f', projectPath: folder, isNew: true, options: BY_A_SESSION, shell: '/opt/none/fish', graph: GRAPH });
+  const alone = liveSession(folder, { pendingLaunch: { tag: 'ses_f' } });
+  fish.sessions.set('f', alone);
+  assert.deepEqual(await fish.tools.started('f', alone, plan), { ok: false, error: SETTINGS(folder) });
+  await settle();
+  assert.equal(fish.graphs.some(graph => graph.calls.length), false);
+  // Nothing there at the second check: the graph goes.
+  fs.rmSync(path.join(folder, 'opencode.json'));
+  const fine = makeTools(t, { settings: { [folder]: false } });
+  launch(fine, { projectPath: folder, options: BY_A_SESSION, graph: GRAPH });
+  assert.equal(await fine.prepared[0].deps.connect(STATE_HOME).graph(folder), 'added');
+  assert.deepEqual(fine.graphs[0].calls, [['ensure', folder, GRAPH]]);
+});
+
+test('the graph turned off: it is taken away from those folders and from the sessions in them, where it is certainly the app\'s; the sessions run on', async (t) => {
+  const made = makeTools(t, { settings: { [APP]: false, '/Users/demo/web': false } });
+  const first = launch(made, { graph: GRAPH });
+  await made.prepared[0].deps.connect(STATE_HOME).graph(APP);
+  const second = launch(made, { key: 'temp-2', launchId: 'ses_two', projectPath: '/Users/demo/web/sub', graph: GRAPH });
+  await made.prepared[1].deps.connect(STATE_HOME).graph('/Users/demo/web/sub');
+  const kept = liveSession('/Users/demo/other');
+  made.sessions.set('ses_kept', kept);
+  made.tools.adopted('ses_kept', kept, {}, { graph: GRAPH });
+  await settle();
+  made.tools.graphOff(['/Users/demo/app-link', '/Users/demo/web']);
+  await settle();
+  const removed = made.graphs[0].calls.filter(([call]) => call === 'remove').map(([, folder]) => folder).sort();
+  assert.deepEqual(removed, [APP, '/Users/demo/web', '/Users/demo/web/sub']);
+  assert.deepEqual([first.session.exited, second.session.exited, first.session.opencode.graph, second.session.opencode.graph], [false, false, null, null]);
+  assert.deepEqual(made.refused, []);
+  // Their ends let nothing more go; the session in another folder keeps it.
+  made.tools.exited(first.session);
+  made.tools.exited(second.session);
+  assert.equal(made.graphs[0].calls.some(([call]) => call === 'release'), false);
+  assert.ok(kept.opencode.graph);
 });

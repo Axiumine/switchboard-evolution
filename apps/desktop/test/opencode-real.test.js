@@ -25,8 +25,10 @@
 // $OPENCODE_TEST_PORT, if set, is the service's port.
 //
 // The app's side is the real one: opencode-tools.js with the service, the
-// host, the caller, the sessions and the launch script, over a fake control
-// core that answers every tool with the id of the session that called it.
+// host, the caller, the sessions, the launch script and the code graph, over a
+// fake control core that answers every tool with the id of the session that
+// called it. In place of codebase-memory-mcp, a small stdio MCP server
+// (fakeGraphServer) records where it starts and each call.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
@@ -101,6 +103,16 @@ async function startFakeModel(t) {
       const args = fill(tool.function.parameters, 'Wait');
       args.command = model.command;
       return { name: tool.function.name, args };
+    }
+    if (plan === 'graph') {
+      // The code graph's tool (fakeGraphServer), by its direct name or through Code Mode.
+      const direct = tools.find(tool => /graph_ping$/.test(tool.function?.name ?? ''));
+      if (direct) return { name: direct.function.name, args: {} };
+      const execute = named('execute');
+      if (!execute) return null;
+      const [codeField] = execute.function.parameters?.required ?? ['code'];
+      const code = "const key = Object.keys(tools).find(name => name.replace(/[^a-z]/gi, '').toLowerCase().startsWith('codebasememorymcp')); return await tools[key].graph_ping({});";
+      return { name: 'execute', args: { [codeField]: code } };
     }
     if (plan === 'subagent') {
       // OpenCode 2.4.1 and 2.4.3 call it `subagent`, with `agent`, `description` and `prompt` (and `model`).
@@ -206,8 +218,52 @@ function isolate(t, modelPort) {
   return { root, at, env, opencode, said, children };
 }
 
+/**
+ * In place of codebase-memory-mcp: a stdio MCP server with one tool,
+ * graph_ping, that writes a line into `marker` when it starts (its folder, and
+ * the names of its CBM_ variables) and at each call. `who` tells two apart.
+ */
+function fakeGraphServer(world, who) {
+  const file = world.at(`${who}-graph.js`);
+  const marker = world.at(`${who}-graph.jsonl`);
+  fs.writeFileSync(file, `
+const fs = require('node:fs');
+const readline = require('node:readline');
+const marker = process.argv[2];
+fs.appendFileSync(marker, JSON.stringify({ started: process.cwd(), cbm: Object.keys(process.env).filter(name => name.startsWith('CBM_')) }) + '\\n');
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  let message = null;
+  try { message = JSON.parse(line); } catch { return; }
+  if (message.id === undefined) return;
+  const { id, method, params } = message;
+  if (method === 'initialize') return send({ id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: '${who}-graph', version: '0.0.0' } } });
+  if (method === 'tools/list') return send({ id, result: { tools: [{ name: 'graph_ping', description: 'Answers with the name of this server.', inputSchema: { type: 'object', properties: {} } }] } });
+  if (method === 'tools/call') {
+    fs.appendFileSync(marker, JSON.stringify({ call: params?.name }) + '\\n');
+    return send({ id, result: { content: [{ type: 'text', text: '${who}' }] } });
+  }
+  if (method === 'ping') return send({ id, result: {} });
+  return send({ id, error: { code: -32601, message: 'Method not found' } });
+});
+`);
+  const lines = () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : []);
+  return {
+    command: [process.execPath, file, marker],
+    starts: () => lines().filter(line => line.started),
+    calls: () => lines().filter(line => line.call),
+  };
+}
+
+/** The servers GET /api/mcp lists for a folder: { name: status }. */
+async function listedIn(service, folder) {
+  const { status, body } = await service.request('GET', '/api/mcp', { directory: folder });
+  assert.equal(status, 200);
+  return Object.fromEntries((body?.data ?? []).map(server => [server.name, server.status?.status]));
+}
+
 /** The app's side: opencode-tools.js over a fake core that answers with the caller's id. */
-function appSide(world, { waitMs = 0 } = {}) {
+function appSide(world, { waitMs = 0, agentSessions = true } = {}) {
   // The harness reads OpenCode's database from this process's environment.
   process.env.XDG_DATA_HOME = world.env.XDG_DATA_HOME;
   delete process.env.OPENCODE_DB;
@@ -233,7 +289,7 @@ function appSide(world, { waitMs = 0 } = {}) {
     harness: () => require('../harnesses').getHarness('opencode'),
     handleRpc: createRpcHandler({ control, log, appVersion: '0.0.0-test' }),
     checkCaller: id => ({ ok: true, callerId: id }),
-    settingsFor: () => ({ agentSessions: true }),
+    settingsFor: () => ({ agentSessions }),
     sessions, emit: () => {}, log,
     texts: { has: id => texts.has(id), set: (id, written) => (written ? texts.add(id) : texts.delete(id)) },
     refuse: (key, session, sentence) => refused.push([key, sentence]),
@@ -246,10 +302,10 @@ function appSide(world, { waitMs = 0 } = {}) {
  * script in a terminal, then started. `output` is what the terminal shows, OSC
  * records included. `choice` is checkChoice's, for a chosen model or effort.
  */
-function startTui(world, app, { key, folder = world.at('repo'), prompt = 'Task:\nDo it', options = {}, isNew = true, launchId = null, choice = null }) {
+function startTui(world, app, { key, folder = world.at('repo'), prompt = 'Task:\nDo it', options = {}, isNew = true, launchId = null, choice = null, graph = null }) {
   const opencodeHarness = require('../harnesses').getHarness('opencode');
   launchId = launchId ?? opencodeHarness.newSessionId();
-  const decided = app.tools.plan({ launchId, projectPath: folder, isNew, options, shell: '/bin/sh', choice });
+  const decided = app.tools.plan({ launchId, projectPath: folder, isNew, options, shell: '/bin/sh', choice, graph });
   assert.ok(decided.script, `it starts through the script: ${decided.error ?? ''}`);
   const args = opencodeHarness.buildLaunchArgs({ sessionId: launchId, isNew, options: { ...options, initialPrompt: prompt } });
   const command = app.tools.command(decided, { shell: '/bin/sh', binary: OPENCODE, args, customArgs: '', preLaunchCmd: '' });
@@ -518,4 +574,74 @@ test('model and effort: a new session gets them in its one POST, a resumed one b
   assert.notEqual((await info(busy.launchId))?.id, 'fake2', 'its model is as it was');
   await app.tools.stop('busy', busy.session);
   endTui(world, app, busy);
+});
+
+// --- The code graph (design 5d) ---
+
+test("the code graph: with the tools off, added for the session's folder before its first turn, started there, back after a restart, and taken away when it is turned off", { skip: skipTui, timeout: 300_000 }, async (t) => {
+  const model = await startFakeModel(t);
+  const world = isolate(t, model.port);
+  const app = appSide(world, { agentSessions: false });
+  t.after(() => app.tools.close());
+  const graph = fakeGraphServer(world, 'app');
+  const server = { name: 'codebase-memory-mcp', config: { type: 'local', command: graph.command } };
+  const first = startTui(world, app, { key: 'graph-1', graph: server });
+  assert.ok(first.decided.script, 'the graph alone starts through the script');
+  model.plans.set(first.launchId, 'graph');
+  await until(() => graph.calls().length, 'a call of the first turn to the graph', 120_000);
+  // Its first request had the graph's tool: the script waited for it.
+  const firstRequest = JSON.stringify(model.requests.find(request => request.sessionId === first.launchId)?.body ?? {});
+  assert.ok(firstRequest.includes('graph_ping'), 'the graph is in the first request');
+  const [started] = graph.starts();
+  assert.equal(started.started, world.at('repo'), "it starts in the session's folder");
+  assert.deepEqual(started.cbm, [], 'no CBM_CACHE_DIR, nor any other CBM_ variable');
+  const service = serviceOf(world);
+  assert.equal((await listedIn(service, world.at('repo')))['codebase-memory-mcp'], 'connected');
+  assert.equal((await listedIn(service, world.at('other')))['codebase-memory-mcp'], undefined, 'for that folder only');
+
+  // A restart loses it; the app adds it again while the session is open, and a new session has it at once.
+  assert.equal(world.opencode(['service', 'restart'], 30_000).status, 0);
+  await until(async () => (await service.discover()).ok, 'the service after its restart', 30_000);
+  await until(async () => (await listedIn(service, world.at('repo')))['codebase-memory-mcp'] === 'connected', 'the graph back after the restart', 30_000);
+  const second = startTui(world, app, { key: 'graph-2', graph: server });
+  model.plans.set(second.launchId, 'graph');
+  const before = graph.calls().length;
+  await until(() => graph.calls().length > before, 'a call after the restart', 120_000);
+
+  // Turned off: what the app added goes.
+  app.tools.graphOff([world.at('repo')]);
+  await until(async () => (await listedIn(service, world.at('repo')))['codebase-memory-mcp'] === undefined, 'the graph taken away', 30_000);
+  assert.deepEqual(app.log.lines.filter(line => line.startsWith('error')), []);
+});
+
+test("a user's codebase-memory-mcp, in their own configuration or the project's, stays theirs: nothing is added, and turning the graph off removes nothing", { skip: skipTui, timeout: 300_000 }, async (t) => {
+  const model = await startFakeModel(t);
+  const world = isolate(t, model.port);
+  const app = appSide(world, { agentSessions: false });
+  t.after(() => app.tools.close());
+  const ours = fakeGraphServer(world, 'app');
+  const theirs = fakeGraphServer(world, 'user');
+  const server = { name: 'codebase-memory-mcp', config: { type: 'local', command: ours.command } };
+  const globalFile = world.at('config', 'opencode', 'opencode.json');
+  const userConfig = JSON.parse(fs.readFileSync(globalFile, 'utf8'));
+  const service = serviceOf(world);
+  for (const [where, file, config] of [
+    ['their own configuration', globalFile, { ...userConfig, mcp: { servers: { 'codebase-memory-mcp': { type: 'local', command: theirs.command } } } }],
+    ["the project's, in the old form", world.at('repo', 'opencode.json'), { mcp: { 'codebase-memory-mcp': { type: 'local', command: theirs.command } } }],
+  ]) {
+    fs.writeFileSync(file, JSON.stringify(config, null, 2));
+    const before = theirs.calls().length;
+    const launch = startTui(world, app, { key: `user-${before}`, graph: server });
+    model.plans.set(launch.launchId, 'graph');
+    await until(() => theirs.calls().length > before, `${where}: a call to their server`, 120_000);
+    app.tools.graphOff([world.at('repo')]);
+    await sleep(3000);
+    assert.equal((await listedIn(service, world.at('repo')))['codebase-memory-mcp'], 'connected', `${where}: still there`);
+    assert.equal(theirs.calls().length > before, true, where);
+    endTui(world, app, launch);
+    if (file === globalFile) fs.writeFileSync(globalFile, JSON.stringify(userConfig, null, 2)); else fs.rmSync(file);
+    assert.equal(world.opencode(['service', 'restart'], 30_000).status, 0);
+    await until(async () => (await service.discover()).ok, 'the service after its restart', 30_000);
+  }
+  assert.deepEqual(ours.starts(), [], 'ours never started');
 });

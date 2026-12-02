@@ -51,6 +51,133 @@ test('the server the agents registered is read from the user-wide mcpServers', (
   assert.equal(cbm.registeredServer({ configPath: path.join(dir, 'missing.json') }), null);
 });
 
+/**
+ * A temporary home and project for OpenCode's configuration. `readFile` reads
+ * only inside it: every other path (the folders above the project, up to the
+ * root, the system's folder) is missing, and is never read on this computer.
+ */
+function opencodeWorld(t) {
+  const root = fs.realpathSync(tmp(t, 'cbm-oc-'));
+  const at = (...parts) => path.join(root, ...parts);
+  fs.mkdirSync(at('home', '.config', 'opencode'), { recursive: true });
+  fs.mkdirSync(at('work', 'app', 'sub'), { recursive: true });
+  const read = [];
+  const readFile = (file, encoding) => {
+    read.push(file);
+    if (!file.startsWith(root + path.sep)) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' });
+    return fs.readFileSync(file, encoding);
+  };
+  const write = (file, value) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+  };
+  const base = { env: {}, home: at('home'), readFile, platform: 'linux' };
+  /** Every file and folder under the root, with its time: nothing may be written. */
+  const snapshot = () => {
+    const out = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        out.push(`${full} ${fs.lstatSync(full).mtimeMs}`);
+        if (entry.isDirectory()) walk(full);
+      }
+    };
+    walk(root);
+    return out.sort();
+  };
+  return { root, at, read, readFile, write, base, snapshot };
+}
+
+test("finds CBM in OpenCode's configuration: both forms, JSON with comments, another name with CBM's command, the project's, and one turned off", (t) => {
+  const w = opencodeWorld(t);
+  const global = w.at('home', '.config', 'opencode', 'opencode.json');
+  const server = { type: 'local', command: ['/opt/tools/codebase-memory-mcp', '--tool-profile=scout'] };
+  const registered = (extra = {}) => cbm.opencodeRegistered({ ...w.base, ...extra });
+
+  // OpenCode 1.x keeps servers under mcp.<name>, 2.x under mcp.servers.<name>.
+  w.write(global, { mcp: { 'codebase-memory-mcp': server } });
+  assert.equal(registered(), true, '1.x');
+  w.write(global, { mcp: { servers: { 'codebase-memory-mcp': server } } });
+  assert.equal(registered(), true, '2.x');
+  fs.rmSync(global);
+  w.write(w.at('home', '.config', 'opencode', 'opencode.jsonc'), `{
+    // The user's notes
+    "mcp": { "servers": { "codebase-memory-mcp": { "type": "local", "command": ["/opt/tools/codebase-memory-mcp"], }, }, },
+  }`);
+  assert.equal(registered(), true, 'JSON with comments and trailing commas');
+  fs.rmSync(w.at('home', '.config', 'opencode', 'opencode.jsonc'));
+
+  // Another name, with a command that runs CBM.
+  w.write(global, { mcp: { servers: { graph: { type: 'local', command: ['/somewhere/codebase-memory-mcp'] } } } });
+  assert.equal(registered(), true, "another name with CBM's binary");
+  w.write(global, { mcp: { graph: { type: 'local', command: ['/usr/bin/env', 'codebase-memory-mcp', '--tool-profile=analysis'] } } });
+  assert.equal(registered(), true, "another name that starts CBM's binary through env");
+  w.write(global, { mcp: { graph: { type: 'local', command: ['C:\\Tools\\codebase-memory-mcp.exe'] } } });
+  assert.equal(registered(), true, "CBM's binary on Windows");
+
+  // Turned off by the user: it counts, and is never turned on again.
+  w.write(global, { mcp: { servers: { 'codebase-memory-mcp': { ...server, enabled: false } } } });
+  assert.equal(registered(), true, 'a server the user turned off');
+  w.write(global, { mcp: { 'codebase-memory-mcp': { enabled: false } } });
+  assert.equal(registered(), true, 'an entry that only turns it off');
+  fs.rmSync(global);
+
+  // The project's configuration, only with a folder: in it, in its .opencode, or in a folder above it.
+  const folder = w.at('work', 'app', 'sub');
+  for (const file of [
+    w.at('work', 'app', 'sub', 'opencode.json'),
+    w.at('work', 'app', 'sub', '.opencode', 'opencode.jsonc'),
+    w.at('work', 'app', 'opencode.jsonc'),
+    w.at('work', '.opencode', 'opencode.json'),
+  ]) {
+    w.write(file, { mcp: { servers: { 'codebase-memory-mcp': server } } });
+    assert.equal(registered({ folder }), true, file);
+    assert.equal(registered(), false, `${file}: not without the folder`);
+    fs.rmSync(file);
+  }
+  assert.equal(registered({ folder }), false);
+
+  // Where OpenCode is told to look.
+  const xdg = w.at('xdg');
+  w.write(path.join(xdg, 'opencode', 'opencode.json'), { mcp: { 'codebase-memory-mcp': server } });
+  assert.equal(registered({ env: { XDG_CONFIG_HOME: xdg } }), true, 'XDG_CONFIG_HOME');
+  assert.equal(registered(), false, 'not without it');
+  assert.equal(registered({ env: { OPENCODE_CONFIG_DIR: path.join(xdg, 'opencode') } }), true, 'OPENCODE_CONFIG_DIR');
+  assert.equal(registered({ env: { OPENCODE_CONFIG: path.join(xdg, 'opencode', 'opencode.json') } }), true, 'OPENCODE_CONFIG');
+  assert.equal(registered({ env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { 'codebase-memory-mcp': server } }) } }), true, 'OPENCODE_CONFIG_CONTENT');
+
+});
+
+test("finds nothing without CBM: no file, a file that cannot be read or is not JSON, another server; and it writes nothing", (t) => {
+  const w = opencodeWorld(t);
+  /** Its answer, and nothing under the root was made or changed meanwhile. */
+  const registered = (extra = {}) => {
+    const before = w.snapshot();
+    const found = cbm.opencodeRegistered({ ...w.base, folder: w.at('work', 'app'), ...extra });
+    assert.deepEqual(w.snapshot(), before, 'nothing is written');
+    return found;
+  };
+  const global = w.at('home', '.config', 'opencode', 'opencode.json');
+  const project = w.at('work', 'app', 'opencode.json');
+  assert.equal(registered(), false, 'no file');
+  fs.mkdirSync(global);
+  assert.equal(registered(), false, 'a folder where the file would be');
+  fs.rmdirSync(global);
+  for (const text of ['{ not json', '[]', 'null', '{"mcp": []}', '{"mcp": {"servers": null}}']) {
+    w.write(project, text);
+    assert.equal(registered(), false, text);
+  }
+  w.write(project, { mcp: { servers: { playwright: { type: 'local', command: ['npx', '@playwright/mcp'] }, 'codebase-memory-mcp-other': { type: 'remote', url: 'http://127.0.0.1:1' } } } });
+  assert.equal(registered(), false, 'other servers');
+  w.write(project, { mcp: { servers: { other: { type: 'local', command: ['/opt/codebase-memory-mcp-wrapper', 'codebase-memory-mcp-like'] } } } });
+  assert.equal(registered(), false, 'a command that only looks like it');
+  w.write(project, { mcp: { servers: { 'codebase-memory-mcp': { type: 'local', command: ['/opt/cbm'] } } } });
+  const unreadable = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
+  assert.equal(registered({ readFile: unreadable }), false, 'files that cannot be read');
+  // Only files of OpenCode's configuration are read.
+  for (const name of new Set(w.read.map(file => path.basename(file)))) assert.ok(['opencode.json', 'opencode.jsonc', 'config.json'].includes(name), name);
+});
+
 test('locateCbm: override, settings, the agents\' binary, then the install folder and PATH', (t) => {
   const home = tmp(t, 'cbm-home-');
   const versions = new Map();

@@ -50,3 +50,14 @@ export function worktreeNote(f: FolderLike): string | null {
   const branch = f.branch ? `, branch ${f.branch}` : '';
   return `Worktree${of}${branch}. Its code graph is its own, deleted when it leaves the project.`;
 }
+
+/**
+ * How an agent gets the code graph, for the Agents card: from its own config
+ * ('global'), from the computer for each session ('session'), or not at all
+ * without codebase-memory-mcp. OpenCode's is added to its service, which needs 2.4.1.
+ */
+export function agentGraphNote(id: 'claude' | 'codex' | 'opencode', how: string | null | undefined): string {
+  if (how === 'global') return 'has it in its own config';
+  if (how !== 'session') return 'needs codebase-memory-mcp';
+  return `gets it per session from the computer${id === 'opencode' ? '. Needs OpenCode 2.4.1 or newer.' : ''}`;
+}

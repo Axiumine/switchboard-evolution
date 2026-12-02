@@ -99,7 +99,8 @@ printf '%s\\0' "$@"
   knowledge.init({
     db, projects, log: { warn() {} },
     client: { refresh: () => ({ ok: true, path: CBM }) },
-    locator: { SERVER_NAME: 'codebase-memory-mcp', registeredServer: () => null, codexRegistered: () => false },
+    // OpenCode has CBM in its own configuration here, so its sessions start as without the graph (opencode-tools.test.js has it).
+    locator: { SERVER_NAME: 'codebase-memory-mcp', registeredServer: () => null, codexRegistered: () => false, opencodeRegistered: () => true },
     cbmDir: () => at('user data', 'cbm'),
   });
 

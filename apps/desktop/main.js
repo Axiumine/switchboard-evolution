@@ -994,6 +994,8 @@ knowledge.init({
   watchRepo: (dir) => gitGraphService.ensureRepoWatch(dir),
   syncBrief: (id) => projects.syncProjectBrief(id),
   cbmDir: () => path.join(app.getPath('userData'), 'cbm'),
+  // What the app added to OpenCode's service for those folders goes (opencode-tools.js).
+  onGraphOff: (_projectId, folders) => opencodeTools.graphOff(folders),
 });
 // Projects with the code graph on get a "Code graph" section in their managed block.
 projects.addBriefSection((id) => knowledge.briefSection(id));
@@ -4006,6 +4008,16 @@ function keptTools({ launchId = null, tokenHash }) {
   return { launchId, tokenHash: typeof tokenHash === 'string' && TOKEN_HASH.test(tokenHash) ? tokenHash : null };
 }
 
+/** The code graph's server for an OpenCode session of the project, when the app adds it (knowledge.js sessionLaunch), or null. */
+function opencodeGraphFor(projectId) {
+  try {
+    return knowledge.sessionLaunch(projectId, 'opencode').opencodeServer ?? null;
+  } catch (err) {
+    log.warn('[knowledge] session launch', err.message);
+    return null;
+  }
+}
+
 /**
  * The sessions herdr-core kept running while Switchboard was closed: each is
  * rebuilt from its labels and attached again, its screen and history first,
@@ -4065,8 +4077,8 @@ async function adoptHcSessions() {
       claimKnownClaudeId(sessionId, session);
       if (session.activity) startTerminalActivitySweep();
       wireSessionPty(sessionId, session, harness);
-      // Its tools come back on a new connection to OpenCode's service (opencode-tools.js).
-      if (runtimeId === 'opencode') opencodeTools.adopted(sessionId, session, labels);
+      // Its tools come back on a new connection to OpenCode's service, and its code graph there (opencode-tools.js).
+      if (runtimeId === 'opencode') opencodeTools.adopted(sessionId, session, labels, { graph: opencodeGraphFor(session.projectId) });
       log.info(`[hc] picked up ${sessionId} (${labels.kind || 'cli'}) running in ${record.address}`);
     } catch (err) {
       log.error(`[hc] could not pick up ${sessionId || 'a session'}`, err);
@@ -4519,10 +4531,13 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         return { ok: false, error: protectedStart.error };
       }
       given = giveTools(sessionId, { harnessId: harness.id, projectPath, graph });
-      // OpenCode gets them from the app once it has started; with them, or with
-      // a model chosen, it starts through its launch script (opencode-tools.js).
+      // OpenCode gets them from the app once it has started, and the code
+      // graph's server in its service; with either, or with a model chosen, it
+      // starts through its launch script (opencode-tools.js).
       if (harness.id === 'opencode') {
-        opencodeLaunch = opencodeTools.plan({ launchId, projectPath, isNew: startFresh, options: sessionOptions, shell, choice: opencodeChoice });
+        opencodeLaunch = opencodeTools.plan({
+          launchId, projectPath, isNew: startFresh, options: sessionOptions, shell, choice: opencodeChoice, graph: graph.opencodeServer ?? null,
+        });
         if (opencodeLaunch.error) {
           undoLaunch();
           return { ok: false, error: opencodeLaunch.error };
