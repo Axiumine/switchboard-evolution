@@ -310,6 +310,22 @@ test('a session resumed with the tools off has the text of an earlier start take
   assert.equal(never.services[0].discoveries, calls, 'it gave up');
 });
 
+test('turned off: a text written in this start is taken away even if its record could not be saved', async (t) => {
+  const settings = {};
+  const made = makeTools(t, { settings });
+  made.texts.add = () => { throw new Error('database is locked'); };
+  launch(made, { key: 'ses_a', launchId: 'ses_a', isNew: false });
+  const link = made.prepared[0].deps.connect('/Users/demo/.local/state');
+  link.attach(APP);
+  assert.equal((await link.sessions.setInstructions('ses_a', APP, link.instructions(APP))).ok, true);
+  assert.deepEqual([...made.texts], [], 'not recorded');
+  made.record.length = 0;
+  settings[APP] = false;
+  made.tools.settingsChanged();
+  await settle();
+  assert.deepEqual(made.record, [['DELETE', '/api/experimental/session/ses_a/instructions/entries/switchboard', APP, null], ['release', APP]]);
+});
+
 test('a session resumed with the tools off and no record of a text contacts nothing: no service, no registration', async (t) => {
   // It never had the tools; and it had them in an earlier start, but its text was never written.
   for (const texts of [new Set(), new Set(['ses_other'])]) {

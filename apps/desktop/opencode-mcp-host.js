@@ -26,6 +26,8 @@ const SETTLE_MS = 100; // OpenCode does not say when its list of tools is ready
 const FAST_RETRY_MS = 100;
 const FAST_RETRIES_FOR_MS = 30_000;
 const SLOWEST_RETRY_MS = 5_000;
+// A connection that served this long has worked: an attach failure after it is a new one, said again.
+const WORKED_FOR_MS = 5_000;
 const HANDSHAKE_TIME_LIMIT_MS = 10_000;
 const CONFIG_CLASH = '_app'; // after our name, where the user's configuration has a server with it
 
@@ -123,7 +125,7 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     } catch {
       return retry(entry);
     }
-    const link = { socket, calls: new Map(), isOpen: false, hasServed: false };
+    const link = { socket, calls: new Map(), isOpen: false, servedAt: null };
     entry.link = link;
     entry.name = serverName;
     socket.on('open', () => {
@@ -149,12 +151,14 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     entry.isReady = false;
     if (isGone(entry)) return;
     const isFailedAttach = code === 1011;
-    if (link.hasServed && !isFailedAttach) {
+    if (link.servedAt !== null && !isFailedAttach) {
       entry.lostAt = null;
       entry.delay = 0;
     }
-    // The service could not attach the tools to the folder: no reason to hurry, and said once until it changes.
-    if (isFailedAttach && entry.lastClose !== 1011) log.warn(`[opencode] the service could not attach Switchboard's tools in ${entry.folder}`);
+    // The service could not attach the tools to the folder: no reason to hurry, and said once until it changes,
+    // or after a connection that worked. One that lists the tools and fails at once has not worked.
+    const hasWorked = link.servedAt !== null && timers.now() - link.servedAt >= WORKED_FOR_MS;
+    if (isFailedAttach && (entry.lastClose !== 1011 || hasWorked)) log.warn(`[opencode] the service could not attach Switchboard's tools in ${entry.folder}`);
     entry.lastClose = code;
     retry(entry, { slow: isFailedAttach });
   }
@@ -204,7 +208,7 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     if (!reply || controller.signal.aborted) return;
     send(link, reply);
     if (message.method === 'tools/list' && reply.result) {
-      link.hasServed = true;
+      link.servedAt ??= timers.now();
       toolsListed(entry, link);
     }
   }

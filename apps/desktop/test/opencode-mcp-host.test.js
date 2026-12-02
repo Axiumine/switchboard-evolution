@@ -449,6 +449,30 @@ test('1011 after the connection opened backs off over time, up to 5 s, and is lo
   assert.equal(said(), 2, 'said again: it had changed');
 });
 
+test('a 1011 that ends a connection that worked for a while is said again, even after an earlier 1011', async () => {
+  let fails = true;
+  const made = makeHost({
+    onCreate(socket) {
+      socket.accept();
+      if (fails) socket.drop(1011);
+      else socket.receive(request(1, 'tools/list'));
+    },
+  });
+  const said = () => made.log.lines.filter(line => /could not attach/.test(line)).length;
+  made.host.retain(APP, 'a');
+  await made.timers.advance(1000);
+  assert.equal(said(), 1);
+  fails = false;
+  await made.timers.advance(5000);
+  const working = made.WebSocket.made.at(-1);
+  assert.equal(working.sent[0]?.id, 1, 'it served');
+  await made.timers.advance(60 * 60_000); // an hour of work
+  fails = true;
+  working.drop(1011);
+  await settle();
+  assert.equal(said(), 2);
+});
+
 test('a connection that opens but never serves is not a recovery: 100 ms for 30 s, then slower', async () => {
   const made = makeHost({ onCreate(socket) { socket.accept(); socket.drop(1006); } });
   made.host.retain(APP, 'a');

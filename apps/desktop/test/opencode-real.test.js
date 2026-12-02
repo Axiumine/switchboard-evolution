@@ -199,6 +199,8 @@ function appSide(world, { waitMs = 0 } = {}) {
   const log = { lines: [] };
   for (const level of ['info', 'warn', 'error', 'debug']) log[level] = (...args) => log.lines.push(`${level} ${args.map(String).join(' ')}`);
   const sessions = new Map();
+  const texts = new Set(); // the database's record of which sessions have the instructions (db.js opencodeText)
+  const refused = []; // R81: sessions refused after their start (none here: no session is started by another one)
   const tools = createOpencodeTools({
     dataDir: world.at('app-data'), home: world.env.HOME, env: world.env,
     harness: () => require('../harnesses').getHarness('opencode'),
@@ -206,8 +208,10 @@ function appSide(world, { waitMs = 0 } = {}) {
     checkCaller: id => ({ ok: true, callerId: id }),
     settingsFor: () => ({ agentSessions: true }),
     sessions, emit: () => {}, log,
+    texts: { has: id => texts.has(id), set: (id, written) => (written ? texts.add(id) : texts.delete(id)) },
+    refuse: (key, session, sentence) => refused.push([key, sentence]),
   });
-  return { tools, calls, sessions, log };
+  return { tools, calls, sessions, log, texts, refused };
 }
 
 /** Start a session as open-terminal does: plan, the command through the launch script in a terminal, then started. */
@@ -269,6 +273,7 @@ test('a first turn through the launch script, in two TUIs of one folder: each ca
     assert.ok(firstRequest.includes(name), 'and so are the tools, under their name');
   }
   assert.deepEqual(app.log.lines.filter(line => line.startsWith('error')), []);
+  assert.deepEqual([...app.texts].sort(), [first.launchId, second.launchId].sort(), 'both texts are recorded');
 });
 
 test('a subagent acts as its main session', { skip: skipTui, timeout: 180_000 }, async (t) => {

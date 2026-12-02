@@ -235,10 +235,12 @@ function createOpencodeTools({
   }
 
   function takeTools(own) {
+    // Written in this start (its record may not have been saved), or in an earlier one.
+    const hasText = own.hasText || hasRecordedText(own.openCodeId);
     own.tools = false;
     own.hasText = false;
     if (!own.folders.length) return;
-    if (hasRecordedText(own.openCodeId)) writeText(own, null);
+    if (hasText) writeText(own, null);
     letGo(own);
   }
 
