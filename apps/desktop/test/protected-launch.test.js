@@ -43,6 +43,15 @@ function temp(t) {
 
 const real = p => fs.realpathSync(p);
 const settingsFile = (folder, name = 'settings.json') => path.join(folder, '.claude', name);
+
+/** A Git checkout in `folder` with one commit, and a linked worktree of it in each of `linked`. */
+function checkout(folder, ...linked) {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const run = (...args) => execFileSync('git', args, { cwd: folder, env, stdio: 'ignore' });
+  run('init', '-q');
+  run('-c', 'user.name=Demo', '-c', 'user.email=demo@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
+  linked.forEach((at, n) => run('worktree', 'add', '-q', '-b', `side-${n}`, at));
+}
 const UNREADABLE = file => `Switchboard could not read the project's Claude settings in ${file}, so the session was not started.`;
 const FOLDER = folder => `Switchboard could not write the folder ${folder} in the session's Claude settings, so the session was not started.`;
 const CODEX = entry => `Switchboard could not check the project's Codex settings in ${entry}, so the session was not started.`;
@@ -65,6 +74,8 @@ function settingsOf(result) {
 /** The forms of a folder in a rule: as it is written, then its real path if that is another. */
 const forms = (...folders) => [...new Set(folders.flatMap(folder => [folder, real(folder)]))];
 const anchored = (tool, rest, ...folders) => forms(...folders).map(folder => `${tool}(/${folder}${rest})`);
+/** The same rule at each place (a folder inside its checkout, '' for the root) in any checkout Claude makes in the main checkout `main`. */
+const inWorktrees = (tool, rest, main, ...places) => places.map(place => `${tool}(/${main}/.claude/worktrees/*${place ? `/${place}` : ''}${rest})`);
 
 // --- Claude: what is copied ---
 
@@ -229,6 +240,44 @@ test("the project's sandbox, when it is on, comes with what it refuses only, and
   assert.deepEqual(settingsOf(claude(app)), { sandbox: { enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false } });
 });
 
+test("the project's sandbox.failIfUnavailable comes only when it is exactly true, so that no command runs unsandboxed where the user's session would not start", (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('repo', 'app');
+  const main = folder('repo');
+  const repository = { top: main, main };
+  const file = settingsFile(app);
+  const ON = { enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false };
+  put(file, { sandbox: { enabled: true, failIfUnavailable: true } });
+  assert.equal(JSON.stringify(settingsOf(claude(app))), JSON.stringify({ sandbox: { ...ON, failIfUnavailable: true } }));
+  // With the lists, before them.
+  put(file, { sandbox: { network: { deniedDomains: ['evil.example'] }, failIfUnavailable: true, filesystem: { denyWrite: ['/etc'] }, enabled: true } });
+  assert.equal(JSON.stringify(settingsOf(claude(app))), JSON.stringify({
+    sandbox: { ...ON, failIfUnavailable: true, filesystem: { denyWrite: ['/etc'] }, network: { deniedDomains: ['evil.example'] } },
+  }));
+  // Claude merges the files: true in one, the sandbox on in another.
+  put(file, { sandbox: { failIfUnavailable: true } });
+  put(settingsFile(main, 'settings.local.json'), { sandbox: { enabled: true } });
+  assert.deepEqual(settingsOf(claude(app, { repository })), { sandbox: { ...ON, failIfUnavailable: true } });
+  put(file, { sandbox: { enabled: true, failIfUnavailable: false } });
+  put(settingsFile(main, 'settings.local.json'), { sandbox: { failIfUnavailable: true } });
+  assert.deepEqual(settingsOf(claude(app, { repository })), { sandbox: { ...ON, failIfUnavailable: true } });
+  fs.rmSync(settingsFile(main, 'settings.local.json'));
+  // Any other value, or the sandbox off, gives nothing of it.
+  for (const sandbox of [{ enabled: true, failIfUnavailable: false }, { enabled: true }]) {
+    put(file, { sandbox });
+    assert.deepEqual(settingsOf(claude(app)), { sandbox: ON }, JSON.stringify(sandbox));
+  }
+  put(file, { sandbox: { enabled: false, failIfUnavailable: true } });
+  assert.deepEqual(settingsOf(claude(app)), {});
+  // A wrong type refuses the start, as in every place read, also where the sandbox is off.
+  for (const value of ['true', 1, null, [], {}]) {
+    for (const enabled of [true, false]) {
+      put(file, { sandbox: { enabled, failIfUnavailable: value } });
+      assert.deepEqual(claude(app), { error: UNREADABLE(file) }, JSON.stringify(value));
+    }
+  }
+});
+
 test('a type this task does not expect refuses the start, wherever it is; places it does not read do not', (t) => {
   const { folder, put } = temp(t);
   const app = folder('app');
@@ -260,6 +309,44 @@ test('a type this task does not expect refuses the start, wherever it is; places
     put(file, JSON.stringify(value));
     assert.deepEqual(settingsOf(claude(app)), {}, JSON.stringify(value));
   }
+});
+
+test('a deny or ask rule that Claude might not read refuses the start, as Claude would wait for an answer; the rules that worked in the trials pass', (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('repo', 'app');
+  const main = folder('repo');
+  const repository = { top: main, main };
+  const files = [settingsFile(app), settingsFile(app, 'settings.local.json'), settingsFile(main, 'settings.local.json')];
+  const unreadable = [
+    // The trials: Claude asked "Settings Warning … Continue?" for both.
+    '', 'Bash(',
+    // Not one tool name, then at most one pair that closes at the end.
+    'Bash(x', 'Bash)', 'Bash(a)b', 'Bash(x))', '(x)', '()', ' Bash', 'Bash ', 'Bash (x)', 'Ba sh', 'Ba*sh', 'mcp__srv__*', 'Bash.x', 'Bäsh',
+    // Another bracket that is not matched, a NUL or a new line inside.
+    'Bash(a(b)', 'Bash(a)b)', 'Read((x)', 'Bash(a\nb)', 'Bash(a\rb)', 'Bash(a\0b)', 'Bash\n', 'Bash(x)\n',
+  ];
+  for (const file of files) {
+    for (const kind of ['deny', 'ask']) {
+      for (const rule of unreadable) {
+        put(file, { permissions: { [kind]: ['Bash(fine)', rule] } });
+        const result = claude(app, { repository });
+        assert.deepEqual(result, { error: UNREADABLE(file) }, `${kind} ${JSON.stringify(rule)} in ${file}`);
+      }
+    }
+    fs.rmSync(file);
+  }
+  // The rule's text is never shown.
+  put(files[0], { permissions: { deny: ['Bash(sk-not-to-be-shown'] } });
+  assert.doesNotMatch(claude(app).error, /sk-not-to-be-shown/);
+  fs.rmSync(files[0]);
+  const readable = [
+    // The trials: Claude read both without a word. The second is the rule built for a folder named a)(b.
+    'Read(//x/[)', 'Read(//Users/demo/work/a)(b/top/**)',
+    'Bash', 'Read', 'mcp__srv__tool', 'mcp__my-srv__get_x', 'Bash(npm run test:*)', 'Read(./Finance (2024)/**)',
+    'Bash(echo (a) (b))', 'Bash(a)(b)', 'Skill(x:y)', 'WebFetch(domain:example.com)', 'Bash()', 'Bash(*)', 'Read(~/x/**)',
+  ];
+  put(files[0], { permissions: { deny: readable, ask: readable } });
+  assert.deepEqual(settingsOf(claude(app)), { permissions: { deny: readable, ask: readable } });
 });
 
 test('a missing file or folder is fine; one that cannot be used refuses the start and shows only its path', onPosix, (t) => {
@@ -420,13 +507,10 @@ test('on a file system that ignores case, the real path has the case on disk, fo
     [at('up', 'there'), path.join(real(base), 'Up', 'there'), at('up'), path.join(real(base), 'Up')]);
 });
 
-test('on Windows a rule gets the folder in the form Claude matches, and other paths refuse it', () => {
-  const files = {
-    'C:\\Users\\demo\\app\\.claude\\settings.json': '{"permissions":{"deny":["Read(/top/**)","Read(./x)"]}}',
-    '\\\\server\\share\\app\\.claude\\settings.json': '{"permissions":{"deny":["Read(/top/**)"]}}',
-  };
+/** A file system of Windows with only `files` (path → text) in it, which are their own real paths. */
+function fakeFs(files) {
   const fds = [];
-  const windowsFs = {
+  return {
     constants: { O_RDONLY: 0 },
     openSync(at) {
       if (!(at in files)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
@@ -439,8 +523,15 @@ test('on Windows a rule gets the folder in the form Claude matches, and other pa
     lstatSync() { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
     realpathSync: at => at,
   };
+}
+
+test('on Windows a rule gets the folder in the form Claude matches, and other paths refuse it', () => {
+  const files = {
+    'C:\\Users\\demo\\app\\.claude\\settings.json': '{"permissions":{"deny":["Read(/top/**)","Read(./x)"]}}',
+    '\\\\server\\share\\app\\.claude\\settings.json': '{"permissions":{"deny":["Read(/top/**)"]}}',
+  };
   const run = folder => protectLaunch({
-    cli: 'claude', folder, repository: null, worktree: false, addDirs: '', customArgs: '', fs: windowsFs, paths: path.win32, platform: 'win32',
+    cli: 'claude', folder, repository: null, worktree: false, addDirs: '', customArgs: '', fs: fakeFs(files), paths: path.win32, platform: 'win32',
   });
   assert.deepEqual(settingsOf(run('C:\\Users\\demo\\app')).permissions.deny, ['Read(/top/**)', 'Read(//c/Users/demo/app/top/**)', 'Read(./x)']);
   assert.deepEqual(run('\\\\server\\share\\app'), { error: FOLDER('\\\\server\\share\\app') });
@@ -512,6 +603,135 @@ test('with Worktree the start folder is not added, and the text of its own CLAUD
   assert.equal(claude(app).protection.appendSystemPrompt, null);
 });
 
+// --- Claude: the rules in Worktree's checkouts ---
+// With Worktree, Claude makes the session's checkout in <main checkout>/.claude/worktrees/<name>, also for a start in a
+// subfolder or in a linked worktree, and the session works there: a rule with one slash must hold at the start folder's
+// place in it too. The form is the one the trials found to hold in every case.
+
+test("with Worktree, a rule with one slash holds at the start folder's place in Claude's checkouts too, from the root and from a subfolder", async (t) => {
+  const { folder, put } = temp(t);
+  const root = folder('repo');
+  checkout(root);
+  const sub = folder('repo', 'sub');
+  const deep = folder('repo', 'sub', 'deep er');
+  put(settingsFile(root), { permissions: { deny: ['Read(/top/**)', 'Bash(rm *)', 'Read(./rel/**)', 'Read(//abs/**)'], ask: ['Edit(/edits/**)'] } });
+  put(settingsFile(root, 'settings.local.json'), { permissions: { deny: ['Read(/secrets/**)'] } });
+  put(settingsFile(sub), { permissions: { deny: ['Read(/top/**)', 'Bash(rm *)'] } });
+  put(settingsFile(sub, 'settings.local.json'), { permissions: { ask: ['Write(/w)'] } });
+  put(settingsFile(deep), { permissions: { deny: ['Edit(/x)'] } });
+  const { repository } = await findRepository(sub);
+  const main = real(root);
+  assert.deepEqual(repository, { top: main, main });
+  const json = (start, worktree) => JSON.stringify(settingsOf(claude(start, { repository, worktree })));
+  const when = (worktree, list) => (worktree ? list : []);
+
+  // From the checkout's root: the root's local file is the start folder's.
+  for (const worktree of [false, true]) {
+    assert.equal(json(root, worktree), JSON.stringify({ permissions: {
+      deny: [
+        'Read(/top/**)', ...anchored('Read', '/top/**', root), ...when(worktree, inWorktrees('Read', '/top/**', main, '')),
+        'Bash(rm *)', 'Read(./rel/**)', 'Read(//abs/**)',
+        'Read(/secrets/**)', ...anchored('Read', '/secrets/**', root), ...when(worktree, inWorktrees('Read', '/secrets/**', main, '')),
+      ],
+      ask: ['Edit(/edits/**)', ...anchored('Edit', '/edits/**', root), ...when(worktree, inWorktrees('Edit', '/edits/**', main, ''))],
+    } }), `Worktree ${worktree}`);
+  }
+  // The exact text, as the trials wrote it.
+  assert.ok(json(root, true).includes(`"Read(//${main.slice(1)}/.claude/worktrees/*/top/**)"`));
+
+  // From a subfolder: the main root's local file is anchored at both, and so is its place in the checkouts.
+  for (const worktree of [false, true]) {
+    assert.equal(json(sub, worktree), JSON.stringify({ permissions: {
+      deny: [
+        'Read(/top/**)', ...anchored('Read', '/top/**', sub), ...when(worktree, inWorktrees('Read', '/top/**', main, 'sub')),
+        'Bash(rm *)',
+        'Read(/secrets/**)', ...anchored('Read', '/secrets/**', sub, main), ...when(worktree, inWorktrees('Read', '/secrets/**', main, 'sub', '')),
+      ],
+      ask: ['Write(/w)', ...anchored('Write', '/w', sub), ...when(worktree, inWorktrees('Write', '/w', main, 'sub'))],
+    } }), `Worktree ${worktree}`);
+  }
+  assert.ok(json(sub, true).includes(`"Read(//${main.slice(1)}/.claude/worktrees/*/sub/top/**)"`));
+  // Deeper, with a space in a name.
+  assert.deepEqual(settingsOf(claude(deep, { repository, worktree: true })).permissions.deny, [
+    'Edit(/x)', ...anchored('Edit', '/x', deep), ...inWorktrees('Edit', '/x', main, 'sub/deep er'),
+    'Read(/secrets/**)', ...anchored('Read', '/secrets/**', deep, main), ...inWorktrees('Read', '/secrets/**', main, 'sub/deep er', ''),
+  ]);
+});
+
+test("with Worktree in a linked worktree, the rules hold in the checkouts that Claude makes in the main checkout", async (t) => {
+  const { folder, put, at } = temp(t);
+  const root = folder('code', 'main');
+  checkout(root, at('code', 'side'));
+  const side = at('code', 'side');
+  const sub = folder('code', 'side', 'sub');
+  put(settingsFile(side), { permissions: { deny: ['Read(/top/**)'] } });
+  put(settingsFile(side, 'settings.local.json'), { permissions: { ask: ['Edit(/edits/**)'] } });
+  put(settingsFile(sub), { permissions: { deny: ['Read(/top/**)'] } });
+  put(settingsFile(root, 'settings.local.json'), { permissions: { deny: ['Read(/secrets/**)'] } });
+  const main = real(root);
+
+  const fromSide = await findRepository(side);
+  assert.deepEqual(fromSide.repository, { top: real(side), main });
+  const settings = worktree => settingsOf(claude(side, { repository: fromSide.repository, worktree }));
+  assert.equal(JSON.stringify(settings(true)), JSON.stringify({ permissions: {
+    deny: [
+      'Read(/top/**)', ...anchored('Read', '/top/**', side), ...inWorktrees('Read', '/top/**', main, ''),
+      'Read(/secrets/**)', ...anchored('Read', '/secrets/**', side, main), ...inWorktrees('Read', '/secrets/**', main, ''),
+    ],
+    ask: ['Edit(/edits/**)', ...anchored('Edit', '/edits/**', side), ...inWorktrees('Edit', '/edits/**', main, '')],
+  } }));
+  // Never in the linked worktree's own: Claude does not make them there.
+  assert.doesNotMatch(JSON.stringify(settings(true)), new RegExp(`${real(side).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.claude/worktrees`));
+  assert.doesNotMatch(JSON.stringify(settings(false)), /worktrees/);
+
+  const fromSub = await findRepository(sub);
+  assert.deepEqual(fromSub.repository, { top: real(side), main });
+  assert.equal(JSON.stringify(settingsOf(claude(sub, { repository: fromSub.repository, worktree: true }))), JSON.stringify({ permissions: {
+    deny: [
+      'Read(/top/**)', ...anchored('Read', '/top/**', sub), ...inWorktrees('Read', '/top/**', main, 'sub'),
+      'Read(/secrets/**)', ...anchored('Read', '/secrets/**', sub, main), ...inWorktrees('Read', '/secrets/**', main, 'sub', ''),
+    ],
+  } }));
+});
+
+test('with Worktree outside a Git checkout, the rules are those without it: Claude does not start with Worktree there', async (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  put(settingsFile(app), { permissions: { deny: ['Read(/top/**)'], ask: ['Edit(/e)'] } });
+  const { repository } = await findRepository(app);
+  assert.equal(repository, null);
+  const without = claude(app, { repository, worktree: false });
+  const withIt = claude(app, { repository, worktree: true });
+  assert.deepEqual(withIt.protection.settings, without.protection.settings);
+  assert.deepEqual(withIt.protection.settings.permissions.deny, ['Read(/top/**)', ...anchored('Read', '/top/**', app)]);
+});
+
+test("with Worktree, a main checkout whose name would be read as a pattern refuses the start, but only when a rule needs it", onPosix, async (t) => {
+  const { folder, put, at } = temp(t);
+  const root = folder('ma[in]');
+  checkout(root, at('side'));
+  const side = at('side');
+  const { repository } = await findRepository(side);
+  assert.equal(repository.main, real(root));
+  put(settingsFile(side), { permissions: { deny: ['Read(/top/**)'] } });
+  // Without Worktree the main checkout is in no rule of the start folder's files.
+  assert.equal(claude(side, { repository }).error, undefined);
+  assert.deepEqual(claude(side, { repository, worktree: true }), { error: FOLDER(repository.main) });
+  // No rule with one slash: nothing to write.
+  put(settingsFile(side), { permissions: { deny: ['Read(./top/**)', 'Bash(x)'] } });
+  assert.equal(claude(side, { repository, worktree: true }).error, undefined);
+});
+
+test('on Windows, the rules in Worktree\'s checkouts have the form Claude matches', () => {
+  const files = { 'C:\\Users\\demo\\app\\sub\\.claude\\settings.json': '{"permissions":{"deny":["Read(/top/**)"]}}' };
+  const repository = { top: 'C:\\Users\\demo\\app', main: 'C:\\Users\\demo\\app' };
+  const result = protectLaunch({
+    cli: 'claude', folder: 'C:\\Users\\demo\\app\\sub', repository, worktree: true, addDirs: '', customArgs: '', fs: fakeFs(files), paths: path.win32, platform: 'win32',
+  });
+  assert.deepEqual(settingsOf(result).permissions.deny,
+    ['Read(/top/**)', 'Read(//c/Users/demo/app/sub/top/**)', 'Read(//c/Users/demo/app/.claude/worktrees/*/sub/top/**)']);
+});
+
 test('what is passed to Claude has a size limit, so that its command fits in one argument', (t) => {
   const { folder, put } = temp(t);
   const app = folder('app');
@@ -535,6 +755,29 @@ test('what is passed to Claude has a size limit, so that its command fits in one
   assert.deepEqual(claude(app, { worktree: true }), { error: `${notes} is over 32 KB, so the session was not started.` });
   put(notes, 'é'.repeat(LIMIT / 2 + 1));
   assert.deepEqual(claude(app, { worktree: true }), { error: `${notes} is over 32 KB, so the session was not started.` });
+});
+
+test("the size limit counts the rules for Worktree's checkouts", async (t) => {
+  const { folder, put } = temp(t);
+  const root = folder('repo');
+  checkout(root);
+  const app = folder('repo', 'app');
+  const { repository } = await findRepository(app);
+  const LIMIT = 32 * 1024;
+  const over = `The project's Claude settings for ${app} are over 32 KB, so the session was not started.`;
+  const size = more => Buffer.byteLength(JSON.stringify(settingsOf(claude(app, { repository, ...more }))));
+  // A rule with one slash, and one that fills the object up to exactly 32 KB with them.
+  const fill = length => put(settingsFile(app), { permissions: { deny: ['Read(/top/**)', `Bash(${'x'.repeat(length)})`] } });
+  fill(0);
+  const room = LIMIT - size({ worktree: true });
+  assert.ok(size({ worktree: true }) > size({ worktree: false }));
+  fill(room);
+  assert.equal(size({ worktree: true }), LIMIT);
+  assert.ok(settingsOf(claude(app, { repository, worktree: true })).permissions.deny.some(rule => rule.includes('/.claude/worktrees/*/app/top/**')));
+  fill(room + 1);
+  assert.deepEqual(claude(app, { repository, worktree: true }), { error: over });
+  // The same file fits without them.
+  assert.ok(size({ worktree: false }) < LIMIT);
 });
 
 test('custom arguments that would replace or turn off the protection refuse the start, before anything is read', (t) => {

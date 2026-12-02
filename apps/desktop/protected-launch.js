@@ -186,23 +186,41 @@ function readSettingsFile(fs, file) {
   return value;
 }
 
+// One tool name, then at most one pair of brackets that closes at the end.
+const RULE = /^[A-Za-z0-9_:-]+(?:\((.*)\))?$/s;
+
+/**
+ * Is a deny or ask rule of a simple shape that Claude reads? One it cannot
+ * read makes it ask the user, and wait, before the session starts, with
+ * nothing the app can see. Inside the brackets: as many ( as ), and no NUL or
+ * new line. Claude checks more than this (a tool name in lower case, for one,
+ * it does not read), so a few such rules still pass.
+ */
+function isReadableRule(rule) {
+  const [whole, inside = ''] = RULE.exec(rule) || [];
+  if (!whole || /[\0\r\n]/.test(inside)) return false;
+  return inside.split('(').length === inside.split(')').length;
+}
+
 /**
  * What this task reads of a settings file, checked: every place it reads must
- * have the type Claude expects there, or the start is refused.
+ * have the type Claude expects there, and every deny and ask rule a shape it
+ * reads, or the start is refused.
  */
 function checkedSettings(file, settings) {
   const fits = (value, check) => value === undefined || check(value);
   const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+  const rules = value => strings(value) && value.every(isReadableRule);
   const checks = [];
   const { permissions = {}, sandbox = {} } = settings;
   checks.push(fits(settings.permissions, isObject), fits(settings.sandbox, isObject));
-  if (isObject(permissions)) checks.push(fits(permissions.deny, strings), fits(permissions.ask, strings));
+  if (isObject(permissions)) checks.push(fits(permissions.deny, rules), fits(permissions.ask, rules));
   for (const [key, { type }] of Object.entries(STRICT)) {
     checks.push(fits(settings[key], value => typeof value === type));
     if (isObject(permissions)) checks.push(fits(permissions[key], value => typeof value === type));
   }
   if (isObject(sandbox)) {
-    checks.push(fits(sandbox.enabled, value => typeof value === 'boolean'));
+    checks.push(fits(sandbox.enabled, value => typeof value === 'boolean'), fits(sandbox.failIfUnavailable, value => typeof value === 'boolean'));
     for (const [group, list] of PATH_LISTS) {
       checks.push(fits(sandbox[group], isObject));
       if (isObject(sandbox[group])) checks.push(fits(sandbox[group][list], strings));
@@ -259,27 +277,51 @@ function claudeSettings(project, hooks = null) {
 }
 
 /**
+ * With Worktree, Claude makes the session's checkout in <main root>/.claude/
+ * worktrees/<name>, also for a start in a linked worktree, and the session
+ * works there. A rule anchored at the folder `at` must then hold at its place
+ * in each of them too: `*` is the one name Claude gives it there. `root` is the
+ * root of the checkout that `at` is in. Outside a checkout there are none:
+ * Claude does not start with Worktree there.
+ */
+function worktreeAnchors({ at, root, repository, fs, paths, platform }) {
+  if (!repository?.main || !root) return [];
+  const realOf = folder => realOrNull(fs, folder) ?? refuse(unusableFolder(folder));
+  const inside = paths.relative(realOf(root), realOf(at));
+  if (paths.isAbsolute(inside) || inside === '..' || inside.startsWith(`..${paths.sep}`)) refuse(unusableFolder(at));
+  const place = inside.split(paths.sep).filter(Boolean).join('/');
+  if (PATTERN.test(place)) refuse(unusableFolder(at));
+  return unique([repository.main, realOf(repository.main)])
+    .map(main => matchedForm(paths.join(main, '.claude', 'worktrees'), platform) ?? refuse(unusableFolder(main)))
+    .map(worktrees => (place ? `${worktrees}/*/${place}` : `${worktrees}/*`));
+}
+
+/**
  * The files Claude would read in a project: .claude/settings.json and
  * .claude/settings.local.json in the start folder, and the local one in the
- * main checkout's root. Each with the folders its rules can be anchored at.
+ * main checkout's root. Each with the folders its rules can be anchored at,
+ * and the root of each one's checkout.
  */
 function claudeSources({ folder, repository, fs, paths }) {
+  const start = { at: folder, root: repository?.top };
   const sources = [
-    { file: paths.join(folder, '.claude', 'settings.json'), anchors: [folder] },
-    { file: paths.join(folder, '.claude', 'settings.local.json'), anchors: [folder] },
+    { file: paths.join(folder, '.claude', 'settings.json'), anchors: [start] },
+    { file: paths.join(folder, '.claude', 'settings.local.json'), anchors: [start] },
   ];
   const same = (a, b) => (realOrNull(fs, a) || paths.resolve(a)) === (realOrNull(fs, b) || paths.resolve(b));
   if (repository?.main && !same(repository.main, folder)) {
-    sources.push({ file: paths.join(repository.main, '.claude', 'settings.local.json'), anchors: [folder, repository.main] });
+    const main = { at: repository.main, root: repository.main };
+    sources.push({ file: paths.join(repository.main, '.claude', 'settings.local.json'), anchors: [start, main] });
   }
   return sources;
 }
 
 /** What is copied from the project's files, as claudeSettings takes it. */
-function copiedSettings({ folder, repository, fs, paths, platform }) {
+function copiedSettings({ folder, repository, worktree, fs, paths, platform }) {
   const copied = { deny: [], ask: [], permissions: {}, topLevel: {}, sandbox: null };
   const lists = { denyRead: [], denyWrite: [], deniedDomains: [] }; // [path, its file's anchors]
   let sandboxOn = false;
+  let failIfUnavailable = false;
   for (const { file, anchors: folders } of claudeSources({ folder, repository, fs, paths })) {
     const settings = readSettingsFile(fs, file);
     if (!settings) continue;
@@ -287,19 +329,31 @@ function copiedSettings({ folder, repository, fs, paths, platform }) {
     // Each folder as it is written and by its real path, found only when needed.
     let forms = null;
     const anchors = () => {
-      forms ??= unique(folders.flatMap(at => unique([at, realOrNull(fs, at) ?? refuse(unusableFolder(at))]))
+      forms ??= unique(folders.flatMap(({ at }) => unique([at, realOrNull(fs, at) ?? refuse(unusableFolder(at))]))
         .map(at => matchedForm(at, platform) ?? refuse(unusableFolder(at))));
       return forms;
     };
+    // A rule's, with Worktree also each folder's place in Claude's checkouts.
+    let ruleForms = null;
+    const ruleAnchors = () => {
+      if (!ruleForms) {
+        const own = anchors();
+        const inWorktrees = worktree ? folders.flatMap(({ at, root }) => worktreeAnchors({ at, root, repository, fs, paths, platform })) : [];
+        ruleForms = unique([...own, ...inWorktrees]);
+      }
+      return ruleForms;
+    };
     const { permissions = {}, sandbox = {} } = settings;
     for (const kind of ['deny', 'ask']) {
-      for (const rule of permissions[kind] || []) if (!isNegation(rule)) copied[kind].push(...anchoredRules(rule, anchors));
+      for (const rule of permissions[kind] || []) if (!isNegation(rule)) copied[kind].push(...anchoredRules(rule, ruleAnchors));
     }
     for (const [key, { value }] of Object.entries(STRICT)) {
       if (permissions[key] === value) copied.permissions[key] = value;
       if (settings[key] === value) copied.topLevel[key] = value;
     }
     if (sandbox.enabled === true) sandboxOn = true;
+    // Where the sandbox cannot run, Claude then stops instead of running commands without it.
+    if (sandbox.failIfUnavailable === true) failIfUnavailable = true;
     for (const [group, list] of PATH_LISTS) {
       for (const at of sandbox[group]?.[list] || []) lists[list].push([at, group === 'filesystem' ? anchors : null]);
     }
@@ -316,6 +370,7 @@ function copiedSettings({ folder, repository, fs, paths, platform }) {
     const filesystem = { ...(denyRead.length && { denyRead }), ...(denyWrite.length && { denyWrite }) };
     copied.sandbox = {
       enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false,
+      ...(failIfUnavailable && { failIfUnavailable: true }),
       ...(Object.keys(filesystem).length && { filesystem }),
       ...(deniedDomains.length && { network: { deniedDomains } }),
     };
@@ -368,7 +423,7 @@ function claudeMdText(fs, paths, folder) {
 function protectClaude({ folder, repository, worktree, addDirs, customArgs, hooks, fs, paths, platform }) {
   const option = replacingOption(customArgs);
   if (option) refuse(replacingArgs(folder, option));
-  const settings = claudeSettings(copiedSettings({ folder, repository, fs, paths, platform }), hooks);
+  const settings = claudeSettings(copiedSettings({ folder, repository, worktree, fs, paths, platform }), hooks);
   if (Buffer.byteLength(JSON.stringify(settings)) > PASSED_LIMIT) refuse(tooLargeSettings(folder));
   const extra = String(addDirs || '').split(',').map(dir => dir.trim()).filter(Boolean);
   const addDir = worktree || extra.some(dir => paths.resolve(dir) === paths.resolve(folder)) ? null : folder;
