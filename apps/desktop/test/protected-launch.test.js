@@ -72,7 +72,7 @@ test('without Claude files a session gets the user\'s settings only, its folder 
   const { folder } = temp(t);
   const app = folder('app');
   assert.deepEqual(claude(app), {
-    protection: { addDir: app, settingSources: 'user', settings: {}, appendSystemPromptFile: null },
+    protection: { addDir: app, settingSources: 'user', settings: {}, appendSystemPrompt: null },
     env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' },
     restricted: false,
   });
@@ -396,6 +396,30 @@ test('a folder whose name would be read as a pattern refuses the start, but only
   assert.deepEqual(claude(app, { repository: { top: app, main } }), { error: FOLDER(main) });
 });
 
+/** Does the file system of the temporary folders ignore case, as macOS's usually does? */
+function ignoresCase() {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'protected-launch-Case-'));
+  try { return fs.existsSync(probe.replace(/Case-([^/\\]*)$/, 'case-$1')); } finally { fs.rmSync(probe, { recursive: true, force: true }); }
+}
+
+test('on a file system that ignores case, the real path has the case on disk, for Claude and for Codex', { skip: !ignoresCase() && 'this file system tells case apart' }, (t) => {
+  const { folder, put, at, base } = temp(t);
+  folder('Demo', 'App');
+  const written = at('demo', 'app');
+  const onDisk = path.join(real(base), 'Demo', 'App');
+  assert.ok(fs.existsSync(written));
+  put(settingsFile(written), { permissions: { deny: ['Read(/top/**)'] } });
+  assert.deepEqual(settingsOf(claude(written)).permissions.deny,
+    ['Read(/top/**)', ...[...new Set([written, onDisk])].map(folderPath => `Read(/${folderPath}/top/**)`)]);
+  fs.mkdirSync(path.join(written, '.codex'));
+  assert.deepEqual(codex(written).protection.untrustedFolders, [...new Set([written, onDisk])]);
+  // Also when only a folder above it is written in another case.
+  folder('Up', 'there');
+  fs.mkdirSync(at('Up', '.codex'));
+  assert.deepEqual(codex(at('up', 'there')).protection.untrustedFolders,
+    [at('up', 'there'), path.join(real(base), 'Up', 'there'), at('up'), path.join(real(base), 'Up')]);
+});
+
 test('on Windows a rule gets the folder in the form Claude matches, and other paths refuse it', () => {
   const files = {
     'C:\\Users\\demo\\app\\.claude\\settings.json': '{"permissions":{"deny":["Read(/top/**)","Read(./x)"]}}',
@@ -433,32 +457,84 @@ test("without Worktree the start folder is an extra folder once, and CLAUDE.md's
     ['', app], [`/Users/demo/other, ${app}`, null], [`${app}/`, null], [`${app}/.`, null], ['/Users/demo/other', app], [` , ${app}x`, app],
   ]) {
     const { protection, env: got } = claude(app, { addDirs });
-    assert.deepEqual([protection.addDir, protection.appendSystemPromptFile, got], [addDir, null, env], addDirs);
+    assert.deepEqual([protection.addDir, protection.appendSystemPrompt, got], [addDir, null, env], addDirs);
   }
 });
 
-test("with Worktree the start folder is not added, and its own CLAUDE.md comes as a file when it is a plain one", onPosix, (t) => {
+test('with Worktree the start folder is not added, and the text of its own CLAUDE.md comes instead, when it is a plain file', onPosix, (t) => {
   const { folder, put, at } = temp(t);
   const app = folder('app');
   const notes = path.join(app, 'CLAUDE.md');
   const result = more => claude(app, { worktree: true, ...more });
+  const textOf = more => result(more).protection.appendSystemPrompt;
   assert.deepEqual(result(), {
-    protection: { addDir: null, settingSources: 'user', settings: {}, appendSystemPromptFile: null }, env: {}, restricted: false,
+    protection: { addDir: null, settingSources: 'user', settings: {}, appendSystemPrompt: null }, env: {}, restricted: false,
   });
-  put(notes, '# Notes');
-  assert.deepEqual(result().protection.appendSystemPromptFile, notes);
+  // The text read here, not the path: the file can change before Claude would open it.
+  put(notes, '# Notes\n\nUse `npm test`. Café, 日本語.\n');
+  assert.equal(textOf(), '# Notes\n\nUse `npm test`. Café, 日本語.\n');
+  put(notes, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('# With a mark')]));
+  assert.equal(textOf(), '# With a mark', 'without its byte order mark');
+  put(notes, '');
+  assert.equal(textOf(), null, 'an empty file adds nothing');
   // Other extra folders keep their CLAUDE.md, as without the protection.
   assert.deepEqual(result({ addDirs: '/Users/demo/other' }).env, { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' });
   assert.equal(result({ addDirs: app }).protection.addDir, null);
+  // Not a plain file: nothing, and never what a link leads to.
   fs.rmSync(notes);
   put(at('elsewhere.md'), '# Elsewhere');
   fs.symlinkSync(at('elsewhere.md'), notes);
-  assert.equal(result().protection.appendSystemPromptFile, null, 'not a link');
+  assert.equal(textOf(), null, 'not a link');
+  fs.rmSync(notes);
+  fs.symlinkSync(at('nowhere.md'), notes);
+  assert.equal(textOf(), null, 'not a broken link');
   fs.rmSync(notes);
   fs.mkdirSync(notes);
-  assert.equal(result().protection.appendSystemPromptFile, null, 'not a folder');
-  const failing = { ...fs, lstatSync: (target, ...rest) => { if (target === notes) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return fs.lstatSync(target, ...rest); } };
-  assert.deepEqual(result({ fs: failing }), { error: UNREADABLE(notes) });
+  assert.equal(textOf(), null, 'not a folder');
+  fs.rmSync(notes, { recursive: true });
+  assert.equal(spawnSync('mkfifo', [notes]).status, 0);
+  const started = Date.now();
+  assert.equal(textOf(), null, 'not a FIFO, and without waiting for a writer');
+  assert.ok(Date.now() - started < 2000);
+  fs.rmSync(notes);
+  // A plain file that becomes a link between a check and the opening is not followed either.
+  put(notes, '# Notes');
+  const swapped = { ...fs, openSync: (target, ...rest) => { if (target === notes) throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' }); return fs.openSync(target, ...rest); } };
+  assert.equal(textOf({ fs: swapped }), null);
+  // Anything else that keeps it from being read refuses the start, without its text.
+  for (const code of ['EIO', 'EACCES', 'EMFILE']) {
+    const failing = { ...fs, openSync: (target, ...rest) => { if (target === notes) throw Object.assign(new Error(code), { code }); return fs.openSync(target, ...rest); } };
+    assert.deepEqual(result({ fs: failing }), { error: UNREADABLE(notes) }, code);
+  }
+  put(notes, '# Notes\0with a NUL, which no argument can hold');
+  assert.deepEqual(result(), { error: UNREADABLE(notes) });
+  // Without Worktree it is not read at all.
+  assert.equal(claude(app).protection.appendSystemPrompt, null);
+});
+
+test('what is passed to Claude has a size limit, so that its command fits in one argument', (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  const LIMIT = 32 * 1024;
+  // The --settings object, as JSON, in bytes.
+  const overhead = JSON.stringify({ permissions: { deny: ['Bash()'] } }).length;
+  put(settingsFile(app), { permissions: { deny: [`Bash(${'x'.repeat(LIMIT - overhead)})`] } });
+  assert.equal(JSON.stringify(settingsOf(claude(app))).length, LIMIT);
+  put(settingsFile(app), { permissions: { deny: [`Bash(${'x'.repeat(LIMIT - overhead + 1)})`] } });
+  assert.deepEqual(claude(app), { error: `The project's Claude settings for ${app} are over 32 KB, so the session was not started.` });
+  put(settingsFile(app), { permissions: { deny: [`Bash(${'é'.repeat((LIMIT - overhead) / 2 + 1)})`] } });
+  assert.deepEqual(claude(app).error, `The project's Claude settings for ${app} are over 32 KB, so the session was not started.`, 'bytes, not characters');
+  // With the hooks of the app counted too.
+  put(settingsFile(app), { permissions: { deny: [`Bash(${'x'.repeat(LIMIT - overhead)})`] } });
+  assert.match(claude(app, { hooks: { PreToolUse: [] } }).error, /are over 32 KB/);
+  fs.rmSync(settingsFile(app));
+  // The text of CLAUDE.md, in bytes.
+  const notes = put(path.join(app, 'CLAUDE.md'), 'x'.repeat(LIMIT));
+  assert.equal(claude(app, { worktree: true }).protection.appendSystemPrompt.length, LIMIT);
+  put(notes, 'x'.repeat(LIMIT + 1));
+  assert.deepEqual(claude(app, { worktree: true }), { error: `${notes} is over 32 KB, so the session was not started.` });
+  put(notes, 'é'.repeat(LIMIT / 2 + 1));
+  assert.deepEqual(claude(app, { worktree: true }), { error: `${notes} is over 32 KB, so the session was not started.` });
 });
 
 test('custom arguments that would replace or turn off the protection refuse the start, before anything is read', (t) => {

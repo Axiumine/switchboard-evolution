@@ -2378,7 +2378,7 @@ inApp("a Claude session that another one starts reads only the user's settings a
     assert.equal(Object.hasOwn(child, 'note'), false);
     const started = app.started.at(-1);
     assert.deepEqual(app.inputs.at(-1).protection, {
-      addDir: folders.app, settingSources: 'user', settings: JSON.parse(settings), appendSystemPromptFile: null,
+      addDir: folders.app, settingSources: 'user', settings: JSON.parse(settings), appendSystemPrompt: null,
     });
     const got = world.runCli(started);
     const file = got.args[got.args.indexOf('--mcp-config') + 1];
@@ -2508,8 +2508,8 @@ inApp('Worktree, the extra folders, the custom arguments and the system prompt o
   const file = got.args[got.args.indexOf('--mcp-config') + 1];
   assert.deepEqual(got.args, [
     '--mcp-config', file, '--add-dir', '/Users/demo/docs', '--add-dir', folders['app-api'],
-    '--setting-sources', 'user', '--settings', '{}', '--append-system-prompt-file', notes,
-    '--worktree', 'w', '--session-id', child.sessionId, 'Task:\nDo it',
+    '--setting-sources', 'user', '--settings', '{}',
+    '--worktree', 'w', '--session-id', child.sessionId, '--append-system-prompt', '# Notes\n', 'Task:\nDo it',
   ]);
   assert.equal(started.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, '1', 'for the other extra folders');
   // Without Worktree the start folder is one of them.
@@ -2517,7 +2517,7 @@ inApp('Worktree, the extra folders, the custom arguments and the system prompt o
   await world.use(lead, 'start_session', { prompt: 'Do it' });
   got = world.runCli(app.started.at(-1));
   assert.deepEqual(got.args.slice(got.args.indexOf('--add-dir'), got.args.indexOf('--setting-sources')), ['--add-dir', folders['app-api'], '--add-dir', folders.app]);
-  assert.equal(got.args.includes('--append-system-prompt-file'), false);
+  assert.equal(got.args.includes('--append-system-prompt'), false);
 
   // The user's own system prompt and custom arguments are a launch's options only.
   const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
@@ -2529,10 +2529,10 @@ inApp('Worktree, the extra folders, the custom arguments and the system prompt o
     assert.equal(result.ok, true, result.error);
     started = app.started.at(-1);
     got = world.runCli(started);
-    const own = worktree ? ['--append-system-prompt-file', notes, '--worktree'] : [];
+    // With Worktree, CLAUDE.md's text and then the user's, in one option.
     assert.deepEqual(got.args, [
       '--mcp-config', got.args[1], '--add-dir', folders['app-api'], ...(worktree ? [] : ['--add-dir', folders.app]), '--setting-sources', 'user', '--settings', '{}',
-      ...own, '--session-id', id, '--append-system-prompt', 'Be brief', 'Task:\nDo it', '--verbose',
+      ...(worktree ? ['--worktree'] : []), '--session-id', id, '--append-system-prompt', worktree ? '# Notes\n\n\nBe brief' : 'Be brief', 'Task:\nDo it', '--verbose',
     ], String(worktree));
     assert.ok(started.args.at(-1).endsWith(" --verbose"), 'as the user wrote them, at the end');
   }
@@ -2576,5 +2576,22 @@ inApp('the window, the phone and schedules cannot turn the protection on, and ag
     assert.equal(Object.hasOwn(app.inputs.at(-1), 'protection'), true, cli);
     assert.equal(app.started.at(-1).args.at(-1).includes('local.env.sh'), false, cli);
   }
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('an OpenCode session that another one starts sources no local.env.sh either, and one of the user does', async (world) => {
+  const { folders, fs, path } = world;
+  const app = await world.start();
+  for (const folder of [folders.app, folders['app-api']]) fs.writeFileSync(path.join(folder, 'local.env.sh'), 'PROJECT_VALUE=1\n');
+  await app.open('own-opencode', { runtime: 'opencode', projectId: 'p1' });
+  assert.ok(app.started.at(-1).args.at(-1).startsWith(`set -a; . '${path.join(folders.app, 'local.env.sh')}'; set +a; `));
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
+  assert.equal(child.error, undefined);
+  assert.equal(child.cli, 'opencode');
+  const { args, labels } = app.started.at(-1);
+  assert.equal(labels.runtime, 'opencode');
+  assert.equal(args.at(-1).includes('local.env.sh'), false, args.at(-1));
+  assert.equal(Object.hasOwn(app.inputs.at(-1), 'protection'), false, 'nothing else for now');
   assert.deepEqual(app.errors, []);
 });

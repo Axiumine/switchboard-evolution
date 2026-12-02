@@ -454,7 +454,6 @@ function buildLaunchArgs({ sessionId, isNew, options, protection }) {
   if (protection) {
     if (protection.addDir) args.push('--add-dir', String(protection.addDir));
     args.push('--setting-sources', String(protection.settingSources), '--settings', JSON.stringify(protection.settings));
-    if (protection.appendSystemPromptFile) args.push('--append-system-prompt-file', String(protection.appendSystemPromptFile));
   }
   // --worktree only applies when STARTING a session — it creates a fresh
   // isolated git worktree. Resuming (isNew === false) must reuse the
@@ -495,9 +494,11 @@ function buildLaunchArgs({ sessionId, isNew, options, protection }) {
     }
   }
 
-  if (options?.appendSystemPrompt) {
-    args.push('--append-system-prompt', String(options.appendSystemPrompt));
-  }
+  // A protected start's CLAUDE.md text comes first, then a blank line and the
+  // user's own: the order Claude gives a file's text and this option's. One
+  // option: Claude's documentation does not say what it does with two.
+  const appended = [protection?.appendSystemPrompt, options?.appendSystemPrompt].filter(Boolean).map(String);
+  if (appended.length) args.push('--append-system-prompt', appended.join('\n\n'));
 
   // A first prompt, as the positional argument. Only for a brand-new session:
   // a resume continues where it was, and a fork carries its parent's prompt.

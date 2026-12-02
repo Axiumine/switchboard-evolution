@@ -153,12 +153,13 @@ test('any wrong name gets the exact sentence of the design', () => {
   }
 });
 
-test('start_session says what a session started by a session does not get, and what a note is for', () => {
+test('start_session says what a session started by a session does not get, true for every CLI, and what a note is for', () => {
+  // OpenCode loses only local.env.sh, and Codex still loads the project's skills: only this is true of all three.
   assert.equal(tool('start_session').description, [
     'Start a new coding-agent session and give it a prompt.',
     'It runs in your project, track and folder and with your CLI, unless you choose others.',
     'Its permissions always come from the settings of its folder.',
-    "It does not get the project's hooks, plugins, skills, MCP servers or environment file.",
+    "It starts without the project's local.env.sh, and Claude and Codex sessions without the project's hooks.",
     'This returns once the session has started, not when its work is done: use wait_for_sessions for that.',
     'If the result has a "note", it says what the new session waits for.',
   ].join(' '));

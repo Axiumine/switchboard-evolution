@@ -17,12 +17,18 @@
 const path = require('path');
 
 const SETTINGS_LIMIT = 1024 * 1024;
+// What goes to Claude on its command line: the --settings object and CLAUDE.md's
+// text. The whole command is one argument of the shell, and Linux takes 128 KB
+// at most in one; the prompt needs room too.
+const PASSED_LIMIT = 32 * 1024;
 const GIT_TIME_LIMIT_MS = 10_000;
 
 const CODEX_RESTRICTED_NOTICE = 'Codex asks to open this folder as restricted, because the project has Codex settings.';
 
 const unreadable = file => `Switchboard could not read the project's Claude settings in ${file}, so the session was not started.`;
 const unusableFolder = folder => `Switchboard could not write the folder ${folder} in the session's Claude settings, so the session was not started.`;
+const tooLargeSettings = folder => `The project's Claude settings for ${folder} are over 32 KB, so the session was not started.`;
+const tooLargeFile = file => `${file} is over 32 KB, so the session was not started.`;
 const uncheckedCodex = entry => `Switchboard could not check the project's Codex settings in ${entry}, so the session was not started.`;
 const uncheckedRepository = folder => `Switchboard could not check the repository of ${folder}, so the session was not started.`;
 const replacingArgs = (folder, option) => `The custom arguments for ${folder} contain ${option}, so a session cannot start another one there.`;
@@ -68,9 +74,14 @@ async function findRepository(folder, { git = require('./git'), timeoutMs = GIT_
 
 // --- Folders ---
 
-/** The real path, or null when it cannot be found. */
+/**
+ * The real path, or null when it cannot be found. The system's own gives the
+ * case on disk where the file system ignores case (macOS): Node's keeps it as
+ * written, and Codex would not know the folder by it.
+ */
 function realOrNull(fs, at) {
-  try { return fs.realpathSync(at); } catch { return null; }
+  const realpath = fs.realpathSync.native || fs.realpathSync;
+  try { return realpath(at); } catch { return null; }
 }
 
 /** The folder itself and every folder above it, up to the root. */
@@ -128,17 +139,32 @@ const STRICT = {
 };
 const PATH_LISTS = [['filesystem', 'denyRead'], ['filesystem', 'denyWrite'], ['network', 'deniedDomains']];
 
+/** Open a file to read it without waiting, so that a FIFO cannot hold the main process. Throws as fs does. */
+function openNow(fs, file, extraFlags = 0) {
+  const { O_RDONLY, O_NONBLOCK = 0, O_NOCTTY = 0 } = fs.constants;
+  return fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOCTTY | extraFlags);
+}
+
+/** The text of an open file of at most `limit` bytes, without a byte order mark, or null when it is longer. */
+function textOf(fs, fd, limit) {
+  const buffer = Buffer.alloc(limit + 1);
+  let length = 0;
+  for (let read = -1; read !== 0 && length < buffer.length;) {
+    read = fs.readSync(fd, buffer, length, buffer.length - length, length);
+    length += read;
+  }
+  return length > limit ? null : buffer.toString('utf8', 0, length).replace(/^\uFEFF/, '');
+}
+
 /**
  * A project's settings file as a JSON object, or null when there is none. A
  * link is read through. One that cannot be read, is not a regular file, is
- * over 1 MB or is not an object refuses the start. Opened without waiting, so
- * a FIFO cannot hold the main process.
+ * over 1 MB or is not an object refuses the start.
  */
 function readSettingsFile(fs, file) {
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOCTTY || 0);
   let fd;
   try {
-    fd = fs.openSync(file, flags);
+    fd = openNow(fs, file);
   } catch (err) {
     if (isMissing(err)) return null;
     refuse(unreadable(file));
@@ -147,14 +173,7 @@ function readSettingsFile(fs, file) {
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > SETTINGS_LIMIT) refuse(unreadable(file));
-    const buffer = Buffer.alloc(SETTINGS_LIMIT + 1);
-    let length = 0;
-    for (let read = -1; read !== 0 && length < buffer.length;) {
-      read = fs.readSync(fd, buffer, length, buffer.length - length, length);
-      length += read;
-    }
-    if (length > SETTINGS_LIMIT) refuse(unreadable(file));
-    text = buffer.toString('utf8', 0, length).replace(/^\uFEFF/, '');
+    text = textOf(fs, fd, SETTINGS_LIMIT) ?? refuse(unreadable(file));
   } catch (err) {
     if (err instanceof Refusal) throw err;
     refuse(unreadable(file));
@@ -304,33 +323,58 @@ function copiedSettings({ folder, repository, fs, paths, platform }) {
   return copied;
 }
 
-/** The start folder's own CLAUDE.md, when it is a plain file (not a link), or null. */
-function plainClaudeMd(fs, paths, folder) {
+/**
+ * The text of the start folder's own CLAUDE.md, when it is a plain file (not a
+ * link), or null. It is passed as text, not as a path: the file could become a
+ * link to another one before Claude opened it. O_NOFOLLOW makes the opening
+ * itself refuse a link; where there is none (Windows), lstat says first. Over
+ * 32 KB, or with a NUL that no argument can hold, it refuses the start.
+ */
+function claudeMdText(fs, paths, folder) {
   const file = paths.join(folder, 'CLAUDE.md');
+  const { O_NOFOLLOW } = fs.constants;
+  let fd;
   try {
-    const found = fs.lstatSync(file);
-    return found.isFile() ? file : null;
+    if (!O_NOFOLLOW && !fs.lstatSync(file).isFile()) return null;
+    fd = openNow(fs, file, O_NOFOLLOW || 0);
   } catch (err) {
-    if (isMissing(err)) return null;
-    return refuse(unreadable(file));
+    // A link met by O_NOFOLLOW (EMLINK on some systems).
+    if (isMissing(err) || err.code === 'ELOOP' || err.code === 'EMLINK') return null;
+    refuse(unreadable(file));
   }
+  let text;
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    if (stat.size > PASSED_LIMIT) refuse(tooLargeFile(file));
+    text = textOf(fs, fd, PASSED_LIMIT) ?? refuse(tooLargeFile(file));
+  } catch (err) {
+    if (err instanceof Refusal) throw err;
+    refuse(unreadable(file));
+  } finally {
+    try { fs.closeSync(fd); } catch {}
+  }
+  if (text.includes('\0')) refuse(unreadable(file));
+  return text || null;
 }
 
 /**
  * Claude reads only the user's settings, and gets what makes it stricter in
  * the project's files in --settings. Without Worktree, its folder is an extra
  * one, so that CLAUDE.md, its imports and rules still load. With Worktree it
- * must not be: the session could then change it. CLAUDE.md alone comes then.
+ * must not be: the session could then change it. CLAUDE.md's text alone comes
+ * then, for --append-system-prompt.
  */
 function protectClaude({ folder, repository, worktree, addDirs, customArgs, hooks, fs, paths, platform }) {
   const option = replacingOption(customArgs);
   if (option) refuse(replacingArgs(folder, option));
   const settings = claudeSettings(copiedSettings({ folder, repository, fs, paths, platform }), hooks);
+  if (Buffer.byteLength(JSON.stringify(settings)) > PASSED_LIMIT) refuse(tooLargeSettings(folder));
   const extra = String(addDirs || '').split(',').map(dir => dir.trim()).filter(Boolean);
   const addDir = worktree || extra.some(dir => paths.resolve(dir) === paths.resolve(folder)) ? null : folder;
-  const appendSystemPromptFile = worktree ? plainClaudeMd(fs, paths, folder) : null;
+  const appendSystemPrompt = worktree ? claudeMdText(fs, paths, folder) : null;
   return {
-    protection: { addDir, settingSources: 'user', settings, appendSystemPromptFile },
+    protection: { addDir, settingSources: 'user', settings, appendSystemPrompt },
     env: addDir || extra.length ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {},
     restricted: false,
   };

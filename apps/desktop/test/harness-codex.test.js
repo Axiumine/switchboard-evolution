@@ -1003,12 +1003,12 @@ test('every folder is a TOML string in the table, whatever its name, and reads b
   assert.equal(args.at(-1), 'x', 'the prompt is still last');
 });
 
-test('the flags of a protected start are ones the CLI declares too', () => {
-  const KNOWN = new Set(['--sandbox', '--ask-for-approval', '--model', '--add-dir', '--disable', '--dangerously-bypass-approvals-and-sandbox']);
-  const args = codex.buildLaunchArgs({
-    sessionId: ID, isNew: true, protection: { ...PROTECTED, untrustedFolders: ['/x'] },
-    options: { codexSandbox: 'read-only', codexApproval: 'on-request', codexModel: 'gpt-5', addDirs: '/x' },
-  });
-  assert.ok(args.includes('--disable'));
-  for (const a of args) if (a.startsWith('--')) assert.ok(KNOWN.has(a), `unknown flag ${a}`);
+test('a protected start adds only --disable to the flags of the same start without it', () => {
+  // --disable is the flag the trials ran the real Codex with (specs/2026-11-30-cli-trials-report.md, question 3).
+  const flagsOf = protection => codex.buildLaunchArgs({
+    sessionId: ID, isNew: true, protection,
+    options: { codexSandbox: 'workspace-write', codexApproval: 'on-request', codexModel: 'gpt-5', addDirs: '/x' },
+  }).filter(a => a.startsWith('--'));
+  assert.deepEqual(flagsOf({ ...PROTECTED, untrustedFolders: ['/x'] }), ['--disable', ...flagsOf(undefined)]);
+  assert.deepEqual(flagsOf(PROTECTED), ['--disable', ...flagsOf(null)]);
 });
