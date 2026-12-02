@@ -10,7 +10,9 @@ const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const { createOpencodeService, loopbackFetch, isRecentVersion, MIN_VERSION } = require('../opencode-service');
+const service = require('../opencode-service');
+
+const { createOpencodeService, loopbackFetch, isRecentVersion, MIN_VERSION } = service;
 
 const UID = 501;
 const STATE = '/Users/demo/.local/state';
@@ -76,13 +78,14 @@ const running = ({ pid = REGISTRATION.pid, version = REGISTRATION.version, route
   return { status: 200, body: { method, at, body: init.body ? JSON.parse(init.body) : null } };
 };
 
-function serviceWith({ files = registered(), answer = running(), uid = UID } = {}) {
+/** `isAlive` says which pids run as this user (process.kill(pid, 0)); the registered one does, by default. */
+function serviceWith({ files = registered(), answer = running(), uid = UID, isAlive = () => true } = {}) {
   const log = { lines: [] };
   for (const level of ['info', 'warn', 'error', 'debug']) log[level] = (...args) => log.lines.push(args.map(String).join(' '));
   const fsFake = fakeFs(files);
   const fetch = fakeFetch(answer);
-  const service = createOpencodeService({ stateHome: STATE, fs: fsFake, fetch, uid, log });
-  return { service, fetch, log, fs: fsFake };
+  const made = createOpencodeService({ stateHome: STATE, fs: fsFake, fetch, uid, log, isAlive });
+  return { service: made, fetch, log, fs: fsFake };
 }
 
 // --- 1. Discovery ---
@@ -101,7 +104,7 @@ test("the session shell's XDG_STATE_HOME decides where the registration is", asy
   const other = '/Users/demo/custom-state';
   const files = { [`${other}/opencode/service.json`]: { text: JSON.stringify(REGISTRATION) } };
   const fetch = fakeFetch(running());
-  const service = createOpencodeService({ stateHome: other, fs: fakeFs(files), fetch, uid: UID, log: console });
+  const service = createOpencodeService({ stateHome: other, fs: fakeFs(files), fetch, uid: UID, log: console, isAlive: () => true });
   assert.equal((await service.discover()).ok, true);
   const atDefault = serviceWith({ files });
   assert.deepEqual(await atDefault.service.discover(), { ok: false, reason: 'missing' });
@@ -230,6 +233,33 @@ test('finding the service never starts one: no process, and only GET requests', 
   }
   const source = fs.readFileSync(path.join(__dirname, '../opencode-service.js'), 'utf8');
   assert.equal(/child_process|service start|\bspawn\b/.test(source), false, 'the module cannot start anything');
+});
+
+test('the password goes only to the registered pid while it runs as this user: not to a port that another program may have now', async () => {
+  const alive = new Map([[REGISTRATION.pid, true]]);
+  const { service: found, fetch } = serviceWith({ isAlive: pid => alive.get(pid) ?? false });
+  assert.equal((await found.discover()).ok, true);
+  const asked = fetch.calls.length;
+  alive.set(REGISTRATION.pid, false); // killed: its file stays, and its port may be another program's
+  assert.deepEqual(await found.request('GET', '/api/mcp', { directory: '/Users/demo/app' }), { status: 0, body: null });
+  assert.equal(found.socket('/api/experimental/client-mcp', {}), null);
+  assert.equal(await found.supportsClientMcp(), 'unknown');
+  assert.deepEqual(await found.discover(), { ok: false, reason: 'gone' });
+  assert.equal(fetch.calls.length, asked, 'nothing was sent');
+  const never = serviceWith({ isAlive: () => false });
+  assert.deepEqual(await never.service.discover(), { ok: false, reason: 'gone' });
+  assert.equal(never.fetch.calls.length, 0);
+});
+
+test("processAlive: this process is; one that ended is not; another user's (EPERM) is not", async () => {
+  assert.equal(typeof service.processAlive, 'function');
+  assert.equal(service.processAlive(process.pid), true);
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await once(child, 'exit');
+  assert.equal(service.processAlive(child.pid), false, 'ended');
+  assert.equal(service.processAlive(-1), false, 'not a pid');
+  assert.equal(service.processAlive(0), false, 'not a pid');
+  if (process.getuid?.() !== 0) assert.equal(service.processAlive(1), false, "pid 1 is root's: EPERM");
 });
 
 // --- 2. The route and the version ---

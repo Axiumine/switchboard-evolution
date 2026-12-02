@@ -32,12 +32,16 @@ function fakeOpencode(dir) {
 const fs = require('fs');
 const args = process.argv.slice(2);
 const log = entry => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ ...entry, at: Date.now() }) + '\\n');
-if (args[0] === '--version') { fs.writeSync(1, (process.env.FAKE_VERSION ?? '2.4.1') + '\\n'); process.exit(0); }
-if (args[0] === 'service') {
+if (args[0] === '--version') {
+  if (process.env.FAKE_VERSION_HANGS) setInterval(() => {}, 1000);
+  else { fs.writeSync(1, (process.env.FAKE_VERSION ?? '2.4.1') + '\\n'); process.exit(0); }
+} else if (args[0] === 'service') {
   log({ service: args.slice(1), mark: process.env.MARK ?? null, stdin: (() => { try { return fs.readFileSync(0, 'utf8'); } catch { return 'closed'; } })() });
   if (args[1] === 'get') fs.writeSync(1, (process.env.FAKE_DISABLED ?? 'false') + '\\n');
-  if (args[1] === 'start' && process.env.FAKE_START_HANGS) setInterval(() => {}, 1000);
-  else process.exit(args[1] === 'start' ? Number(process.env.FAKE_START_STATUS ?? 0) : 0);
+  const hangs = args[1] === 'start' ? process.env.FAKE_START_HANGS : process.env.FAKE_GET_HANGS;
+  const status = args[1] === 'start' ? process.env.FAKE_START_STATUS : process.env.FAKE_GET_STATUS;
+  if (hangs) setInterval(() => {}, 1000);
+  else process.exit(Number(status ?? 0));
 } else {
   log({ tui: args, mark: process.env.MARK ?? null });
   if (process.env.FAKE_SIGNAL) process.kill(process.pid, process.env.FAKE_SIGNAL);
@@ -78,9 +82,22 @@ function runScript(shell, setup, { mode = 'optional', args = ['--session', 'ses_
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
     const limit = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`not in time: ${stderr}`)); }, 20_000);
-    child.on('exit', (code, signal) => { clearTimeout(limit); resolve({ code, signal, stdout, stderr, ms: Date.now() - started }); });
+    child.on('exit', (code, signal) => {
+      clearTimeout(limit);
+      const stateFile = path.join(setup.folder, 'state');
+      const stateAt = fs.existsSync(stateFile) ? fs.statSync(stateFile).mtimeMs : null;
+      resolve({ code, signal, stdout, stderr, started, ended: Date.now(), stateAt });
+    });
   });
 }
+
+// The shells and the fake program may be slow when the computer is busy. The
+// waits are measured from what the script did (its `state`), and this much
+// later is still far from what a wrong script would do (10 s, or forever).
+const LOAD_SLACK_MS = 3000;
+const REQUIRED_WAIT_MS = 10_000;
+/** The script did not wait for `ready`: a required start ended long before its 10 s. */
+const didNotWait = result => result.ended - (result.stateAt ?? result.started) < REQUIRED_WAIT_MS - 1000;
 
 const waitFor = async (condition, what, ms = 10_000) => {
   const deadline = Date.now() + ms;
@@ -151,7 +168,8 @@ test('the script is used with bash, zsh and sh only, never on Windows, in WSL or
 for (const shell of SHELLS) {
   test(`${shell}: the service starts in the session's shell, the app is told where it is, and OpenCode starts once it is ready`, onPosix, async (t) => {
     const setup = setUp(t, { env: { MARK: 'from the session', XDG_STATE_HOME: '/Users/demo/state' } });
-    const done = runScript(shell, setup);
+    // Required: OpenCode can then only start because of `ready`, however slow the computer is.
+    const done = runScript(shell, setup, { mode: 'required' });
     await waitFor(() => fs.existsSync(path.join(setup.folder, 'state')), 'the state');
     assert.equal(fs.readFileSync(path.join(setup.folder, 'state'), 'utf8'), '/Users/demo/state\nrecent\n');
     assert.deepEqual(setup.log().map(({ service, mark, stdin }) => [service, mark, stdin]), [
@@ -164,7 +182,7 @@ for (const shell of SHELLS) {
     const result = await done;
     assert.deepEqual([result.code, result.stdout, result.stderr], [0, '', '']);
     assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
-    assert.ok(result.ms < 2500, `${result.ms} ms`);
+    assert.ok(setup.log().at(-1).at >= fs.statSync(path.join(setup.folder, 'ready')).mtimeMs - 5, 'after ready');
   });
 
   test(`${shell}: without XDG_STATE_HOME, the state folder is the default one in HOME`, onPosix, async (t) => {
@@ -195,8 +213,9 @@ for (const shell of SHELLS) {
     const setup = setUp(t);
     const result = await runScript(shell, setup);
     assert.deepEqual([result.code, result.stdout, result.stderr], [0, '', '']);
+    const waited = setup.log().at(-1).at - result.stateAt;
     assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
-    assert.ok(result.ms >= 2900 && result.ms < 3800, `${result.ms} ms`);
+    assert.ok(waited >= 2900 && waited < 3000 + LOAD_SLACK_MS, `waited ${waited} ms`);
   });
 
   test(`${shell}: required, without ready OpenCode does not start: the sentence, and exit 1`, onPosix, async (t) => {
@@ -206,7 +225,8 @@ for (const shell of SHELLS) {
     assert.equal(result.stderr, `${NOT_STARTED}\n`);
     assert.equal(NOT_STARTED, 'Switchboard could not set the model for this session, so OpenCode was not started.');
     assert.equal(setup.log().some(entry => entry.tui), false);
-    assert.ok(result.ms >= 9900 && result.ms < 11_500, `${result.ms} ms`);
+    const waited = result.ended - result.stateAt;
+    assert.ok(waited >= 9900 && waited < REQUIRED_WAIT_MS + LOAD_SLACK_MS, `waited ${waited} ms`);
   });
 
   test(`${shell}: required, with ready, OpenCode starts`, onPosix, async (t) => {
@@ -217,11 +237,20 @@ for (const shell of SHELLS) {
     assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
   });
 
-  test(`${shell}: a service the user turned off is not started`, onPosix, async (t) => {
-    const setup = setUp(t, { env: { FAKE_DISABLED: 'true' } });
-    fs.writeFileSync(path.join(setup.folder, 'ready'), '');
-    await runScript(shell, setup);
-    assert.deepEqual(setup.log().filter(entry => entry.service).map(entry => entry.service), [['get', 'disabled']]);
+  test(`${shell}: the service is started only when OpenCode answers that it is not turned off; else OpenCode starts at once`, onPosix, async (t) => {
+    for (const [answer, env] of [
+      ['turned off', { FAKE_DISABLED: 'true' }], ['another word', { FAKE_DISABLED: 'maybe' }], ['nothing', { FAKE_DISABLED: '' }],
+      ['"false" with an error', { FAKE_GET_STATUS: '2' }],
+    ]) {
+      const setup = setUp(t, { env });
+      const result = await runScript(shell, setup);
+      assert.equal(result.code, 0, answer);
+      assert.deepEqual(setup.log().filter(entry => entry.service).map(entry => entry.service), [['get', 'disabled']], answer);
+      assert.equal(fs.readFileSync(path.join(setup.folder, 'state'), 'utf8').split('\n')[1], 'unstarted', answer);
+      const required = await runScript(shell, setup, { mode: 'required' });
+      assert.deepEqual([required.code, required.stderr], [1, `${NOT_STARTED}\n`], answer);
+      assert.ok(didNotWait(required), `${answer}: it did not wait for ready`);
+    }
   });
 
   test(`${shell}: a start that fails still lets OpenCode start, and the app is still told`, onPosix, async (t) => {
@@ -234,15 +263,15 @@ for (const shell of SHELLS) {
   });
 
   test(`${shell}: OpenCode older than 2.4.1, or not OpenCode, starts at once and its service is left alone`, onPosix, async (t) => {
-    for (const version of ['2.4.0', '1.19.6', 'opencode 2.3.9', 'nonsense', '']) {
+    for (const [version, kind] of [['2.4.0', 'old'], ['1.19.6', 'old'], ['opencode 2.3.9', 'old'], ['nonsense', 'unknown'], ['', 'unknown']]) {
       const setup = setUp(t, { env: { FAKE_VERSION: version } });
       const result = await runScript(shell, setup);
       assert.equal(result.code, 0, version);
-      assert.ok(result.ms < 2000, `${version}: ${result.ms} ms`);
       assert.deepEqual(setup.log().filter(entry => entry.service), [], version);
-      assert.equal(fs.readFileSync(path.join(setup.folder, 'state'), 'utf8').split('\n')[1], 'old', version);
+      assert.equal(fs.readFileSync(path.join(setup.folder, 'state'), 'utf8').split('\n')[1], kind, version);
       const required = await runScript(shell, setup, { mode: 'required' });
       assert.deepEqual([required.code, required.stderr], [1, `${NOT_STARTED}\n`], version);
+      assert.ok(didNotWait(required), `${version}: it did not wait for ready`);
     }
     for (const version of ['2.4.1', 'v2.4.3', 'opencode 2.5.0', '2.4.10-beta.1', '3.0.0', '10.0.0']) {
       const setup = setUp(t, { env: { FAKE_VERSION: version } });
@@ -257,16 +286,32 @@ for (const shell of SHELLS) {
     removeLaunchFolder(setup.folder);
     const result = await runScript(shell, setup);
     assert.deepEqual([result.code, result.stdout, result.stderr], [0, '', '']);
-    assert.ok(result.ms < 2000, `${result.ms} ms`);
+    const required = await runScript(shell, setup, { mode: 'required' });
+    assert.deepEqual([required.code, required.stdout, required.stderr], [1, '', `${NOT_STARTED}\n`]);
+    assert.ok(didNotWait(required), 'it did not wait for ready');
   });
 }
+
+test('a version or an answer about the service that does not come in 3 s is not taken for one', onPosix, async (t) => {
+  const slowVersion = setUp(t, { env: { FAKE_VERSION_HANGS: '1' } });
+  assert.equal((await runScript('/bin/sh', slowVersion)).code, 0);
+  assert.equal(fs.readFileSync(path.join(slowVersion.folder, 'state'), 'utf8').split('\n')[1], 'unknown', 'not "old": no message about the version');
+  assert.deepEqual(slowVersion.log().filter(entry => entry.service), []);
+  const slowAnswer = setUp(t, { env: { FAKE_GET_HANGS: '1' } });
+  assert.equal((await runScript('/bin/sh', slowAnswer)).code, 0);
+  assert.equal(fs.readFileSync(path.join(slowAnswer.folder, 'state'), 'utf8').split('\n')[1], 'unstarted');
+  assert.deepEqual(slowAnswer.log().filter(entry => entry.service).map(entry => entry.service), [['get', 'disabled']], 'not started');
+  for (const setup of [slowVersion, slowAnswer]) {
+    assert.equal(spawnSync('pgrep', ['-f', setup.opencode], { encoding: 'utf8' }).stdout.trim(), '', 'nothing of it is left');
+  }
+});
 
 test('a service start that never ends is stopped after 5 s, and OpenCode still starts', onPosix, async (t) => {
   const setup = setUp(t, { env: { FAKE_START_HANGS: '1' } });
   fs.writeFileSync(path.join(setup.folder, 'ready'), '');
-  const result = await runScript('/bin/sh', setup);
+  const result = await runScript('/bin/sh', setup); // its own limit (20 s) fails the test if the start is never stopped
   assert.equal(result.code, 0);
-  assert.ok(result.ms >= 4900 && result.ms < 7000, `${result.ms} ms`);
+  assert.ok(result.stateAt - result.started >= 4900, `${result.stateAt - result.started} ms before the app was told`);
   assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
   const left = spawnSync('pgrep', ['-f', setup.opencode], { encoding: 'utf8' }).stdout.trim();
   assert.equal(left, '', 'nothing of it is left');
@@ -294,7 +339,7 @@ test("the command: without preLaunchCmd, the script only when the shell's openco
   assert.equal(command({}), [
     `{ set -- '--session' 'ses_a' '--prompt' 'it'\\''s'`,
     `case "$(command -v 'opencode')" in /*) /bin/sh '${SCRIPT_PATH}' '${FOLDER}' optional opencode "$@"`,
-    ';; *) opencode "$@"',
+    `;; *) { command printf '%s\\n%s\\n' "\${XDG_STATE_HOME:-\$HOME/.local/state}" plain >'${FOLDER}/state.plain' && command mv -f '${FOLDER}/state.plain' '${FOLDER}/state'; } 2>/dev/null; opencode "$@"`,
     ';; esac',
     '}',
   ].join('\n'));
@@ -316,7 +361,8 @@ async function throughShell(t, shell, { startup = '', mode = 'optional', preLaun
   const run = spawnSync(shell, ['-i', '-c', text], {
     env: { ...setup.env, ZDOTDIR: setup.env.HOME }, encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', input: '',
   });
-  return { run, log: setup.log(), args };
+  const stateFile = path.join(setup.folder, 'state');
+  return { run, log: setup.log(), args, state: fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : null, setup };
 }
 
 for (const shell of ['/bin/zsh', '/bin/bash', '/bin/sh'].filter(file => fs.existsSync(file))) {
@@ -340,10 +386,11 @@ for (const shell of ['/bin/zsh', '/bin/bash'].filter(file => fs.existsSync(file)
       ['alias', "alias opencode='opencode --from-alias'\n"],
       ['function', 'opencode() { command opencode --from-function "$@"; }\n'],
     ]) {
-      const { run, log, args } = await throughShell(t, shell, { startup });
+      const { run, log, args, state, setup } = await throughShell(t, shell, { startup });
       assert.equal(run.status, 0, `${what}: ${run.stderr}`);
       assert.deepEqual(log.filter(entry => entry.service), [], what);
       assert.deepEqual(log.at(-1).tui, [`--from-${what}`, ...args], what);
+      assert.equal(state, `${setup.env.HOME}/.local/state\nplain\n`, `${what}: the app is told at once that the script is not used`);
       const required = await throughShell(t, shell, { startup, mode: 'required' });
       assert.equal(required.run.status, 1, `${what}, required`);
       // An interactive bash says "exit" after it.
@@ -427,7 +474,7 @@ function prepare({ files = { [STATE]: '/Users/demo/.local/state\nrecent\n' }, li
   const fsFake = fakeFiles(files);
   const connected = [];
   const result = prepareOpencodeLaunch({
-    launchFolder: LAUNCH_FOLDER, launchKey: 'launch-1', openCodeId: 'ses_a', directory: '/Users/demo/app', isNew: true,
+    launchFolder: LAUNCH_FOLDER, openCodeId: 'ses_a', directory: '/Users/demo/app', isNew: true,
     tools: true, deadlineMs: 2500, ...input,
   }, {
     fs: fsFake, timers, realpath: folder => `${folder}-real`,
@@ -484,6 +531,19 @@ test('a service without the route, or OpenCode older than 2.4.1, is said once fo
   const old = prepare({ files: { [STATE]: '/Users/demo/.local/state\nold\n' } });
   assert.equal((await old.result).ok, false);
   assert.deepEqual(old.steps, ['connect', 'too old']);
+});
+
+test('what the script says decides: only a version below 2.4.1 is said; without the script waiting, nothing is prepared', async () => {
+  for (const [kind, error] of [
+    ['unknown', 'the launch script could not tell the version of OpenCode'],
+    ['unstarted', "the launch script did not start OpenCode's service"],
+    ['plain', "the user's shell runs its own opencode, without the launch script"],
+  ]) {
+    const run = prepare({ files: { [STATE]: `/Users/demo/state\n${kind}\n` } });
+    assert.deepEqual(await run.result, { ok: false, error }, kind);
+    assert.deepEqual(run.steps, ['connect'], `${kind}: only where the service is, for the tools to come later`);
+    assert.deepEqual(run.connected, ['/Users/demo/state'], kind);
+  }
 });
 
 test('after the deadline no session is created and ready is not written; the wait for the service is bounded', async () => {
@@ -562,9 +622,10 @@ test('a state file that is not a folder and a word is not used', async () => {
 test('a first turn with the real script: the service starts, the app creates the session and its text, then OpenCode starts', onPosix, async (t) => {
   const setup = setUp(t, { env: { XDG_STATE_HOME: '/Users/demo/state' } });
   const steps = [];
-  const done = runScript('/bin/sh', setup, { args: ['--session', 'ses_a', '--prompt', 'Task:\nHi'] });
+  // Required: OpenCode can then only start at the app's signal, however slow the computer is.
+  const done = runScript('/bin/sh', setup, { mode: 'required', args: ['--session', 'ses_a', '--prompt', 'Task:\nHi'] });
   const prepared = prepareOpencodeLaunch({
-    launchFolder: setup.folder, launchKey: 'launch-1', openCodeId: 'ses_a', directory: setup.dir, isNew: true, tools: true, deadlineMs: 2500,
+    launchFolder: setup.folder, openCodeId: 'ses_a', directory: setup.dir, isNew: true, tools: true, deadlineMs: launch.REQUIRED_DEADLINE_MS,
   }, {
     fs, realpath: fs.realpathSync, timers: { setTimeout, clearTimeout, now: Date.now },
     connect(stateHome) { steps.push(['connect', stateHome, setup.log().length]); return fakeLink(steps); },
@@ -576,6 +637,6 @@ test('a first turn with the real script: the service starts, the app creates the
   assert.deepEqual(log.map(entry => (entry.service ? entry.service[0] : 'tui')), ['get', 'start', 'tui']);
   assert.deepEqual(steps[0], ['connect', '/Users/demo/state', 2], 'the app connects once the service has started');
   assert.deepEqual(steps.slice(-2).map(step => step[0]), ['POST', 'PUT']);
-  assert.ok(result.ms < 2500, `${result.ms} ms: OpenCode started at the app's signal, not after the 3 s`);
+  assert.deepEqual(log.at(-1).tui, ['--session', 'ses_a', '--prompt', 'Task:\nHi'], "OpenCode started at the app's signal");
 });
 

@@ -12,9 +12,14 @@ const SESSION_ID = /^ses_[0-9A-Za-z]{1,64}$/;
 
 const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** `{ providerID, id }` from "provider/model": a model's own id may have slashes too. */
+const BAD_MODEL = 'The model must be "provider/model".';
+const BAD_EFFORT = 'The effort must be a name.';
+
+/** `{ providerID, id }` from "provider/model", or null. A model's own id may have slashes too. */
 function modelOf(name) {
+  if (typeof name !== 'string') return null;
   const slash = name.indexOf('/');
+  if (slash <= 0 || slash === name.length - 1) return null;
   return { providerID: name.slice(0, slash), id: name.slice(slash + 1) };
 }
 
@@ -27,8 +32,14 @@ function createOpencodeSessions({ service }) {
   async function create({ id, directory, model, variant, signal }) {
     if (!SESSION_ID.test(String(id))) return { ok: false, error: 'not an OpenCode session id' };
     const body = { id, location: { directory } };
-    if (model) body.model = modelOf(model);
-    if (variant) body.variant = variant;
+    if (model !== undefined && model !== null && model !== '') {
+      body.model = modelOf(model);
+      if (!body.model) return { ok: false, error: BAD_MODEL };
+    }
+    if (variant !== undefined && variant !== null && variant !== '') {
+      if (typeof variant !== 'string') return { ok: false, error: BAD_EFFORT };
+      body.variant = variant;
+    }
     const { status, body: answer } = await service.request('POST', '/api/session', { directory, body, signal });
     if (status !== 200) return { ok: false, error: `the service answered ${status} to the creation` };
     const isAsked = isObject(answer) && answer.id === id

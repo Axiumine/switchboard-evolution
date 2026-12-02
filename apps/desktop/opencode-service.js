@@ -9,7 +9,9 @@
 // an environment, a result or anything a phone gets. So a registration is used
 // only when it is a file of this user that nobody else may read, and only with
 // a loopback address. Every request goes straight there, never through a proxy,
-// whatever the app's environment says.
+// whatever the app's environment says. And only while the registered process
+// runs as this user: a service that was killed leaves its file, and its port
+// may be another program's by then.
 
 const http = require('http');
 const path = require('path');
@@ -43,6 +45,21 @@ function loopbackOrigin(text) {
   try { url = new URL(text); } catch { return null; }
   if (url.protocol !== 'http:' || !LOOPBACK.has(url.hostname) || url.username || url.password) return null;
   return url.origin;
+}
+
+/**
+ * Does a process with this pid run as this user? `kill(pid, 0)` sends nothing.
+ * ESRCH: there is none. EPERM: there is one, of another user, so it is not
+ * this user's service either.
+ */
+function processAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -124,16 +141,19 @@ function readRegistration(fs, file, uid) {
  *                         'yes' and 'no' are kept for the service's id
  *   socket(path, params)  { url, headers } for a WebSocket to the service found, or null
  *   serviceId()           the id of the service found, or null
- * Nothing here rejects.
+ * Nothing here rejects. `isAlive(pid)` is processAlive unless a test says otherwise.
  */
-function createOpencodeService({ stateHome, fs = require('fs'), fetch = loopbackFetch, uid = process.getuid?.() ?? null, log = console }) {
+function createOpencodeService({
+  stateHome, fs = require('fs'), fetch = loopbackFetch, uid = process.getuid?.() ?? null, log = console, isAlive = processAlive,
+}) {
   const file = path.join(stateHome, 'opencode', 'service.json');
   let found = null; // the service as /api/info last confirmed it
   let route = null; // supportsClientMcp's answer for one service: { id, answer }
   let lastReason = null; // said once in the log, until it changes
 
-  /** One request to `service`. Its error is never shown: it may quote the request. */
+  /** One request to `service`, which must still run. Its error is never shown: it may quote the request. */
   async function ask(service, method, apiPath, { query = '', body, signal } = {}) {
+    if (!isAlive(service.pid)) return { status: 0, body: null };
     try {
       const response = await fetch(new URL(apiPath + query, service.url).href, {
         method,
@@ -162,6 +182,7 @@ function createOpencodeService({ stateHome, fs = require('fs'), fetch = loopback
     const read = readRegistration(fs, file, uid);
     if (!read.ok) return lost(read.reason);
     const candidate = read.service;
+    if (!isAlive(candidate.pid)) return lost('gone');
     const { status, body } = await ask(candidate, 'GET', '/api/info');
     if (status === 503) return lost('starting');
     if (status === 401) return lost('refused');
@@ -173,6 +194,7 @@ function createOpencodeService({ stateHome, fs = require('fs'), fetch = loopback
   }
 
   async function current() {
+    if (found && !isAlive(found.pid)) found = null;
     if (!found) await discover();
     return found;
   }
@@ -199,7 +221,7 @@ function createOpencodeService({ stateHome, fs = require('fs'), fetch = loopback
   }
 
   function socket(apiPath, params = {}) {
-    if (!found) return null;
+    if (!found || !isAlive(found.pid)) return null;
     const url = new URL(apiPath, found.url);
     url.protocol = 'ws:';
     url.search = Object.entries(params).map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join('&');
@@ -209,4 +231,4 @@ function createOpencodeService({ stateHome, fs = require('fs'), fetch = loopback
   return { discover, request, supportsClientMcp, socket, serviceId: () => found?.id ?? null };
 }
 
-module.exports = { createOpencodeService, loopbackFetch, isRecentVersion, MIN_VERSION };
+module.exports = { createOpencodeService, loopbackFetch, processAlive, isRecentVersion, MIN_VERSION };

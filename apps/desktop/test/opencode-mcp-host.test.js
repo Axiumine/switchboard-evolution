@@ -42,12 +42,12 @@ function fakeTimers() {
 }
 
 /** A WebSocket as `ws` has it, and the service's side of it. `onCreate` may fail it at once. */
-function fakeWebSocket(onCreate = () => {}) {
+function fakeWebSocket(onCreate = () => {}, clock = () => 0) {
   const made = [];
   class FakeSocket extends EventEmitter {
     constructor(url, options) {
       super();
-      Object.assign(this, { url, options, sent: [], readyState: 0, closedWith: null });
+      Object.assign(this, { url, options, sent: [], readyState: 0, closedWith: null, at: clock() });
       made.push(this);
       setImmediate(() => onCreate(this));
     }
@@ -108,7 +108,7 @@ function fakeControl() {
 
 function makeHost({ service = fakeService(), onCreate, callerOf } = {}) {
   const timers = fakeTimers();
-  const WebSocket = fakeWebSocket(onCreate);
+  const WebSocket = fakeWebSocket(onCreate, () => timers.now());
   const control = fakeControl();
   const log = { lines: [] };
   for (const level of ['info', 'warn', 'error', 'debug']) log[level] = (...args) => log.lines.push(args.map(String).join(' '));
@@ -399,6 +399,52 @@ test('1006 and 1012 try again at once; 1011 backs off and is logged without the 
     assert.equal(made.log.lines.some(line => /attach/.test(line)), code === 1011, String(code));
     assert.equal(made.log.lines.some(line => line.includes('secret')), false);
   }
+});
+
+/** The times of the connections made in the next `ms`. */
+async function attemptsOver(made, ms) {
+  const before = made.WebSocket.made.length;
+  await made.timers.advance(ms);
+  return made.WebSocket.made.slice(before).map(socket => socket.at);
+}
+const gapsOf = times => times.slice(1).map((at, i) => at - times[i]);
+
+test('1011 after the connection opened backs off over time, up to 5 s, and is logged once until it changes', async () => {
+  let behaviour = 'attach fails';
+  const made = makeHost({
+    onCreate(socket) {
+      socket.accept();
+      if (behaviour === 'attach fails') socket.drop(1011);
+      else socket.receive(request(1, 'tools/list'));
+    },
+  });
+  made.host.retain(APP, 'a');
+  const times = await attemptsOver(made, 60_000); // the first one included
+  assert.deepEqual(gapsOf(times).slice(0, 8), [200, 400, 800, 1600, 3200, 5000, 5000, 5000]);
+  assert.ok(times.length <= 20, `${times.length} connections in 60 s`);
+  const said = () => made.log.lines.filter(line => /could not attach/.test(line)).length;
+  assert.equal(said(), 1);
+  // A connection that serves (its tools were listed) starts the count again.
+  behaviour = 'serves';
+  await made.timers.advance(5000);
+  const serving = made.WebSocket.made.at(-1);
+  assert.equal(serving.sent[0]?.id, 1, 'it answered tools/list');
+  behaviour = 'attach fails';
+  serving.drop(1011);
+  await settle();
+  assert.equal(said(), 2, 'said again: it had changed');
+  const droppedAt = made.timers.now();
+  const again = await attemptsOver(made, 2000);
+  assert.deepEqual([again[0] - droppedAt, ...gapsOf(again)], [200, 400, 800]);
+});
+
+test('a connection that opens but never serves is not a recovery: 100 ms for 30 s, then slower', async () => {
+  const made = makeHost({ onCreate(socket) { socket.accept(); socket.drop(1006); } });
+  made.host.retain(APP, 'a');
+  const gaps = gapsOf(await attemptsOver(made, 60_000));
+  const fast = gaps.filter(gap => gap === 100).length;
+  assert.ok(fast >= 295 && fast <= 300, `${fast} tries 100 ms apart`);
+  assert.deepEqual(gaps.slice(fast, fast + 6), [200, 400, 800, 1600, 3200, 5000]);
 });
 
 test('a service that is gone, or on a new port, is found again; a new session tries at once', async () => {

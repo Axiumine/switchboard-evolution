@@ -10,8 +10,8 @@
 // fork_session_id, which is never followed.
 //
 // Every call is checked again, here and then by the core (checkCaller): the
-// session is open in this app, the call came through the connection of its
-// folder (or of either folder while it moves), and the tools are on there.
+// session is open in this app, the tools are on in its folder, and the call
+// came through the connection of that folder (or of either while it moves).
 
 const REFUSALS = {
   notOurs: 'This session was not started by Switchboard, so it cannot use these tools.',
@@ -68,8 +68,9 @@ function createOpencodeCaller({ parentOf, folderOf, liveSession, enabledFor }) {
     if (!launch.ok) return launch;
     const session = liveSession(launch.key);
     if (!session) return refused(REFUSALS.notOpen);
-    if (!folderOf(session.callerId).includes(folder)) return refused(REFUSALS.notOpen);
+    // Before the folder: turning the tools off lets the session's connection go.
     if (!enabledFor(session.projectPath)) return refused(REFUSALS.toolsOff);
+    if (!folderOf(session.callerId).includes(folder)) return refused(REFUSALS.notOpen);
     return { ok: true, callerId: session.callerId };
   }
 

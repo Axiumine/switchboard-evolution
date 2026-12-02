@@ -10,8 +10,11 @@
 //
 // A connection is lost when the service restarts or reloads the folder. The
 // app then tries again, every 100 ms for 30 s and then less and less often,
-// reading the registration again each time. A call whose connection closes, or
-// which OpenCode cancels, stops waiting, and its result is never sent anywhere.
+// reading the registration again each time. Only a connection that served
+// (the tools were listed on it) counts as a recovery: one that opens and then
+// closes, as when the service cannot attach the tools (1011), keeps backing
+// off. A call whose connection closes, or which OpenCode cancels, stops
+// waiting, and its result is never sent anywhere.
 
 const { cancelledRequest } = require('./session-control-mcp');
 
@@ -128,8 +131,6 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
       if (entry.link !== link) return;
       link.isOpen = true;
       entry.state = 'open';
-      entry.lostAt = null;
-      entry.delay = 0;
     });
     socket.on('message', (data, isBinary) => onMessage(entry, link, data, isBinary));
     socket.on('close', code => onClose(entry, link, code));
@@ -148,9 +149,18 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     entry.link = null;
     entry.isReady = false;
     if (isGone(entry)) return;
-    // The service could not attach the tools to the folder: no reason to hurry.
-    if (code === 1011) log.warn(`[opencode] the service could not attach Switchboard's tools in ${entry.folder}`);
+    // The service could not attach the tools to the folder: no reason to hurry, and said once until it changes.
+    if (code === 1011 && entry.lastClose !== 1011) log.warn(`[opencode] the service could not attach Switchboard's tools in ${entry.folder}`);
+    entry.lastClose = code;
     retry(entry, { slow: code === 1011 });
+  }
+
+  /** The connection has served: a later loss starts the tries afresh. */
+  function served(entry, link) {
+    if (entry.link !== link) return;
+    entry.lostAt = null;
+    entry.delay = 0;
+    entry.lastClose = null;
   }
 
   // --- Messages ---
@@ -197,7 +207,10 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     // MCP: a cancelled request gets no answer.
     if (!reply || controller.signal.aborted) return;
     send(link, reply);
-    if (message.method === 'tools/list' && reply.result) toolsListed(entry, link);
+    if (message.method === 'tools/list' && reply.result) {
+      served(entry, link);
+      toolsListed(entry, link);
+    }
   }
 
   /** Ready: the tools were listed, then the service answered for the folder, then a moment passed. */
@@ -228,7 +241,7 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     if (!entry) {
       entry = {
         folder: real, holders: new Set(), state: 'new', link: null, name: null, isReady: false, isSettling: false,
-        waiters: new Set(), lostAt: null, delay: 0, retryTimer: null, closeTimer: null,
+        waiters: new Set(), lostAt: null, delay: 0, lastClose: null, retryTimer: null, closeTimer: null,
       };
       folders.set(real, entry);
     }

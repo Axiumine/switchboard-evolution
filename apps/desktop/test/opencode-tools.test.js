@@ -44,7 +44,7 @@ function fakeTimers() {
 /** A session as open-terminal keeps it. */
 const liveSession = (projectPath = APP, extra = {}) => ({ projectPath, runtime: 'opencode', exited: false, pty: { relabel(labels) { this.labels = { ...this.labels, ...labels }; } }, ...extra });
 
-function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', folders = {} } = {}) {
+function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', folders = {}, discovered = () => true } = {}) {
   const dataDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-tools-')));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const events = [];
@@ -72,7 +72,8 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
     makeService({ stateHome }) {
       const service = {
         stateHome,
-        async discover() { return { ok: true, id: 'svc' }; },
+        discoveries: 0,
+        async discover() { service.discoveries += 1; return discovered() ? { ok: true, id: 'svc' } : { ok: false, reason: 'missing' }; },
         async supportsClientMcp() { return support; },
         async request(method, apiPath, { directory, body } = {}) { record.push([method, apiPath, directory, body?.value ?? null]); return { status: 204, body: null }; },
       };
@@ -172,7 +173,7 @@ test('at the launch the id is tracked at once, before any re-key, and the prepar
   assert.equal(waited, null, 'an optional start is not waited for');
   const [{ input, deps }] = made.prepared;
   assert.deepEqual({ ...input, signal: undefined }, {
-    launchFolder: plan.launchFolder, launchKey: 'temp-1', openCodeId: 'ses_new', directory: APP, isNew: true, tools: true,
+    launchFolder: plan.launchFolder, openCodeId: 'ses_new', directory: APP, isNew: true, tools: true,
     model: undefined, variant: undefined, deadlineMs: 2500, signal: undefined,
   });
   // The call of a session that OpenCode knows by its chosen id, while the app still has it under its temporary key.
@@ -245,6 +246,64 @@ test('a new session without the script gets its instructions once OpenCode has i
   await settle();
   assert.deepEqual(made.record.filter(step => step[0] === 'PUT').map(step => step[1]), ['/api/experimental/session/ses_new/instructions/entries/switchboard']);
   assert.deepEqual(made.hosts[0].callerOf({ 'ai.opencode/sessionID': 'ses_new' }, APP), { ok: true, callerId: 'ses_new' });
+});
+
+// --- Fix round 1 ---
+
+test('turned off: every later call hears that the tools are off, not that the session is not open', async (t) => {
+  const settings = {};
+  const made = makeTools(t, { settings });
+  launch(made, { key: 'ses_a', launchId: 'ses_a', isNew: false });
+  made.prepared[0].deps.connect('/Users/demo/.local/state').attach(APP);
+  const [host] = made.hosts;
+  assert.equal(host.callerOf({ 'ai.opencode/sessionID': 'ses_a' }, APP).ok, true);
+  settings[APP] = false;
+  made.tools.settingsChanged();
+  assert.deepEqual(host.callerOf({ 'ai.opencode/sessionID': 'ses_a' }, APP), { ok: false, error: "Switchboard's tools are turned off for this folder." });
+});
+
+test('a resumed session whose text was not written in time gets it once its connection is there', async (t) => {
+  for (const failure of ['the tools were not ready in time', 'the service answered 500 to the instructions']) {
+    const made = makeTools(t);
+    launch(made, { key: 'ses_r', launchId: 'ses_r', isNew: false });
+    made.prepared[0].deps.connect('/Users/demo/.local/state').attach(APP); // connected during the preparation
+    made.prepared[0].finish({ ok: false, error: failure });
+    await settle();
+    assert.deepEqual(made.record.filter(step => step[0] === 'PUT').map(step => step[1]), ['/api/experimental/session/ses_r/instructions/entries/switchboard'], failure);
+  }
+});
+
+test('below 2.4.1, or without the route, no folder is connected after a failed preparation', async (t) => {
+  const made = makeTools(t);
+  launch(made, { key: 'ses_o', launchId: 'ses_o', isNew: false });
+  made.prepared[0].deps.connect('/Users/demo/.local/state').tooOld();
+  made.prepared[0].finish({ ok: false, error: 'OpenCode is older than 2.4.1' });
+  await settle();
+  assert.deepEqual(made.record, []);
+});
+
+test('a session resumed with the tools off has the text of an earlier start taken away, once its service is there', async (t) => {
+  let isUp = false;
+  const made = makeTools(t, { settings: { [APP]: false }, discovered: () => isUp });
+  launch(made, { key: 'ses_old', launchId: 'ses_old', isNew: false });
+  await made.timers.advance(1000);
+  assert.deepEqual(made.record, [], 'not before the service is found');
+  isUp = true;
+  await made.timers.advance(1000);
+  assert.deepEqual(made.record, [['DELETE', '/api/experimental/session/ses_old/instructions/entries/switchboard', APP, null]]);
+  await made.timers.advance(60_000);
+  assert.equal(made.record.length, 1, 'once');
+  // A new session has none to take away, and a service that never comes is not asked for ever.
+  const fresh = makeTools(t, { settings: { [APP]: false } });
+  launch(fresh, { key: 'temp', launchId: 'ses_fresh', isNew: true });
+  await fresh.timers.advance(60_000);
+  assert.deepEqual(fresh.record, []);
+  const never = makeTools(t, { settings: { [APP]: false }, discovered: () => false });
+  launch(never, { key: 'ses_n', launchId: 'ses_n', isNew: false });
+  await never.timers.advance(60_000);
+  const calls = never.services[0].discoveries;
+  await never.timers.advance(60_000);
+  assert.equal(never.services[0].discoveries, calls, 'it gave up');
 });
 
 // --- The end ---

@@ -86,3 +86,14 @@ test('an id that is not an OpenCode one is never put in a path', async () => {
   }
   assert.deepEqual(service.requests, []);
 });
+
+test('a model that is not "provider/model", or a value that is not a word, is a clear error and nothing is sent', async () => {
+  const service = fakeService(echoed);
+  const sessions = createOpencodeSessions({ service });
+  for (const [model, variant] of [['gpt-4', undefined], ['/m', undefined], ['p/', undefined], [42, undefined], [{}, undefined], [['p/m'], undefined], ['p/m', 7], ['p/m', {}]]) {
+    const result = await sessions.create({ id: 'ses_a', directory: '/Users/demo/app', model, variant });
+    assert.deepEqual(result.ok, false, JSON.stringify([model, variant]));
+    assert.match(result.error, /^The model must be "provider\/model"|^The effort must be a name/, JSON.stringify([model, variant]));
+  }
+  assert.deepEqual(service.requests, []);
+});

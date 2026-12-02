@@ -599,6 +599,7 @@ ipcMain.handle('remove-project', (_event, projectPath) => {
     deleteCachedFolder(folder);
     deleteSearchFolder(folder);
     deleteSetting('project:' + projectPath);
+    opencodeTools.settingsChanged();
 
     notifyRendererProjectsChanged();
     return { ok: true };
@@ -4610,6 +4611,9 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     wireSessionPty(sessionId, session, harness);
     const prepared = await opencodeRequired;
     if (!prepared.ok) return endFailedStart(sessionId, session, prepared.error);
+    // OpenCode may have written its row meanwhile, and resolvePendingLaunches
+    // re-keyed the session: what follows is recorded under the id it has now.
+    sessionId = session.realSessionId || sessionId;
   }
 
   // A session launched from a project is filed there. Recorded under whatever

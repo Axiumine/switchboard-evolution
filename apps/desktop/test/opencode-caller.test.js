@@ -103,6 +103,19 @@ test('every call is checked again: the setting, the session, and the folder of t
   assert.deepEqual(caller.callerOf(meta('ses_a'), APP), { ok: false, error: NOT_OPEN }, 'closed');
 });
 
+test('with the tools turned off, a call through any connection hears that they are off', () => {
+  // Turning them off lets the folder's connection go (opencode-tools.js): the folder no longer matches.
+  const { caller, open, off } = world({ open: { ses_a: session([]) } });
+  caller.track('ses_a', 'ses_a');
+  off.add(APP);
+  assert.deepEqual(caller.callerOf(meta('ses_a'), APP), { ok: false, error: TOOLS_OFF });
+  assert.deepEqual(caller.callerOf(meta('ses_a'), '/Users/demo/other'), { ok: false, error: TOOLS_OFF });
+  off.delete(APP);
+  assert.deepEqual(caller.callerOf(meta('ses_a'), APP), { ok: false, error: NOT_OPEN }, 'on again, but not connected yet');
+  open.ses_a.folders = [APP];
+  assert.equal(caller.callerOf(meta('ses_a'), APP).ok, true);
+});
+
 test('while a session moves, both its folders may call; then only the new one', () => {
   const { caller, open } = world({ open: { ses_a: session([APP, '/Users/demo/app/sub']) } });
   caller.track('ses_a', 'ses_a');

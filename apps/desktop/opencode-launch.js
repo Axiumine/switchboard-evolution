@@ -9,9 +9,17 @@
 //
 // The script starts the service in the session's own shell, so the service
 // gets the environment it always got, and writes where the service keeps its
-// registration into the launch folder (`state`). Meanwhile the app connects,
-// creates a new session with one request, writes its instructions, and then
-// creates `ready`. The script waits for it, then runs OpenCode with exec:
+// registration into the launch folder (`state`), with what it did:
+//   recent     2.4.1 or newer, and it started the service: it waits for the app
+//   unstarted  2.4.1 or newer, but OpenCode did not say clearly that the user had
+//              not turned the service off, so it was not started
+//   old        an older version, which cannot have the tools
+//   unknown    no version (none in 3 s, or not one)
+// and `plain` comes from the command itself when the user's shell has an alias
+// or a function called opencode, which the script could not run. Meanwhile the
+// app connects, creates a new session with one request, writes its
+// instructions, and then creates `ready`. Only after `recent` does the script
+// wait for it, then it runs OpenCode with exec:
 //   optional  3 s at most, then OpenCode starts anyway
 //   required  (a model or effort was chosen) 10 s at most; without `ready`,
 //             OpenCode does not start, and the session ends with exit status 1
@@ -69,33 +77,42 @@ const SCRIPT = [
   '  return "$sb_status"',
   '}',
   '',
-  '# Is the last word of $1, what `opencode --version` printed, 2.4.1 or newer?',
-  'sb_recent() {',
+  '# What `opencode --version` printed, $1, by its last word: 0 for 2.4.1 or',
+  '# newer, 1 for an older version, 2 for what is not a version.',
+  'sb_version_of() {',
   '  sb_version=${1##*[[:space:]]}',
   '  sb_version=${sb_version#v}',
   '  case $sb_version in',
   '    [0-9]*.[0-9]*.[0-9]*) ;;',
-  '    *) return 1 ;;',
+  '    *) return 2 ;;',
   '  esac',
   '  sb_major=${sb_version%%.*}',
   '  sb_rest=${sb_version#*.}',
   '  sb_minor=${sb_rest%%.*}',
   '  sb_patch=${sb_rest#*.}',
   '  sb_patch=${sb_patch%%[!0-9]*}',
-  '  case $sb_major$sb_minor in *[!0-9]*) return 1 ;; esac',
-  "  case $sb_patch in ''|*[!0-9]*) return 1 ;; esac",
-  '  if [ "$sb_major" -ne 2 ]; then [ "$sb_major" -gt 2 ]; return; fi',
-  '  if [ "$sb_minor" -ne 4 ]; then [ "$sb_minor" -gt 4 ]; return; fi',
-  '  [ "$sb_patch" -ge 1 ]',
+  '  case $sb_major$sb_minor in *[!0-9]*) return 2 ;; esac',
+  "  case $sb_patch in ''|*[!0-9]*) return 2 ;; esac",
+  '  if [ "$sb_major" -ne 2 ]; then [ "$sb_major" -gt 2 ] && return 0; return 1; fi',
+  '  if [ "$sb_minor" -ne 4 ]; then [ "$sb_minor" -gt 4 ] && return 0; return 1; fi',
+  '  [ "$sb_patch" -ge 1 ] && return 0',
+  '  return 1',
   '}',
   '',
-  'sb_kind=old',
-  'if [ -d "$sb_launch" ] && sb_recent "$(sb_within 3 "$1" --version)"; then',
-  '  sb_kind=recent',
-  '  # A service the user turned off stays off.',
-  '  if [ "$(sb_within 3 "$1" service get disabled)" != true ]; then',
-  '    sb_within 5 "$1" service start >/dev/null',
-  '  fi',
+  'sb_kind=unknown',
+  'if [ -d "$sb_launch" ]; then',
+  '  sb_version_of "$(sb_within 3 "$1" --version)"',
+  '  case $? in',
+  '    0)',
+  '      sb_kind=unstarted',
+  '      # Only when OpenCode says, without an error, that the user has not turned it off.',
+  '      if sb_disabled=$(sb_within 3 "$1" service get disabled) && [ "$sb_disabled" = false ]; then',
+  '        sb_within 5 "$1" service start >/dev/null',
+  '        sb_kind=recent',
+  '      fi',
+  '      ;;',
+  '    1) sb_kind=old ;;',
+  '  esac',
   'fi',
   '{ printf \'%s\\n%s\\n\' "${XDG_STATE_HOME:-$HOME/.local/state}" "$sb_kind" >"$sb_launch/state.$$" && mv -f "$sb_launch/state.$$" "$sb_launch/state"; } 2>/dev/null',
   '',
@@ -212,7 +229,11 @@ function launchCommand({ shell, binary, args, customArgs, preLaunchCmd, script, 
   const custom = customArgs ? ` ${customArgs}` : '';
   const wrapper = `/bin/sh ${quote(script)} ${quote(launchFolder)} ${mode}`;
   if (preLaunchCmd) return `${preLaunchCmd} ${wrapper} ${binary} ${args.map(quote).join(' ')}${custom}`;
-  const fallback = mode === 'required' ? `printf '%s\\n' ${quote(NOT_STARTED)} >&2; exit 1` : `${binary} "$@"${custom}`;
+  // The app need not wait for the script: it is told at once that the script is not used.
+  const told = path.join(launchFolder, 'state.plain');
+  const tellApp = `{ command printf '%s\\n%s\\n' "\${XDG_STATE_HOME:-\$HOME/.local/state}" plain >${quote(told)}`
+    + ` && command mv -f ${quote(told)} ${quote(path.join(launchFolder, 'state'))}; } 2>/dev/null; `;
+  const fallback = mode === 'required' ? `printf '%s\\n' ${quote(NOT_STARTED)} >&2; exit 1` : `${tellApp}${binary} "$@"${custom}`;
   return [
     `{ set -- ${args.map(quote).join(' ')}`,
     `case "$(command -v ${quote(binary)})" in /*) ${wrapper} ${binary} "$@"${custom}`,
@@ -224,12 +245,19 @@ function launchCommand({ shell, binary, args, customArgs, preLaunchCmd, script, 
 
 // --- What the app does meanwhile ---
 
-/** What the script wrote: { stateHome, isRecent }, or null when it is not that. */
+// Why nothing is prepared when the script does not wait (see the top of this file).
+const NOT_WAITING = {
+  unknown: 'the launch script could not tell the version of OpenCode',
+  unstarted: "the launch script did not start OpenCode's service",
+  plain: "the user's shell runs its own opencode, without the launch script",
+};
+
+/** What the script (or the command, for `plain`) wrote: { stateHome, kind }, or null when it is not that. */
 function parseState(text) {
   if (typeof text !== 'string' || text.length > MAX_STATE_BYTES) return null;
   const [stateHome, kind] = text.split('\n');
-  if (!path.isAbsolute(stateHome) || stateHome.includes('\0') || !['recent', 'old'].includes(kind)) return null;
-  return { stateHome, isRecent: kind === 'recent' };
+  if (!path.isAbsolute(stateHome) || stateHome.includes('\0') || !(kind === 'recent' || kind === 'old' || kind in NOT_WAITING)) return null;
+  return { stateHome, kind };
 }
 
 /**
@@ -282,11 +310,13 @@ async function prepareOpencodeLaunch(
     promise.then((value) => { timers.clearTimeout(timer); resolve(value); }, () => resolve(false));
   });
 
+  // Connected in any case: the tools may still come later, from this service.
   const link = connect(state.stateHome);
-  if (!state.isRecent) {
+  if (state.kind === 'old') {
     link.tooOld();
     return failed('OpenCode is older than 2.4.1');
   }
+  if (state.kind !== 'recent') return failed(NOT_WAITING[state.kind]);
   const found = await untilDone(() => link.service.discover(), answer => answer.ok);
   if (!found.ok) return failed('the service was not found in time');
 

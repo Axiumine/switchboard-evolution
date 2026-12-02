@@ -2672,6 +2672,38 @@ inApp('a required OpenCode start (a model chosen) is refused before it starts wh
   assert.deepEqual(app.errors, []);
 });
 
+inApp('a required start whose session gets its real id during the wait is filed, linked and counted under that id', async (world) => {
+  const { db, projects } = world;
+  const app = await world.start();
+  const schedule = projects.createSchedule({ name: 'oc', prompt: 'Scheduled', projectId: 'p1', cli: 'opencode', every: 'day' }).schedule.id;
+  // OpenCode writes the row while the app waits for the model to be set: resolvePendingLaunches re-keys the session.
+  const { getHarness } = app.context;
+  app.context.getHarness = id => ({ ...getHarness(id), readLaunchSignals: sid => ({ sessionId: sid }) });
+  const tools = app.read('opencodeTools');
+  const { started } = tools;
+  tools.started = (key, session, plan) => {
+    started(key, session, plan);
+    return (async () => {
+      await world.turn();
+      app.context.resolvePendingLaunches([session.pendingLaunch.tag], 'opencode');
+      return { ok: true };
+    })();
+  };
+  const launch = { launchedBy: 'lead', squadId: 'squad-1', squadName: 'opencode-1' };
+  const launched = await app.read('sessionLauncher').launch({
+    mode: 'new', projectPath: world.folders.app, projectId: 'p1', runtime: 'opencode', initialPrompt: 'Do it', scheduleId: schedule,
+    planItem: { file: 'plan', itemText: 'Phase 1' }, options: { opencodeModel: 'p/m' },
+  }, { launch });
+  assert.equal(launched.error, undefined);
+  const realId = app.inputs.at(-1).sessionId; // the id OpenCode was started on, which the row now has
+  assert.equal(app.activeSessions.get(realId)?.realSessionId, realId, 're-keyed during the wait');
+  const meta = db.getMeta(realId);
+  assert.deepEqual([meta?.projectId, meta?.launchedBy, meta?.squadId, meta?.squadName], ['p1', 'lead', 'squad-1', 'opencode-1']);
+  assert.deepEqual(db.listPlanLinks('p1').map(link => link.sessionId), [realId]);
+  assert.equal(db.getSchedule(schedule).lastSessionId, realId);
+  assert.deepEqual(app.errors, []);
+});
+
 inApp('an OpenCode session that herdr-core kept is tracked again at the next start, and its end lets everything go', async (world) => {
   const { db, path, fs } = world;
   const first = await world.start({ engine: 'hc' });
@@ -2698,8 +2730,9 @@ plainTest('every way a setting is saved, and every change OpenCode records, reac
   for (const [where, body] of [
     ['set-setting', between("ipcMain.handle('set-setting'", "ipcMain.handle('delete-setting'")],
     ['delete-setting', between("ipcMain.handle('delete-setting'", '// --- Scheduled tasks ---')],
+    ['remove-project, which deletes its settings', between("ipcMain.handle('remove-project'", 'notifyRendererProjectsChanged();')],
     ['the patcher, for the panel and a phone', between('const settingsPatcher = createSettingsPatcher({', "ipcMain.handle('patch-setting'")],
-  ]) assert.match(body, /setSetting\(key, value\);\n\s+opencodeTools\.settingsChanged\(\);|deleteSetting\(key\);\n\s+opencodeTools\.settingsChanged\(\);/, where);
+  ]) assert.match(body, /(setSetting\(key, value\)|deleteSetting\(key\)|deleteSetting\('project:' \+ projectPath\));\n\s+opencodeTools\.settingsChanged\(\);/, where);
   assert.match(between('function startDatabaseWatcher(', 'function startHarnessWatchers('), /if \(h\.id === 'opencode'\) opencodeTools\.checkMoves\(\);/);
   assert.equal(main.split("addSink((channel, args) => {\n  if (channel === 'session-detected') opencodeTools.rekey(...args);").length, 2);
 });

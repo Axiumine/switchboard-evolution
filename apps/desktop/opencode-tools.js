@@ -34,6 +34,9 @@ const {
 const NOT_STARTED = 'Switchboard could not set the model for this OpenCode session, so it was not started.';
 const NEED_VERSION = "Switchboard's tools need OpenCode 2.4.1 or newer.";
 const MOVE_TIME_LIMIT_MS = 30_000;
+// How long a session resumed with the tools off looks for its service, to take its old text away.
+const TAKE_AWAY_EVERY_MS = 500;
+const TAKE_AWAY_FOR_MS = 30_000;
 
 /**
  * The name the sessions see the tools under. Another data folder is another
@@ -74,6 +77,7 @@ function createOpencodeTools({
   const realOrNull = (folder) => {
     try { return realpath(folder); } catch { return null; }
   };
+  const sleep = ms => new Promise((resolve) => { timers.setTimeout(resolve, ms); });
   const isOpen = session => session && !session.exited && session.runtime === 'opencode';
   const currentId = (session, key) => session.realSessionId || key;
   const liveSessions = () => [...new Set(sessions.values())].filter(session => isOpen(session) && session.opencode);
@@ -112,8 +116,9 @@ function createOpencodeTools({
     return link;
   }
 
-  /** Once for each service: its OpenCode cannot have the tools. */
+  /** Once for each service: its OpenCode cannot have the tools. Its sessions connect nothing more. */
   function tooOld(link, session) {
+    if (session.opencode) session.opencode.isTooOld = true;
     if (link.isTold) return;
     link.isTold = true;
     log.info(`[opencode] ${NEED_VERSION}`);
@@ -146,7 +151,11 @@ function createOpencodeTools({
     if (!written.ok) log.info(`[opencode] the instructions of ${own.openCodeId} were not ${text === null ? 'taken away' : 'written'}: ${written.error}`);
   }
 
-  /** The tools, connected after the start (no script, picked up again, or turned on): from a later step on. */
+  /**
+   * The tools, connected after the start (no script, a preparation that failed,
+   * picked up again, or turned on): from a later step on. The text is written
+   * once the connection is there, unless it already was for this start.
+   */
   async function attachLater(session, own) {
     const link = linkFor(own.stateHome);
     const folder = attach(own, link, session.projectPath);
@@ -158,8 +167,26 @@ function createOpencodeTools({
       return;
     }
     // A new session has no row in OpenCode yet: its text comes at its re-key (rekey).
-    if (session.pendingLaunch && !session.realSessionId) return;
+    if (own.hasText || (session.pendingLaunch && !session.realSessionId)) return;
     await writeText(own, instructionsFor(link.host.serverName(folder) ?? name));
+  }
+
+  /**
+   * A session resumed with the tools off: the text of an earlier start, with
+   * them, must not tell it that it has them. Its service may only be starting.
+   */
+  async function takeAwayOldText(session, own) {
+    const link = linkFor(own.stateHome);
+    const folder = realOrNull(session.projectPath);
+    for (let waited = 0; folder && waited < TAKE_AWAY_FOR_MS; waited += TAKE_AWAY_EVERY_MS) {
+      if (session.opencode !== own || own.tools || isClosed) return;
+      if ((await link.service.discover()).ok) {
+        const removed = await link.sessions.setInstructions(own.openCodeId, folder, null);
+        if (!removed.ok) log.info(`[opencode] the instructions of ${own.openCodeId} were not taken away: ${removed.error}`);
+        return;
+      }
+      await sleep(TAKE_AWAY_EVERY_MS);
+    }
   }
 
   function giveTools(own) {
@@ -179,7 +206,7 @@ function createOpencodeTools({
     holders += 1;
     return {
       openCodeId, key, holder: `opencode-${holders}`, stateHome, folders: [], tools: false, hasText: false,
-      launchFolder, canHaveTools, isMoving: false, ended: new AbortController(),
+      launchFolder, canHaveTools, isMoving: false, isTooOld: false, ended: new AbortController(),
     };
   }
 
@@ -248,19 +275,21 @@ function createOpencodeTools({
     const own = makeOwn(key, decided.openCodeId, { launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools });
     session.opencode = own;
     if (decided.tools) giveTools(own);
+    else if (!decided.isNew && decided.canHaveTools) takeAwayOldText(session, own);
     if (!decided.script) {
       if (decided.tools) attachLater(session, own);
       return null;
     }
     const done = prepare({
-      launchFolder: decided.launchFolder, launchKey: key, openCodeId: decided.openCodeId, directory: session.projectPath,
+      launchFolder: decided.launchFolder, openCodeId: decided.openCodeId, directory: session.projectPath,
       isNew: decided.isNew, tools: decided.tools, model: decided.model, variant: decided.variant,
       deadlineMs: decided.mode === 'required' ? REQUIRED_DEADLINE_MS : OPTIONAL_DEADLINE_MS, signal: own.ended.signal,
     }, { timers, realpath, connect: stateHome => connectFor(session, own, stateHome) }).then((result) => {
       if (result.ok) return result;
       log.info(`[opencode] ${key}: ${decided.mode === 'required' ? 'not started' : 'started without waiting for its tools'}: ${result.error}`);
-      // An optional start goes on without the guarantee: the tools can still come at a later step.
-      if (decided.mode === 'optional' && decided.tools && session.opencode === own && !own.folders.length) attachLater(session, own);
+      // An optional start goes on without the guarantee: the tools, and the text of a
+      // resumed session, can still come at a later step. Not where they cannot work.
+      if (decided.mode === 'optional' && decided.tools && session.opencode === own && !own.isTooOld) attachLater(session, own);
       return { ok: false, error: NOT_STARTED };
     });
     return decided.mode === 'required' ? done : null;
