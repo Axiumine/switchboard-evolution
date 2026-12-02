@@ -598,6 +598,27 @@ function matchesLaunch(signals, pending) {
   return !!signals?.sessionId && signals.sessionId === pending?.tag;
 }
 
+// --- Who calls Switchboard's tools (opencode-caller.js) ---
+//
+// Both read one column and nothing else. A database that cannot be read, or
+// is not there, is an error: whoever asks must not guess who is calling.
+
+/** One column of a session's row, or null when there is no such session. */
+function sessionColumn(sessionId, column) {
+  if (!getDb()) throw new Error("OpenCode's database is not there");
+  return get(`SELECT ${column} AS value FROM session_v2 WHERE id = ?`, sessionId)?.value ?? null;
+}
+
+/** The session that started a subagent, or null for a main session (a fork too) or one that is not there. */
+function parentSessionId(sessionId) {
+  return sessionColumn(sessionId, 'parent_id');
+}
+
+/** The folder a session is in now, as OpenCode has it, or null when there is no such session. */
+function sessionFolder(sessionId) {
+  return sessionColumn(sessionId, 'directory');
+}
+
 // The root command has no --fork; forking goes through OpenCode's background
 // service, which Switchboard does not talk to yet.
 const canFork = false;
@@ -618,6 +639,7 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
 module.exports = {
   id, label, binary, folderPrefix, groupsByProject,
   buildLaunchArgs, newSessionId, needsIdDetection, readLaunchSignals, matchesLaunch, canFork,
+  parentSessionId, sessionFolder,
   parseTitleState, titleFromTerminal, classifyNotification, parseStatusReport,
   available, dataDir, dbPath, sessionsRoot, watchPaths, closeDb,
   listFolders, folderPath, folderForProject, deriveProjectPath,

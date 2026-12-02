@@ -34,6 +34,7 @@ async function adopt(records, { transcripts = [], cached = [], projectFolder = '
   const active = new Map();
   const ptys = new Map();
   const logged = [];
+  const toOpencode = []; // what opencode-tools.js is given
   try {
     const context = vm.createContext({
       path, fs, process: { platform: 'darwin' },
@@ -48,6 +49,7 @@ async function adopt(records, { transcripts = [], cached = [], projectFolder = '
       activeSessions: active,
       claimSessionId: transitions.claimSessionId,
       wireSessionPty() {},
+      opencodeTools: { adopted: (id, session, labels) => toOpencode.push([id, session, labels]) },
       log: { info() {}, error: (...args) => logged.push(args) },
       hcEngine: {
         list: async () => records,
@@ -57,7 +59,7 @@ async function adopt(records, { transcripts = [], cached = [], projectFolder = '
     vm.runInContext(code, context);
     await context.adoptHcSessions();
   } finally { fs.rmSync(projectsDir, { recursive: true, force: true }); }
-  return { active, ptys, logged };
+  return { active, ptys, logged, toOpencode };
 }
 
 const record = (labels) => ({ address: 't1', cwd: '/Users/demo/app', labels: { app: 'switchboard', kind: 'cli', projectPath: '/Users/demo/app', ...labels } });
@@ -89,7 +91,7 @@ test('a Claude fork under its temporary id, with neither, still waits and keeps 
 });
 
 test('Codex and OpenCode sessions are adopted as before, even with a transcript or a row of that id', async () => {
-  const { active, ptys } = await adopt([
+  const { active, ptys, logged, toOpencode } = await adopt([
     record({ sid: 'cx', runtime: 'codex', pendingTag: 'switchboard_cx', pendingSpawnedAt: '4000' }),
     record({ sid: 'oc', runtime: 'opencode', pendingTag: 'ses_oc', pendingSpawnedAt: '5000' }),
   ], { transcripts: ['cx', 'oc'], cached: ['cx', 'oc'] });
@@ -97,6 +99,9 @@ test('Codex and OpenCode sessions are adopted as before, even with a transcript 
   assert.equal(active.get('oc').pendingLaunch.spawnedAt, 5000);
   assert.deepEqual(ptys.get('cx').relabelled, []);
   assert.deepEqual(ptys.get('oc').relabelled, []);
+  // Only OpenCode's gets its tools back, from opencode-tools.js, with its labels.
+  assert.deepEqual(toOpencode.map(([id, session, labels]) => [id, session === active.get(id), labels.pendingTag]), [['oc', true, 'ses_oc']]);
+  assert.deepEqual(logged, []);
 });
 
 test('an error while clearing the labels does not stop the adoption', async () => {

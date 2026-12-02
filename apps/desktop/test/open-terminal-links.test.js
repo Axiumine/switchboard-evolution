@@ -136,8 +136,9 @@ function startApp(t, { temp = fs.realpathSync(os.tmpdir()), engine = null } = {}
     shellArgs: (_shell, command) => ['-c', command],
     quoteArgvForShell: shellProfiles.quoteArgvForShell, envSourcePrefix: shellProfiles.envSourcePrefix,
     envExportPrefix: shellProfiles.envExportPrefix, loopbackProxyPrefix: shellProfiles.loopbackProxyPrefix,
-    // Without Switchboard's tools: session-tools.test.js has them.
+    // Without Switchboard's tools: session-tools.test.js has them, and opencode-tools.test.js OpenCode's.
     ...require('../session-mcp-config'), CLIS_WITH_TOOLS: new Set(), giveTools: () => null, endTools() {},
+    opencodeTools: { plan: () => ({ tools: false, script: null }), started: () => null, discard() {} },
     knowledge: { sessionLaunch: () => { app.beforeCheck(); return {}; } },
     BrowserWindow: { fromWebContents: () => null }, confirmFolderTrust: async () => {},
     startMcpServer: async (id) => { app.ideServers.push(id); return { port: 1 }; },

@@ -780,8 +780,9 @@ function startApp(root, db = null) {
     effectiveShellProfileId: () => 'test', resolveShell: () => ({ id: 'test', path: '/bin/zsh' }),
     isWslShell: () => false, shellArgs: (_shell, command) => ['-c', command],
     quoteArgvForShell: (_shell, argv) => argv.join(' '), envSourcePrefix: () => '', envExportPrefix: () => '', loopbackProxyPrefix: () => '',
-    // Without Switchboard's tools: session-tools.test.js has them.
+    // Without Switchboard's tools: session-tools.test.js has them, and opencode-tools.test.js OpenCode's.
     ...require(path.join(root, 'session-mcp-config')), CLIS_WITH_TOOLS: new Set(), giveTools: () => null, endTools() {}, endSessionTools() {},
+    opencodeTools: { plan: () => ({ tools: false, script: null }), started: () => null, discard() {}, adopted() {} },
     goesThroughLink: () => false, // folder-links.js has its own tests
     ...require(path.join(root, 'protected-launch')), // and so has protected-launch.js
     startMcpServer: async () => ({ port: 1 }), closeMcpServer() {}, rekeyMcpServer() {},

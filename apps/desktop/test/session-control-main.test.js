@@ -111,6 +111,7 @@ function loadApp(t, { store = createStore(), makeServer = createMcpHttpServer, f
   let server = null;
   let unkept = [];
   const app = { steps, errors, events, engine, store, atWindow: null, atEngineStart: () => {}, closeAnyway: false };
+  app.opencode = { removedOld: 0, closed: 0 }; // what opencode-tools.js is told
 
   const db = {
     setControlTokenHash: (id, hash) => { store.hashes.set(id, hash); },
@@ -159,6 +160,11 @@ function loadApp(t, { store = createStore(), makeServer = createMcpHttpServer, f
       checkCaller: id => ({ ok: true, callerId: id }),
       call: async callerId => ({ ok: true, value: callerId }),
       tools: () => [],
+    }),
+    // OpenCode's tools: opencode-tools.test.js has them.
+    os: require('node:os'), emit: nothing, createRpcHandler: () => nothing,
+    createOpencodeTools: () => ({
+      removeOldLaunches() { app.opencode.removedOld += 1; }, close() { app.opencode.closed += 1; }, rekey: nothing,
     }),
     lastMessages: nothing, sessionLauncher: {}, dbModule: db, sessionStates: () => [], activeSessions: new Map(),
     buildProjectsFromCache: () => [], getCachedSession: nothing, readViewerEntriesSince: nothing, getHarness: nothing,
@@ -435,6 +441,17 @@ test('a quit stops the server for good', async (t) => {
   assert.deepEqual(app.errors, []);
 });
 
+test("a start removes the old launch folders of OpenCode's sessions, and a quit closes its connections", async (t) => {
+  const app = loadApp(t);
+  app.becomeReady();
+  assert.deepEqual(app.opencode, { removedOld: 0, closed: 0 }, 'not before the kept sessions are known');
+  app.engine.resolve();
+  await app.ready();
+  assert.deepEqual(app.opencode, { removedOld: 1, closed: 0 });
+  assert.equal(app.quit(), false);
+  assert.deepEqual(app.opencode, { removedOld: 1, closed: 1 });
+});
+
 test('neither a quit nor the promise waits for a server that never closes', async (t) => {
   const never = new Promise(() => {});
   const fail = () => { throw new Error('database is locked'); };
@@ -619,7 +636,7 @@ async function startWholeApp(root, home) {
     ...load('resolve-effective-settings'), ...load('cli-state'), ...load('session-launch'), ...load('session-states'),
     ...load('transcript-reader'), ...load('remote-launch'), ...load('folder-links'), ...load('encode-project-path'),
     ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
-    ...load('session-mcp-config'), ...load('protected-launch'),
+    ...load('session-mcp-config'), ...load('protected-launch'), ...load('opencode-tools'),
     createSessionControl(deps) {
       captured.deps = deps;
       return load('session-control').createSessionControl(deps);

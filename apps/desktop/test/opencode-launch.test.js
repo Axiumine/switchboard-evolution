@@ -1,0 +1,581 @@
+// How an OpenCode session that gets Switchboard's tools starts
+// (opencode-launch.js): its launch script, run by the real /bin/sh (and dash)
+// with a fake `opencode` program, and what the app does meanwhile
+// (prepareOpencodeLaunch), with a fake file system, service and timers. The
+// last tests run both together.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const launch = require('../opencode-launch');
+
+const {
+  SCRIPT, ensureWrapper, createLaunchFolder, removeLaunchFolder, canUseScript, launchCommand, prepareOpencodeLaunch, NOT_STARTED,
+} = launch;
+const SHELLS = ['/bin/sh', '/bin/dash'].filter(shell => fs.existsSync(shell));
+const onPosix = { skip: process.platform === 'win32' && 'it needs /bin/sh' };
+
+function tempDir(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-launch-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A fake `opencode` that writes what it was asked to $FAKE_LOG, one JSON line each. */
+function fakeOpencode(dir) {
+  const file = path.join(dir, 'bin', 'opencode');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `#!${process.execPath}
+const fs = require('fs');
+const args = process.argv.slice(2);
+const log = entry => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ ...entry, at: Date.now() }) + '\\n');
+if (args[0] === '--version') { fs.writeSync(1, (process.env.FAKE_VERSION ?? '2.4.1') + '\\n'); process.exit(0); }
+if (args[0] === 'service') {
+  log({ service: args.slice(1), mark: process.env.MARK ?? null, stdin: (() => { try { return fs.readFileSync(0, 'utf8'); } catch { return 'closed'; } })() });
+  if (args[1] === 'get') fs.writeSync(1, (process.env.FAKE_DISABLED ?? 'false') + '\\n');
+  if (args[1] === 'start' && process.env.FAKE_START_HANGS) setInterval(() => {}, 1000);
+  else process.exit(args[1] === 'start' ? Number(process.env.FAKE_START_STATUS ?? 0) : 0);
+} else {
+  log({ tui: args, mark: process.env.MARK ?? null });
+  if (process.env.FAKE_SIGNAL) process.kill(process.pid, process.env.FAKE_SIGNAL);
+  else process.exit(Number(process.env.FAKE_EXIT ?? 0));
+}
+`, { mode: 0o755 });
+  return file;
+}
+
+function readLog(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
+
+/** A launch folder and the script, as the app makes them, and an environment for the fake. */
+function setUp(t, { env = {} } = {}) {
+  const dir = tempDir(t);
+  const opencode = fakeOpencode(dir);
+  const launchDir = path.join(dir, 'data', 'opencode-launch');
+  const script = ensureWrapper(launchDir);
+  const folder = createLaunchFolder(launchDir);
+  const logFile = path.join(dir, 'log');
+  return {
+    dir, opencode, script, folder, logFile, launchDir,
+    env: { PATH: `${path.dirname(opencode)}:/usr/bin:/bin`, HOME: path.join(dir, 'home'), FAKE_LOG: logFile, ...env },
+    log: () => readLog(logFile),
+  };
+}
+
+/** Run the script as the command of a session does, by `shell`. Resolves { code, signal, stdout, stderr, ms }. */
+function runScript(shell, setup, { mode = 'optional', args = ['--session', 'ses_a'], env = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const child = spawn(shell, [setup.script, setup.folder, mode, 'opencode', ...args], {
+      env: { ...setup.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let [stdout, stderr] = ['', ''];
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const limit = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`not in time: ${stderr}`)); }, 20_000);
+    child.on('exit', (code, signal) => { clearTimeout(limit); resolve({ code, signal, stdout, stderr, ms: Date.now() - started }); });
+  });
+}
+
+const waitFor = async (condition, what, ms = 10_000) => {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`not in time: ${what}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+};
+
+// --- The files ---
+
+test('the script is written once into the data folder, for this user only, and rewritten when it changed', onPosix, (t) => {
+  const dir = tempDir(t);
+  const launchDir = path.join(dir, 'opencode-launch');
+  const script = ensureWrapper(launchDir);
+  assert.equal(script, path.join(launchDir, 'opencode-launch.sh'));
+  assert.equal(fs.readFileSync(script, 'utf8'), SCRIPT);
+  assert.equal(fs.statSync(launchDir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(script).mode & 0o777, 0o600);
+  fs.writeFileSync(script, 'echo changed\n');
+  fs.chmodSync(script, 0o666);
+  ensureWrapper(launchDir);
+  assert.equal(fs.readFileSync(script, 'utf8'), SCRIPT);
+  assert.equal(fs.statSync(script).mode & 0o777, 0o600);
+  fs.rmSync(script);
+  fs.symlinkSync(path.join(dir, 'elsewhere'), script);
+  assert.throws(() => ensureWrapper(launchDir), /not a file/, 'a link is not followed');
+});
+
+test('each launch has a new random folder for this user only, which is removed without following links', onPosix, (t) => {
+  const dir = tempDir(t);
+  const launchDir = path.join(dir, 'opencode-launch');
+  const first = createLaunchFolder(launchDir);
+  const second = createLaunchFolder(launchDir);
+  assert.notEqual(first, second);
+  assert.match(path.basename(first), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(fs.statSync(first).mode & 0o777, 0o700);
+  fs.writeFileSync(path.join(first, 'state'), 'x');
+  fs.mkdirSync(path.join(dir, 'keep'));
+  fs.writeFileSync(path.join(dir, 'keep', 'file'), 'x');
+  fs.symlinkSync(path.join(dir, 'keep'), path.join(first, 'link'));
+  removeLaunchFolder(first);
+  assert.equal(fs.existsSync(first), false);
+  assert.equal(fs.existsSync(path.join(dir, 'keep', 'file')), true);
+  removeLaunchFolder(first); // already gone
+  removeLaunchFolder(path.join(dir, 'keep')); // not one of the launch folders
+  assert.equal(fs.existsSync(path.join(dir, 'keep', 'file')), true);
+});
+
+// --- When the script is used ---
+
+test('the script is used with bash, zsh and sh only, never on Windows, in WSL or with --server or --standalone', () => {
+  for (const shell of ['/bin/zsh', '/bin/bash', '/bin/sh', '/usr/local/bin/bash']) assert.equal(canUseScript({ shell, platform: 'darwin' }), true, shell);
+  for (const shell of ['/opt/none/fish', '/usr/bin/nu', 'C:\\x\\powershell.exe', 'C:\\x\\cmd.exe', 'C:\\Windows\\System32\\wsl.exe']) {
+    assert.equal(canUseScript({ shell, platform: 'darwin' }), false, shell);
+  }
+  assert.equal(canUseScript({ shell: 'C:\\Git\\bin\\bash.exe', platform: 'win32' }), false);
+  for (const customArgs of ['--server', '--standalone', "--port 1 '--server'", '--server=x', 'x;--standalone', '"--standalone"']) {
+    assert.equal(canUseScript({ shell: '/bin/zsh', platform: 'darwin', customArgs }), false, customArgs);
+  }
+  for (const customArgs of ['', '--model x', '--servers', '--x-server', 'standalone']) {
+    assert.equal(canUseScript({ shell: '/bin/zsh', platform: 'darwin', customArgs }), true, customArgs);
+  }
+});
+
+// --- 8. The script ---
+
+for (const shell of SHELLS) {
+  test(`${shell}: the service starts in the session's shell, the app is told where it is, and OpenCode starts once it is ready`, onPosix, async (t) => {
+    const setup = setUp(t, { env: { MARK: 'from the session', XDG_STATE_HOME: '/Users/demo/state' } });
+    const done = runScript(shell, setup);
+    await waitFor(() => fs.existsSync(path.join(setup.folder, 'state')), 'the state');
+    assert.equal(fs.readFileSync(path.join(setup.folder, 'state'), 'utf8'), '/Users/demo/state\nrecent\n');
+    assert.deepEqual(setup.log().map(({ service, mark, stdin }) => [service, mark, stdin]), [
+      [['get', 'disabled'], 'from the session', ''],
+      [['start'], 'from the session', ''],
+    ]);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(setup.log().some(entry => entry.tui), false, 'OpenCode waits for the app');
+    fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+    const result = await done;
+    assert.deepEqual([result.code, result.stdout, result.stderr], [0, '', '']);
+    assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
+    assert.ok(result.ms < 2500, `${result.ms} ms`);
+  });
+
+  test(`${shell}: without XDG_STATE_HOME, the state folder is the default one in HOME`, onPosix, async (t) => {
+    const setup = setUp(t);
+    fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+    await runScript(shell, setup);
+    assert.equal(fs.readFileSync(path.join(setup.folder, 'state'), 'utf8'), `${setup.env.HOME}/.local/state\nrecent\n`);
+  });
+
+  test(`${shell}: spaces, quotes, new lines, an empty prompt and odd words reach OpenCode as they were`, onPosix, async (t) => {
+    const setup = setUp(t);
+    fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+    const args = ['--session', 'ses_a', '--prompt', "Task:\nit's a \"test\" with  spaces\n\n$HOME `ls` \\ *", '', '-x', '--', '$(echo no)'];
+    const result = await runScript(shell, setup, { args });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(setup.log().at(-1).tui, args);
+  });
+
+  test(`${shell}: OpenCode's exit code and signal are the session's`, onPosix, async (t) => {
+    const setup = setUp(t);
+    fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+    assert.equal((await runScript(shell, setup, { env: { FAKE_EXIT: '7' } })).code, 7);
+    const killed = await runScript(shell, setup, { env: { FAKE_SIGNAL: 'SIGTERM' } });
+    assert.deepEqual([killed.code, killed.signal], [null, 'SIGTERM']);
+  });
+
+  test(`${shell}: optional, without ready OpenCode still starts, after 3 s at most`, onPosix, async (t) => {
+    const setup = setUp(t);
+    const result = await runScript(shell, setup);
+    assert.deepEqual([result.code, result.stdout, result.stderr], [0, '', '']);
+    assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
+    assert.ok(result.ms >= 2900 && result.ms < 3800, `${result.ms} ms`);
+  });
+
+  test(`${shell}: required, without ready OpenCode does not start: the sentence, and exit 1`, onPosix, async (t) => {
+    const setup = setUp(t);
+    const result = await runScript(shell, setup, { mode: 'required' });
+    assert.equal(result.code, 1);
+    assert.equal(result.stderr, `${NOT_STARTED}\n`);
+    assert.equal(NOT_STARTED, 'Switchboard could not set the model for this session, so OpenCode was not started.');
+    assert.equal(setup.log().some(entry => entry.tui), false);
+    assert.ok(result.ms >= 9900 && result.ms < 11_500, `${result.ms} ms`);
+  });
+
+  test(`${shell}: required, with ready, OpenCode starts`, onPosix, async (t) => {
+    const setup = setUp(t);
+    fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+    const result = await runScript(shell, setup, { mode: 'required' });
+    assert.equal(result.code, 0);
+    assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
+  });
+
+  test(`${shell}: a service the user turned off is not started`, onPosix, async (t) => {
+    const setup = setUp(t, { env: { FAKE_DISABLED: 'true' } });
+    fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+    await runScript(shell, setup);
+    assert.deepEqual(setup.log().filter(entry => entry.service).map(entry => entry.service), [['get', 'disabled']]);
+  });
+
+  test(`${shell}: a start that fails still lets OpenCode start, and the app is still told`, onPosix, async (t) => {
+    const setup = setUp(t, { env: { FAKE_START_STATUS: '3' } });
+    fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+    const result = await runScript(shell, setup);
+    assert.equal(result.code, 0);
+    assert.equal(fs.existsSync(path.join(setup.folder, 'state')), true);
+    assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
+  });
+
+  test(`${shell}: OpenCode older than 2.4.1, or not OpenCode, starts at once and its service is left alone`, onPosix, async (t) => {
+    for (const version of ['2.4.0', '1.19.6', 'opencode 2.3.9', 'nonsense', '']) {
+      const setup = setUp(t, { env: { FAKE_VERSION: version } });
+      const result = await runScript(shell, setup);
+      assert.equal(result.code, 0, version);
+      assert.ok(result.ms < 2000, `${version}: ${result.ms} ms`);
+      assert.deepEqual(setup.log().filter(entry => entry.service), [], version);
+      assert.equal(fs.readFileSync(path.join(setup.folder, 'state'), 'utf8').split('\n')[1], 'old', version);
+      const required = await runScript(shell, setup, { mode: 'required' });
+      assert.deepEqual([required.code, required.stderr], [1, `${NOT_STARTED}\n`], version);
+    }
+    for (const version of ['2.4.1', 'v2.4.3', 'opencode 2.5.0', '2.4.10-beta.1', '3.0.0', '10.0.0']) {
+      const setup = setUp(t, { env: { FAKE_VERSION: version } });
+      fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+      await runScript(shell, setup);
+      assert.equal(setup.log().filter(entry => entry.service).length, 2, version);
+    }
+  });
+
+  test(`${shell}: a launch folder that is gone prints nothing and OpenCode starts`, onPosix, async (t) => {
+    const setup = setUp(t);
+    removeLaunchFolder(setup.folder);
+    const result = await runScript(shell, setup);
+    assert.deepEqual([result.code, result.stdout, result.stderr], [0, '', '']);
+    assert.ok(result.ms < 2000, `${result.ms} ms`);
+  });
+}
+
+test('a service start that never ends is stopped after 5 s, and OpenCode still starts', onPosix, async (t) => {
+  const setup = setUp(t, { env: { FAKE_START_HANGS: '1' } });
+  fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+  const result = await runScript('/bin/sh', setup);
+  assert.equal(result.code, 0);
+  assert.ok(result.ms >= 4900 && result.ms < 7000, `${result.ms} ms`);
+  assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a']);
+  const left = spawnSync('pgrep', ['-f', setup.opencode], { encoding: 'utf8' }).stdout.trim();
+  assert.equal(left, '', 'nothing of it is left');
+});
+
+test('the script never echoes, never reads or runs a file of the launch folder, and ends in exec "$@"', () => {
+  assert.equal(/\becho\b|\bcat\b|\. "\$sb_launch|sh "\$sb_launch|\$\*/.test(SCRIPT), false);
+  assert.match(SCRIPT, /\nexec "\$@"\n$/);
+});
+
+// --- The command ---
+
+const SCRIPT_PATH = '/Users/demo/data/opencode-launch/opencode-launch.sh';
+const FOLDER = '/Users/demo/data/opencode-launch/8f1c2c4e-1d3a-4c55-9a77-0d6f3b2a9e10';
+const command = (options) => launchCommand({
+  shell: '/bin/zsh', binary: 'opencode', args: ['--session', 'ses_a', '--prompt', "it's"], script: SCRIPT_PATH, launchFolder: FOLDER, mode: 'optional', ...options,
+});
+
+test('the command: through preLaunchCmd, the script runs inside it, so the service starts under it too', () => {
+  assert.equal(command({ preLaunchCmd: 'aws-vault exec profile --', customArgs: '--model x' }),
+    `aws-vault exec profile -- /bin/sh '${SCRIPT_PATH}' '${FOLDER}' optional opencode '--session' 'ses_a' '--prompt' 'it'\\''s' --model x`);
+});
+
+test("the command: without preLaunchCmd, the script only when the shell's opencode is a program, not an alias or a function", () => {
+  assert.equal(command({}), [
+    `{ set -- '--session' 'ses_a' '--prompt' 'it'\\''s'`,
+    `case "$(command -v 'opencode')" in /*) /bin/sh '${SCRIPT_PATH}' '${FOLDER}' optional opencode "$@"`,
+    ';; *) opencode "$@"',
+    ';; esac',
+    '}',
+  ].join('\n'));
+  assert.equal(command({ mode: 'required', customArgs: '--model x' }).split('\n')[2], `;; *) printf '%s\\n' '${NOT_STARTED}' >&2; exit 1`);
+});
+
+/**
+ * What a fake `opencode` gets from a command run by a user's shell, as a
+ * session's shell runs it: interactive, after its startup file, which has
+ * `startup` in it (aliases and functions come from there).
+ */
+async function throughShell(t, shell, { startup = '', mode = 'optional', preLaunchCmd = '', customArgs = '', ready = true } = {}) {
+  const setup = setUp(t);
+  if (ready) fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+  fs.mkdirSync(setup.env.HOME, { recursive: true });
+  for (const name of ['.zshrc', '.bashrc']) fs.writeFileSync(path.join(setup.env.HOME, name), startup);
+  const args = ['--session', 'ses_a', '--prompt', "Task:\nit's \"done\"", ''];
+  const text = launchCommand({ shell, binary: 'opencode', args, customArgs, preLaunchCmd, script: setup.script, launchFolder: setup.folder, mode });
+  const run = spawnSync(shell, ['-i', '-c', text], {
+    env: { ...setup.env, ZDOTDIR: setup.env.HOME }, encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', input: '',
+  });
+  return { run, log: setup.log(), args };
+}
+
+for (const shell of ['/bin/zsh', '/bin/bash', '/bin/sh'].filter(file => fs.existsSync(file))) {
+  test(`${shell}: the command runs the script, and OpenCode gets every argument and the custom ones`, onPosix, async (t) => {
+    const { run, log, args } = await throughShell(t, shell, { customArgs: "--extra 'a b'" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(log.filter(entry => entry.service).length, 2);
+    assert.deepEqual(log.at(-1).tui, [...args, '--extra', 'a b']);
+  });
+
+  test(`${shell}: preLaunchCmd wraps the script, so the service starts under it`, onPosix, async (t) => {
+    const { run, log } = await throughShell(t, shell, { preLaunchCmd: 'env MARK=wrapped' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(log.map(entry => entry.mark), ['wrapped', 'wrapped', 'wrapped']);
+  });
+}
+
+for (const shell of ['/bin/zsh', '/bin/bash'].filter(file => fs.existsSync(file))) {
+  test(`${shell}: with an alias or a function called opencode, OpenCode starts as before, through it, and the script is not used`, onPosix, async (t) => {
+    for (const [what, startup] of [
+      ['alias', "alias opencode='opencode --from-alias'\n"],
+      ['function', 'opencode() { command opencode --from-function "$@"; }\n'],
+    ]) {
+      const { run, log, args } = await throughShell(t, shell, { startup });
+      assert.equal(run.status, 0, `${what}: ${run.stderr}`);
+      assert.deepEqual(log.filter(entry => entry.service), [], what);
+      assert.deepEqual(log.at(-1).tui, [`--from-${what}`, ...args], what);
+      const required = await throughShell(t, shell, { startup, mode: 'required' });
+      assert.equal(required.run.status, 1, `${what}, required`);
+      // An interactive bash says "exit" after it.
+      assert.ok(required.run.stderr.includes(`${NOT_STARTED}\n`), `${what}, required: ${required.run.stderr}`);
+      assert.deepEqual(required.log, [], `${what}, required`);
+    }
+  });
+}
+
+// --- 9. What the app does meanwhile ---
+
+/** A file system with only what prepareOpencodeLaunch touches. */
+function fakeFiles(files = {}) {
+  const writes = [];
+  return {
+    files, writes,
+    readFileSync(file) {
+      if (!(file in files)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return files[file];
+    },
+    writeFileSync(file, text, options) {
+      if (options?.flag === 'wx' && file in files) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      writes.push([file, options?.mode]);
+      files[file] = text;
+    },
+  };
+}
+
+function fakeTimers() {
+  let now = 0;
+  const pending = new Set();
+  const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+  return {
+    now: () => now,
+    setTimeout(fn, ms) { const timer = { at: now + ms, fn }; pending.add(timer); return timer; },
+    clearTimeout(timer) { pending.delete(timer); },
+    /** Let what can run now run, then move the clock on, running every timer due on the way, in order. */
+    async advance(ms) {
+      await flush();
+      const end = now + ms;
+      for (;;) {
+        const [next] = [...pending].filter(timer => timer.at <= end).sort((a, b) => a.at - b.at);
+        if (!next) break;
+        pending.delete(next);
+        now = next.at;
+        next.fn();
+        await flush();
+      }
+      now = end;
+      await flush();
+    },
+    flush,
+  };
+}
+
+/** What connect(stateHome) gives prepareOpencodeLaunch, recording each step in `steps`. */
+function fakeLink(steps, { support = 'yes', discovered = true, isReady = true, created = true, put = true, slow = {} } = {}) {
+  const later = async (what) => { if (slow[what]) await slow[what](); };
+  return {
+    service: {
+      async discover() { steps.push('discover'); return discovered ? { ok: true, id: 'svc' } : { ok: false, reason: 'missing' }; },
+      async supportsClientMcp() { steps.push('route'); return support; },
+    },
+    sessions: {
+      async create(input) { steps.push(['POST', input]); await later('create'); return created ? { ok: true } : { ok: false, error: 'refused' }; },
+      async setInstructions(id, folder, text) { steps.push(['PUT', id, folder, text]); await later('put'); return put ? { ok: true } : { ok: false, error: 'refused' }; },
+    },
+    attach(folder) { steps.push(['attach', folder]); return `${folder}-real`; },
+    async ready(folder) { steps.push(['ready?', folder]); await later('ready'); return isReady; },
+    instructions: folder => `Instructions for ${folder}`,
+    tooOld() { steps.push('too old'); },
+  };
+}
+
+const LAUNCH_FOLDER = '/Users/demo/data/opencode-launch/abc';
+const STATE = `${LAUNCH_FOLDER}/state`;
+const READY = `${LAUNCH_FOLDER}/ready`;
+
+function prepare({ files = { [STATE]: '/Users/demo/.local/state\nrecent\n' }, link = {}, input = {}, timers = fakeTimers() } = {}) {
+  const steps = [];
+  const fsFake = fakeFiles(files);
+  const connected = [];
+  const result = prepareOpencodeLaunch({
+    launchFolder: LAUNCH_FOLDER, launchKey: 'launch-1', openCodeId: 'ses_a', directory: '/Users/demo/app', isNew: true,
+    tools: true, deadlineMs: 2500, ...input,
+  }, {
+    fs: fsFake, timers, realpath: folder => `${folder}-real`,
+    connect(stateHome) { connected.push(stateHome); steps.push('connect'); return fakeLink(steps, link); },
+  });
+  return { result, steps, fs: fsFake, timers, connected };
+}
+
+test('the order of a first turn: connection, one POST for a new session, the instructions, then ready', async () => {
+  const run = prepare();
+  assert.deepEqual(await run.result, { ok: true });
+  assert.deepEqual(run.connected, ['/Users/demo/.local/state']);
+  assert.deepEqual(run.steps, [
+    'connect', 'discover', 'route', ['attach', '/Users/demo/app'], ['ready?', '/Users/demo/app-real'],
+    ['POST', { id: 'ses_a', directory: '/Users/demo/app-real', model: undefined, variant: undefined }],
+    ['PUT', 'ses_a', '/Users/demo/app-real', 'Instructions for /Users/demo/app-real'],
+  ]);
+  assert.deepEqual(run.fs.writes, [[READY, 0o600]]);
+});
+
+test('a resumed session is not created: the instructions are written again, then ready', async () => {
+  const run = prepare({ input: { isNew: false } });
+  assert.deepEqual(await run.result, { ok: true });
+  assert.equal(run.steps.some(step => step[0] === 'POST'), false);
+  assert.deepEqual(run.steps.at(-1)[0], 'PUT');
+  assert.deepEqual(run.fs.writes, [[READY, 0o600]]);
+});
+
+test('the model and the effort go in the one POST; without the tools there is no connection and no instructions', async () => {
+  const run = prepare({ input: { tools: false, model: 'p/m', variant: 'high', deadlineMs: 9500 } });
+  assert.deepEqual(await run.result, { ok: true });
+  assert.deepEqual(run.steps, ['connect', 'discover', ['POST', { id: 'ses_a', directory: '/Users/demo/app-real', model: 'p/m', variant: 'high' }]]);
+});
+
+test('if any step fails, ready is never created', async () => {
+  for (const [name, link] of [
+    ['no service', { discovered: false }], ['no route', { support: 'no' }], ['not ready', { isReady: false }],
+    ['the creation', { created: false }], ['the instructions', { put: false }],
+  ]) {
+    const timers = fakeTimers();
+    const run = prepare({ link, timers });
+    await timers.advance(10_000);
+    const result = await run.result;
+    assert.equal(result.ok, false, name);
+    assert.equal(typeof result.error, 'string', name);
+    assert.deepEqual(run.fs.writes, [], name);
+  }
+});
+
+test('a service without the route, or OpenCode older than 2.4.1, is said once for that service', async () => {
+  const noRoute = prepare({ link: { support: 'no' } });
+  await noRoute.result;
+  assert.equal(noRoute.steps.filter(step => step === 'too old').length, 1);
+  const old = prepare({ files: { [STATE]: '/Users/demo/.local/state\nold\n' } });
+  assert.equal((await old.result).ok, false);
+  assert.deepEqual(old.steps, ['connect', 'too old']);
+});
+
+test('after the deadline no session is created and ready is not written; the wait for the service is bounded', async () => {
+  const timers = fakeTimers();
+  const run = prepare({ timers, link: { slow: { ready: () => new Promise(() => {}) } } });
+  await timers.advance(2500);
+  assert.deepEqual(await run.result, { ok: false, error: 'the tools were not ready in time' });
+  assert.equal(run.steps.some(step => step[0] === 'POST'), false);
+
+  const late = fakeTimers();
+  const slowText = prepare({ timers: late, link: { slow: { put: () => new Promise((resolve) => { late.setTimeout(resolve, 3000); }) } } });
+  await late.advance(5000);
+  assert.deepEqual(await slowText.result, { ok: false, error: 'it was too late to start OpenCode' });
+  assert.deepEqual(slowText.fs.writes, [], 'no ready after the deadline');
+
+  const missing = fakeTimers();
+  const gone = prepare({ timers: missing, link: { discovered: false } });
+  await missing.advance(2400);
+  const tries = gone.steps.filter(step => step === 'discover').length;
+  assert.ok(tries >= 20 && tries <= 26, `${tries} tries, every 100 ms`);
+  await missing.advance(200);
+  assert.deepEqual(await gone.result, { ok: false, error: 'the service was not found in time' });
+});
+
+test('the app waits for the script to say where the service is, and gives up when the session ends', async () => {
+  const timers = fakeTimers();
+  const files = {};
+  const controller = new AbortController();
+  const run = prepare({ files, timers, input: { signal: controller.signal } });
+  await timers.advance(5000);
+  assert.deepEqual(run.steps, []);
+  files[STATE] = '/Users/demo/state\nrecent\n';
+  await timers.advance(50);
+  assert.deepEqual(await run.result, { ok: true });
+  assert.deepEqual(run.connected, ['/Users/demo/state']);
+
+  const ended = fakeTimers();
+  const stopped = new AbortController();
+  const never = prepare({ files: {}, timers: ended, input: { signal: stopped.signal } });
+  await ended.advance(1000);
+  stopped.abort();
+  await ended.advance(50);
+  assert.deepEqual(await never.result, { ok: false, error: 'the launch script did not say where the service is' });
+
+  const forever = fakeTimers();
+  const limited = prepare({ files: {}, timers: forever });
+  await forever.advance(60_000);
+  assert.equal((await limited.result).ok, false, 'not forever either');
+});
+
+test('once the session has ended, nothing is created for it', async () => {
+  const timers = fakeTimers();
+  const ended = new AbortController();
+  let finishReady = null;
+  const run = prepare({ timers, input: { signal: ended.signal }, link: { slow: { ready: () => new Promise((resolve) => { finishReady = resolve; }) } } });
+  await timers.advance(10);
+  ended.abort();
+  finishReady();
+  assert.deepEqual(await run.result, { ok: false, error: 'the session ended' });
+  assert.equal(run.steps.some(step => step[0] === 'POST' || step[0] === 'PUT'), false);
+  assert.deepEqual(run.fs.writes, []);
+});
+
+test('a state file that is not a folder and a word is not used', async () => {
+  for (const text of ['relative/state\nrecent\n', '\nrecent\n', `/Users/demo/\0x\nrecent\n`, `/${'x'.repeat(5000)}\nrecent\n`, '/Users/demo/state\nmaybe\n']) {
+    const timers = fakeTimers();
+    const run = prepare({ files: { [STATE]: text }, timers });
+    await timers.advance(60_000);
+    assert.equal((await run.result).ok, false, JSON.stringify(text.slice(0, 30)));
+    assert.deepEqual(run.connected, []);
+  }
+});
+
+// --- Both together ---
+
+test('a first turn with the real script: the service starts, the app creates the session and its text, then OpenCode starts', onPosix, async (t) => {
+  const setup = setUp(t, { env: { XDG_STATE_HOME: '/Users/demo/state' } });
+  const steps = [];
+  const done = runScript('/bin/sh', setup, { args: ['--session', 'ses_a', '--prompt', 'Task:\nHi'] });
+  const prepared = prepareOpencodeLaunch({
+    launchFolder: setup.folder, launchKey: 'launch-1', openCodeId: 'ses_a', directory: setup.dir, isNew: true, tools: true, deadlineMs: 2500,
+  }, {
+    fs, realpath: fs.realpathSync, timers: { setTimeout, clearTimeout, now: Date.now },
+    connect(stateHome) { steps.push(['connect', stateHome, setup.log().length]); return fakeLink(steps); },
+  });
+  const result = await done;
+  assert.deepEqual(await prepared, { ok: true });
+  assert.equal(result.code, 0);
+  const log = setup.log();
+  assert.deepEqual(log.map(entry => (entry.service ? entry.service[0] : 'tui')), ['get', 'start', 'tui']);
+  assert.deepEqual(steps[0], ['connect', '/Users/demo/state', 2], 'the app connects once the service has started');
+  assert.deepEqual(steps.slice(-2).map(step => step[0]), ['POST', 'PUT']);
+  assert.ok(result.ms < 2500, `${result.ms} ms: OpenCode started at the app's signal, not after the 3 s`);
+});
+

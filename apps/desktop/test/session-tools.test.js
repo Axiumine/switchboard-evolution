@@ -319,7 +319,7 @@ printf '%s\\0' "$@"
       ...load('resolve-effective-settings'), ...load('cli-state'), ...load('session-launch'), ...load('session-states'),
       ...load('transcript-reader'), ...load('remote-launch'), ...load('folder-links'), ...load('encode-project-path'),
       ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
-      ...load('session-mcp-config'), ...load('protected-launch'),
+      ...load('session-mcp-config'), ...load('protected-launch'), ...load('opencode-tools'),
       getHarness, claudeHarness: getHarness('claude'), DEFAULT_HARNESS: harnesses.DEFAULT_HARNESS,
       progressBusyState: harnesses.progressBusyState,
       PROJECTS_DIR: projectsDir, MAX_BUFFER_SIZE: 1 << 20, activeSessions: app.activeSessions,
@@ -787,7 +787,8 @@ inApp('nothing can run between reading the setting and the start of the process,
     codex: [() => app.open('codex', { runtime: 'codex' }), all],
     'a child': [() => start('claude'), all],
     'a Codex child': [() => start('codex'), all],
-    opencode: [() => app.open('opencode', { runtime: 'opencode' }), without('settings', 'url', 'token', 'file')],
+    // Its tools come from the app after the start (opencode-tools.js): only the setting is read here.
+    opencode: [() => app.open('opencode', { runtime: 'opencode' }), without('url', 'token', 'file')],
     'a terminal': [() => app.open('terminal', { type: 'terminal', projectId: 'p1' }), ['open', 'start']],
     'claude, off': [turnedOff(() => app.open('claude-off', { projectId: 'p1' })), without('url', 'token', 'file')],
     'codex, off': [turnedOff(() => app.open('codex-off', { runtime: 'codex' })), without('url', 'token', 'file')],
@@ -2594,4 +2595,111 @@ inApp('an OpenCode session that another one starts sources no local.env.sh eithe
   assert.equal(args.at(-1).includes('local.env.sh'), false, args.at(-1));
   assert.equal(Object.hasOwn(app.inputs.at(-1), 'protection'), false, 'nothing else for now');
   assert.deepEqual(app.errors, []);
+});
+
+// --- OpenCode: the tools come from the app, after a start through the launch script (opencode-tools.js) ---
+
+inApp('an OpenCode session with the tools starts through its launch script, and OpenCode gets what it got before', async (world) => {
+  const { db, folders, fs, path, harnesses } = world;
+  const app = await world.start();
+  fs.writeFileSync(path.join(folders.app, 'local.env.sh'), 'PROJECT_VALUE=1\n');
+  await app.open('oc', { runtime: 'opencode', projectId: 'p1', initialPrompt: "it's\nhere" });
+  const started = app.started.at(-1);
+  const command = started.args.at(-1);
+  const script = path.join(db.DATA_DIR, 'opencode-launch', 'opencode-launch.sh');
+  assert.ok(command.startsWith(`set -a; . '${path.join(folders.app, 'local.env.sh')}'; set +a; { set -- `), 'its environment comes first');
+  assert.ok(command.includes(`/bin/sh '${script}' '${path.join(db.DATA_DIR, 'opencode-launch')}/`), command);
+  assert.equal(fs.statSync(script).mode & 0o777, 0o600);
+  const cli = world.runCli(started);
+  assert.deepEqual(cli.args, harnesses.getHarness('opencode').buildLaunchArgs(app.inputs.at(-1)), 'the same arguments as without the script');
+  assert.deepEqual(cli.args.slice(2), ['--prompt', "it's\nhere"]);
+  assert.equal(app.sessionOf('oc').opencode.openCodeId, app.inputs.at(-1).sessionId, 'tracked under the id OpenCode will have');
+  assert.equal(app.sessionOf('oc').opencode.tools, true);
+  // Off for the folder: as before, without the script.
+  db.setSetting(`project:${folders.other}`, { agentSessions: false });
+  await app.open('oc-off', { runtime: 'opencode', folder: folders.other });
+  assert.equal(app.started.at(-1).args.at(-1), `${world.fakeCli} '--session' '${app.inputs.at(-1).sessionId}'`);
+  assert.equal(app.sessionOf('oc-off').opencode.tools, false);
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('an OpenCode session that another session starts gets its prompt with one Task line, through the script, without local.env.sh', async (world) => {
+  const { folders, fs, path } = world;
+  const app = await world.start();
+  fs.writeFileSync(path.join(folders.app, 'local.env.sh'), 'PROJECT_VALUE=1\n');
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
+  assert.equal(child.error, undefined);
+  const command = app.started.at(-1).args.at(-1);
+  assert.ok(command.includes('opencode-launch.sh'), command);
+  assert.equal(command.includes('local.env.sh'), false);
+  const cli = world.runCli(app.started.at(-1));
+  assert.deepEqual(cli.args.slice(2), ['--prompt', 'Task:\nDo it']);
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('a required OpenCode start (a model chosen) is refused before it starts where the script cannot run, and ended when it fails', async (world) => {
+  const { db } = world;
+  const NOT_STARTED = 'Switchboard could not set the model for this OpenCode session, so it was not started.';
+  const fish = await world.start({ shell: '/opt/none/fish' });
+  const before = fish.started.length;
+  assert.deepEqual(world.plain(await fish.open('m1', { runtime: 'opencode', projectId: 'p1', opencodeModel: 'p/m' })), { ok: false, error: NOT_STARTED });
+  assert.equal(fish.started.length, before, 'nothing started');
+  assert.equal(fish.activeSessions.has('m1'), false);
+  await fish.crash();
+
+  const app = await world.start();
+  const tools = app.read('opencodeTools');
+  const { started } = tools;
+  const terminals = [];
+  const { spawnSessionPty } = app.context;
+  app.context.spawnSessionPty = (...args) => { terminals.push(spawnSessionPty(...args)); return terminals.at(-1); };
+  tools.started = (...args) => { started(...args); return Promise.resolve({ ok: false, error: NOT_STARTED }); };
+  assert.deepEqual(world.plain(await app.open('m2', { runtime: 'opencode', projectId: 'p1', opencodeEffort: 'high' })), { ok: false, error: NOT_STARTED });
+  assert.ok(app.started.at(-1).args.at(-1).includes("' required "), 'the script waits for the model');
+  const [terminal] = terminals;
+  assert.equal(terminal.kills, 1, 'its process is ended');
+  assert.equal(app.activeSessions.has('m2'), false, 'the session is not open');
+  assert.equal(db.getMeta('m2')?.projectId ?? null, null, 'and is filed nowhere');
+  const launchDir = world.path.join(db.DATA_DIR, 'opencode-launch');
+  assert.equal(world.fs.readdirSync(launchDir).length, 2, 'its launch folder, until its exit');
+  terminal.exit();
+  assert.deepEqual(world.fs.readdirSync(launchDir), ['opencode-launch.sh']);
+  tools.started = (...args) => { started(...args); return Promise.resolve({ ok: true }); };
+  assert.equal((await app.open('m3', { runtime: 'opencode', projectId: 'p1', opencodeModel: 'p/m' })).ok, true);
+  assert.equal(db.getMeta('m3').projectId, 'p1', 'one that could be set is filed as usual');
+  assert.ok(app.sessionOf('m3').opencode);
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('an OpenCode session that herdr-core kept is tracked again at the next start, and its end lets everything go', async (world) => {
+  const { db, path, fs } = world;
+  const first = await world.start({ engine: 'hc' });
+  await first.open('oc-kept', { runtime: 'opencode', projectId: 'p1' });
+  const openCodeId = first.inputs.at(-1).sessionId;
+  const launchFolder = first.sessionOf('oc-kept').opencode.launchFolder;
+  assert.equal(fs.existsSync(launchFolder), true);
+  await first.crash();
+
+  const again = await world.start({ engine: 'hc' });
+  const kept = again.sessionOf('oc-kept');
+  assert.equal(kept.opencode.openCodeId, openCodeId, 'still waiting for its row: its chosen id');
+  assert.equal(kept.opencode.tools, true);
+  assert.equal(fs.existsSync(launchFolder), false, 'the old launch folder is gone');
+  assert.deepEqual(fs.readdirSync(path.join(db.DATA_DIR, 'opencode-launch')), ['opencode-launch.sh']);
+  await again.exit('oc-kept');
+  assert.equal(kept.opencode, null);
+  assert.deepEqual(again.errors, []);
+});
+
+plainTest('every way a setting is saved, and every change OpenCode records, reaches the OpenCode sessions', () => {
+  const main = fs.readFileSync(path.join(DESKTOP, 'main.js'), 'utf8');
+  const between = (from, to) => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
+  for (const [where, body] of [
+    ['set-setting', between("ipcMain.handle('set-setting'", "ipcMain.handle('delete-setting'")],
+    ['delete-setting', between("ipcMain.handle('delete-setting'", '// --- Scheduled tasks ---')],
+    ['the patcher, for the panel and a phone', between('const settingsPatcher = createSettingsPatcher({', "ipcMain.handle('patch-setting'")],
+  ]) assert.match(body, /setSetting\(key, value\);\n\s+opencodeTools\.settingsChanged\(\);|deleteSetting\(key\);\n\s+opencodeTools\.settingsChanged\(\);/, where);
+  assert.match(between('function startDatabaseWatcher(', 'function startHarnessWatchers('), /if \(h\.id === 'opencode'\) opencodeTools\.checkMoves\(\);/);
+  assert.equal(main.split("addSink((channel, args) => {\n  if (channel === 'session-detected') opencodeTools.rekey(...args);").length, 2);
 });

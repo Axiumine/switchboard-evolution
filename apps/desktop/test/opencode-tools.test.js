@@ -1,0 +1,380 @@
+// Switchboard's tools for OpenCode sessions as the app runs them
+// (opencode-tools.js): which launches use the script, what a session holds
+// while it runs, and what happens when it ends, is picked up again, moves, or
+// its folder's setting changes. The service, the host, the launch preparation,
+// OpenCode's database and the timers are fakes.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { createOpencodeTools, serverName, NEED_VERSION, NOT_STARTED } = require('../opencode-tools');
+const { INSTRUCTIONS } = require('../session-control-tools');
+
+const HOME = '/Users/demo';
+const APP = '/Users/demo/app';
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+function fakeTimers() {
+  let now = 0;
+  const pending = new Set();
+  return {
+    now: () => now,
+    setTimeout(fn, ms) { const timer = { at: now + ms, fn }; pending.add(timer); return timer; },
+    clearTimeout(timer) { pending.delete(timer); },
+    async advance(ms) {
+      await settle();
+      const end = now + ms;
+      for (;;) {
+        const [next] = [...pending].filter(timer => timer.at <= end).sort((a, b) => a.at - b.at);
+        if (!next) break;
+        pending.delete(next);
+        now = next.at;
+        next.fn();
+        await settle();
+      }
+      now = end;
+      await settle();
+    },
+  };
+}
+
+/** A session as open-terminal keeps it. */
+const liveSession = (projectPath = APP, extra = {}) => ({ projectPath, runtime: 'opencode', exited: false, pty: { relabel(labels) { this.labels = { ...this.labels, ...labels }; } }, ...extra });
+
+function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', folders = {} } = {}) {
+  const dataDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-tools-')));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const events = [];
+  const record = [];
+  const hosts = [];
+  const services = [];
+  const sessions = new Map();
+  const prepared = [];
+  const log = { lines: [] };
+  for (const level of ['info', 'warn', 'error', 'debug']) log[level] = (...args) => log.lines.push(args.map(String).join(' '));
+  const timers = fakeTimers();
+  const isReady = new Map(); // folder → a promise ready() resolves with, else true at once
+  const tools = createOpencodeTools({
+    dataDir, home: HOME, env: {}, platform, timers, log,
+    harness: () => ({
+      parentSessionId: id => ({ ses_child: 'ses_a' }[id] ?? null),
+      sessionFolder: id => folders[id] ?? APP,
+    }),
+    handleRpc: async () => null,
+    checkCaller: id => ({ ok: true, callerId: id }),
+    settingsFor: folder => ({ agentSessions: settings[folder] ?? true }),
+    sessions,
+    emit: (...event) => events.push(event),
+    realpath: folder => (folder.endsWith('-link') ? folder.slice(0, -5) : folder),
+    makeService({ stateHome }) {
+      const service = {
+        stateHome,
+        async discover() { return { ok: true, id: 'svc' }; },
+        async supportsClientMcp() { return support; },
+        async request(method, apiPath, { directory, body } = {}) { record.push([method, apiPath, directory, body?.value ?? null]); return { status: 204, body: null }; },
+      };
+      services.push(service);
+      return service;
+    },
+    makeHost({ service, callerOf, name }) {
+      const host = {
+        service, callerOf, name, held: new Map(),
+        retain(folder, holder) { const real = folder.endsWith('-link') ? folder.slice(0, -5) : folder; record.push(['retain', real]); host.held.set(`${real} ${holder}`, true); return real; },
+        release(folder, holder) { record.push(['release', folder]); host.held.delete(`${folder} ${holder}`); },
+        ready: folder => isReady.get(folder) ?? Promise.resolve(support === 'yes'),
+        serverName: () => name,
+        close() { record.push(['close']); },
+      };
+      hosts.push(host);
+      return host;
+    },
+    prepare(input, deps) {
+      const entry = { input, deps, result: null };
+      entry.done = new Promise((resolve) => { entry.finish = resolve; });
+      prepared.push(entry);
+      return entry.done;
+    },
+  });
+  return { tools, dataDir, events, record, hosts, services, sessions, prepared, log, timers, isReady };
+}
+
+/** What open-terminal does for an OpenCode session: plan, start, then register it. */
+function launch(made, { key = 'temp-1', launchId = 'ses_new', projectPath = APP, isNew = true, options = {}, shell = '/bin/zsh' } = {}) {
+  const plan = made.tools.plan({ launchId, projectPath, isNew, options, shell });
+  if (plan.error) return { plan };
+  // As open-terminal has it: a new session waits for OpenCode's row.
+  const session = liveSession(projectPath, { pendingLaunch: isNew ? { tag: launchId } : null });
+  made.sessions.set(key, session);
+  const waited = made.tools.started(key, session, plan);
+  return { plan, session, waited };
+}
+
+// --- The name ---
+
+test("the server's name: switchboard_evolution with the default data folder, with 6 hex digits of its SHA-1 for any other", () => {
+  assert.equal(serverName(path.join(HOME, '.switchboard'), HOME), 'switchboard_evolution');
+  const other = path.join(HOME, '.switchboard-dev');
+  const digits = crypto.createHash('sha1').update(other).digest('hex').slice(0, 6);
+  assert.equal(serverName(other, HOME), `switchboard_evolution_${digits}`);
+  assert.match(serverName(other, HOME), /^switchboard_evolution_[0-9a-f]{6}$/);
+  assert.notEqual(serverName('/Users/demo/b', HOME), serverName('/Users/demo/c', HOME), 'two copies do not take each other\'s calls');
+});
+
+// --- Which launches use the script ---
+
+test('a session with the tools on starts through the script, in a new launch folder', (t) => {
+  const made = makeTools(t);
+  const plan = made.tools.plan({ launchId: 'ses_new', projectPath: APP, isNew: true, options: {}, shell: '/bin/zsh' });
+  assert.deepEqual([plan.mode, plan.tools, plan.openCodeId], ['optional', true, 'ses_new']);
+  assert.equal(plan.script, path.join(made.dataDir, 'opencode-launch', 'opencode-launch.sh'));
+  assert.equal(path.dirname(plan.launchFolder), path.join(made.dataDir, 'opencode-launch'));
+  assert.equal(fs.statSync(plan.launchFolder).isDirectory(), true);
+  const text = made.tools.command(plan, { shell: '/bin/zsh', binary: 'opencode', args: ['--session', 'ses_new'], customArgs: '', preLaunchCmd: '' });
+  assert.match(text, /\/bin\/sh '.*opencode-launch\.sh' '.*' optional opencode "\$@"/);
+  made.tools.discard(plan);
+  assert.equal(fs.existsSync(plan.launchFolder), false, 'a start that fails leaves nothing');
+});
+
+test('with the tools off, or where the script cannot be used, nothing is made and the command stays as it is', (t) => {
+  const made = makeTools(t, { settings: { [APP]: false } });
+  const off = made.tools.plan({ launchId: 'ses_a', projectPath: APP, isNew: true, options: {}, shell: '/bin/zsh' });
+  assert.deepEqual([off.tools, off.script, off.launchFolder], [false, null, null]);
+  const on = makeTools(t);
+  for (const [shell, options] of [['/opt/none/fish', {}], ['/bin/zsh', { customArgs: '--standalone' }]]) {
+    const plan = on.tools.plan({ launchId: 'ses_a', projectPath: APP, isNew: true, options, shell });
+    assert.deepEqual([plan.script, plan.launchFolder], [null, null], shell);
+  }
+  const windows = makeTools(t, { platform: 'win32' });
+  assert.deepEqual(windows.tools.plan({ launchId: 'ses_a', projectPath: 'C:\\app', isNew: true, options: {}, shell: 'C:\\x\\powershell.exe' }).tools, false);
+  assert.equal(fs.existsSync(path.join(made.dataDir, 'opencode-launch')), false);
+  assert.equal(fs.existsSync(path.join(on.dataDir, 'opencode-launch')), false);
+});
+
+test('a chosen model or effort makes the start required; where the script cannot be used, it is refused before it starts', (t) => {
+  const made = makeTools(t, { settings: { [APP]: false } });
+  const plan = made.tools.plan({ launchId: 'ses_a', projectPath: APP, isNew: true, options: { opencodeModel: 'p/m', opencodeEffort: 'high' }, shell: '/bin/zsh' });
+  assert.deepEqual([plan.mode, plan.model, plan.variant, plan.tools], ['required', 'p/m', 'high', false]);
+  assert.ok(plan.script);
+  for (const [shell, options] of [['/opt/none/fish', { opencodeModel: 'p/m' }], ['/bin/zsh', { opencodeEffort: 'high', customArgs: '--server' }]]) {
+    assert.deepEqual(made.tools.plan({ launchId: 'ses_a', projectPath: APP, isNew: true, options, shell }), { error: NOT_STARTED });
+  }
+  assert.equal(NOT_STARTED, 'Switchboard could not set the model for this OpenCode session, so it was not started.');
+});
+
+// --- A launch ---
+
+test('at the launch the id is tracked at once, before any re-key, and the preparation gets what it needs', async (t) => {
+  const made = makeTools(t);
+  const { session, waited, plan } = launch(made);
+  assert.equal(waited, null, 'an optional start is not waited for');
+  const [{ input, deps }] = made.prepared;
+  assert.deepEqual({ ...input, signal: undefined }, {
+    launchFolder: plan.launchFolder, launchKey: 'temp-1', openCodeId: 'ses_new', directory: APP, isNew: true, tools: true,
+    model: undefined, variant: undefined, deadlineMs: 2500, signal: undefined,
+  });
+  // The call of a session that OpenCode knows by its chosen id, while the app still has it under its temporary key.
+  const link = deps.connect('/Users/demo/.local/state');
+  const [host] = made.hosts;
+  assert.equal(link.attach(APP), APP);
+  assert.deepEqual(session.opencode.folders, [APP]);
+  assert.deepEqual(host.callerOf({ 'ai.opencode/sessionID': 'ses_new' }, APP), { ok: true, callerId: 'temp-1' });
+  assert.deepEqual(host.callerOf({ 'ai.opencode/sessionID': 'ses_child' }, APP), { ok: false, error: 'This session was not started by Switchboard, so it cannot use these tools.' });
+  assert.equal(link.instructions(APP), `${INSTRUCTIONS}\n- In OpenCode's Code Mode, these tools are under tools.${host.name}; otherwise their names start with ${host.name}_.`);
+  assert.equal(session.pty.labels.opencodeState, '/Users/demo/.local/state', 'herdr-core keeps where the service is');
+});
+
+test('a launch whose preparation failed still connects its folder: the tools arrive at a later step', async (t) => {
+  const made = makeTools(t);
+  const { session } = launch(made, { key: 'ses_r', launchId: 'ses_r', isNew: false });
+  made.prepared[0].deps.connect('/Users/demo/state'); // the script said where the service is
+  made.prepared[0].finish({ ok: false, error: 'the service was not found in time' });
+  await settle();
+  assert.deepEqual(made.record.map(step => step.slice(0, 2)), [['retain', APP], ['PUT', '/api/experimental/session/ses_r/instructions/entries/switchboard']]);
+  assert.equal(made.services[0].stateHome, '/Users/demo/state');
+  assert.deepEqual(session.opencode.folders, [APP]);
+  // Not for one that ended meanwhile.
+  const ended = makeTools(t);
+  const gone = launch(ended, { key: 'ses_e', launchId: 'ses_e', isNew: false });
+  ended.tools.exited(gone.session);
+  ended.prepared[0].finish({ ok: false, error: 'the session ended' });
+  await settle();
+  assert.deepEqual(ended.record, []);
+});
+
+test('a required start is waited for; its deadline is longer', async (t) => {
+  const made = makeTools(t);
+  const { waited } = launch(made, { options: { opencodeModel: 'p/m' } });
+  assert.equal(made.prepared[0].input.deadlineMs, 9500);
+  made.prepared[0].finish({ ok: false, error: 'the tools were not ready in time' });
+  assert.deepEqual(await waited, { ok: false, error: NOT_STARTED }, 'the sentence for the agent; the reason is in the log');
+  await settle();
+  assert.deepEqual(made.record, [], 'a required start that failed connects nothing: it ends');
+  assert.match(made.log.lines.at(-1), /temp-1: not started: the tools were not ready in time/);
+});
+
+test("the tools' version is said once for each service", async (t) => {
+  const made = makeTools(t);
+  launch(made, { key: 'a' });
+  launch(made, { key: 'b' });
+  for (const { deps } of made.prepared) deps.connect('/Users/demo/.local/state').tooOld();
+  assert.deepEqual(made.events, [['terminal-notification', 'a', NEED_VERSION, null]]);
+  assert.equal(NEED_VERSION, "Switchboard's tools need OpenCode 2.4.1 or newer.");
+});
+
+test('without the script, the folder is still connected: the tools come at a later step', async (t) => {
+  const made = makeTools(t);
+  const { session } = launch(made, { key: 'ses_old', launchId: 'ses_old', isNew: false, shell: '/opt/none/fish' });
+  await settle();
+  assert.deepEqual(made.prepared, []);
+  assert.deepEqual(made.record.map(step => step.slice(0, 3)), [['retain', APP], ['PUT', '/api/experimental/session/ses_old/instructions/entries/switchboard', APP]]);
+  assert.ok(made.record[1][3].startsWith(INSTRUCTIONS));
+  assert.deepEqual(session.opencode.folders, [APP]);
+});
+
+test('a new session without the script gets its instructions once OpenCode has it, at its re-key', async (t) => {
+  const made = makeTools(t);
+  const { session } = launch(made, { shell: '/opt/none/fish' });
+  await settle();
+  assert.equal(made.record.filter(step => step[0] === 'PUT').length, 0, 'not before it exists');
+  made.sessions.delete('temp-1');
+  made.sessions.set('ses_new', Object.assign(session, { realSessionId: 'ses_new', pendingLaunch: null }));
+  made.tools.rekey('temp-1', 'ses_new');
+  await settle();
+  assert.deepEqual(made.record.filter(step => step[0] === 'PUT').map(step => step[1]), ['/api/experimental/session/ses_new/instructions/entries/switchboard']);
+  assert.deepEqual(made.hosts[0].callerOf({ 'ai.opencode/sessionID': 'ses_new' }, APP), { ok: true, callerId: 'ses_new' });
+});
+
+// --- The end ---
+
+test('at its end a session lets its folder go, is forgotten, and its launch folder is removed', async (t) => {
+  const made = makeTools(t);
+  const { session, plan } = launch(made);
+  const link = made.prepared[0].deps.connect('/Users/demo/.local/state');
+  link.attach(APP);
+  made.tools.exited(session);
+  assert.equal(made.prepared[0].input.signal.aborted, true, 'its preparation stops waiting');
+  assert.deepEqual(made.record.at(-1), ['release', APP]);
+  assert.equal(made.hosts[0].held.size, 0);
+  assert.equal(fs.existsSync(plan.launchFolder), false);
+  assert.equal(session.opencode, null);
+  made.sessions.delete('temp-1');
+  assert.deepEqual(made.hosts[0].callerOf({ 'ai.opencode/sessionID': 'ses_new' }, APP).ok, false);
+  made.tools.exited(session); // twice does nothing
+});
+
+test('the old process of a session opened again lets go of nothing of the new one', async (t) => {
+  const made = makeTools(t);
+  const first = launch(made, { key: 'ses_x', launchId: 'ses_x', isNew: false });
+  made.prepared[0].deps.connect('/Users/demo/.local/state').attach(APP);
+  const old = first.session;
+  made.sessions.delete('ses_x');
+  const second = launch(made, { key: 'ses_x', launchId: 'ses_x', isNew: false });
+  made.prepared[1].deps.connect('/Users/demo/.local/state').attach(APP);
+  made.tools.exited(old);
+  assert.equal(made.hosts[0].held.size, 1, 'the new one still holds the folder');
+  assert.deepEqual(made.hosts[0].callerOf({ 'ai.opencode/sessionID': 'ses_x' }, APP), { ok: true, callerId: 'ses_x' });
+  assert.ok(second.session.opencode);
+});
+
+test('when the app quits every connection closes, and old launch folders go at the next start', (t) => {
+  const made = makeTools(t);
+  const { plan } = launch(made);
+  made.prepared[0].deps.connect('/Users/demo/.local/state');
+  const stale = path.join(made.dataDir, 'opencode-launch', crypto.randomUUID());
+  fs.mkdirSync(stale);
+  made.tools.removeOldLaunches();
+  assert.equal(fs.existsSync(stale), false);
+  assert.equal(fs.existsSync(plan.launchFolder), true, 'a launch of this run stays');
+  made.tools.close();
+  assert.deepEqual(made.record.at(-1), ['close']);
+  // Nothing connects any more, not even a session whose folder turns the tools on now.
+  const settings = { [APP]: false };
+  const quitting = makeTools(t, { settings });
+  launch(quitting, { key: 'ses_q', launchId: 'ses_q', isNew: false });
+  quitting.tools.close();
+  settings[APP] = true;
+  quitting.tools.settingsChanged();
+  assert.equal(quitting.record.some(step => step[0] === 'retain'), false);
+});
+
+// --- Picked up again, moved, turned on and off ---
+
+test('a session herdr-core kept is tracked and connected again, with the state folder its labels keep', async (t) => {
+  const made = makeTools(t);
+  const session = liveSession(APP, { pendingLaunch: { tag: 'ses_kept' } });
+  made.sessions.set('temp-kept', session);
+  made.tools.adopted('temp-kept', session, { opencodeState: '/Users/demo/state' });
+  await settle();
+  assert.equal(made.services[0].stateHome, '/Users/demo/state');
+  assert.deepEqual(made.record, [['retain', APP]], 'still waiting for its row: no text yet');
+  assert.deepEqual(made.hosts[0].callerOf({ 'ai.opencode/sessionID': 'ses_kept' }, APP), { ok: true, callerId: 'temp-kept' });
+  made.sessions.delete('temp-kept');
+  made.sessions.set('ses_kept', Object.assign(session, { realSessionId: 'ses_kept', pendingLaunch: null }));
+  made.tools.rekey('temp-kept', 'ses_kept');
+  await settle();
+  assert.deepEqual(made.record.map(step => step.slice(0, 2)), [['retain', APP], ['PUT', '/api/experimental/session/ses_kept/instructions/entries/switchboard']]);
+  const other = liveSession(APP);
+  made.sessions.set('ses_other', other);
+  made.tools.adopted('ses_other', other, { opencodeState: 'relative' });
+  assert.equal(made.services.length, 2);
+  assert.equal(made.services[1].stateHome, '/Users/demo/.local/state', 'a label that is not a folder is not used');
+});
+
+test('turned off: the instructions are taken away and the folder let go; turned on again: back', async (t) => {
+  const settings = {};
+  const made = makeTools(t, { settings });
+  const { session } = launch(made, { key: 'ses_a', launchId: 'ses_a', isNew: false });
+  made.prepared[0].deps.connect('/Users/demo/.local/state').attach(APP);
+  made.record.length = 0;
+  made.tools.settingsChanged();
+  assert.deepEqual(made.record, [], 'nothing changed');
+  settings[APP] = false;
+  made.tools.settingsChanged();
+  await settle();
+  assert.deepEqual(made.record, [['DELETE', '/api/experimental/session/ses_a/instructions/entries/switchboard', APP, null], ['release', APP]]);
+  assert.equal(session.opencode.tools, false);
+  made.record.length = 0;
+  settings[APP] = true;
+  made.tools.settingsChanged();
+  await settle();
+  assert.deepEqual(made.record.map(step => step[0]), ['retain', 'PUT']);
+});
+
+test("a session that never had the tools is not touched when they stay off, nor when it is picked up", async (t) => {
+  const made = makeTools(t, { settings: { [APP]: false } });
+  const { session } = launch(made);
+  made.tools.settingsChanged();
+  const kept = liveSession(APP);
+  made.sessions.set('ses_kept', kept);
+  made.tools.adopted('ses_kept', kept, {});
+  await settle();
+  assert.deepEqual([made.record, made.services.length, made.events], [[], 0, []]);
+  assert.equal(session.opencode.tools, false);
+});
+
+test('a move connects the new folder first, and lets the old one go once it is ready; both may call meanwhile', async (t) => {
+  const folders = { ses_a: APP };
+  const made = makeTools(t, { folders });
+  const { session } = launch(made, { key: 'ses_a', launchId: 'ses_a', isNew: false });
+  made.prepared[0].deps.connect('/Users/demo/.local/state').attach(APP);
+  made.record.length = 0;
+  made.tools.checkMoves();
+  assert.deepEqual(made.record, [], 'it has not moved');
+  folders.ses_a = '/Users/demo/app/sub';
+  let ready = null;
+  made.isReady.set('/Users/demo/app/sub', new Promise((resolve) => { ready = resolve; }));
+  made.tools.checkMoves();
+  await settle();
+  assert.deepEqual(made.record, [['retain', '/Users/demo/app/sub']]);
+  assert.deepEqual(session.opencode.folders, [APP, '/Users/demo/app/sub']);
+  made.tools.checkMoves();
+  await settle();
+  assert.equal(made.record.length, 1, 'one move at a time');
+  ready(true);
+  await settle();
+  assert.deepEqual(made.record, [['retain', '/Users/demo/app/sub'], ['release', APP]]);
+  assert.deepEqual(session.opencode.folders, ['/Users/demo/app/sub']);
+});

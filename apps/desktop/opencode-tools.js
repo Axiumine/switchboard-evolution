@@ -1,0 +1,368 @@
+// Switchboard's tools for OpenCode sessions, as the app runs them (design 5b).
+// main.js only calls this: open-terminal (plan, command, discard, started),
+// the sessions herdr-core kept (adopted), their ends (exited), their new ids
+// (rekey), their moves (checkMoves), the settings (settingsChanged) and the
+// quit (close). The parts are in opencode-service.js, opencode-mcp-host.js,
+// opencode-caller.js, opencode-sessions.js and opencode-launch.js.
+//
+// Each OpenCode session that is open in the app has `session.opencode`:
+//   openCodeId    the id OpenCode knows it by, chosen by the app for a new one
+//   holder        what it holds its folders' connections with, its own
+//   stateHome     where its service is registered: what the launch script said,
+//                 or the default
+//   folders       the real folders whose connection may carry its calls: one, or
+//                 the old and the new one while it moves
+//   tools         whether it has the tools now (they can be turned on and off)
+//   hasText       whether its instructions are written
+// A session whose folder has the tools off gets nothing new: it starts and runs
+// as it always did.
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { SERVER_NAME } = require('./session-mcp-config');
+const { INSTRUCTIONS } = require('./session-control-tools');
+const { createOpencodeService } = require('./opencode-service');
+const { createOpencodeSessions } = require('./opencode-sessions');
+const { createOpencodeCaller } = require('./opencode-caller');
+const { createOpencodeMcpHost } = require('./opencode-mcp-host');
+const {
+  OPTIONAL_DEADLINE_MS, REQUIRED_DEADLINE_MS, ensureWrapper, createLaunchFolder, removeLaunchFolder, removeLaunchFolders,
+  runsOwnServer, canUseScript, launchCommand, prepareOpencodeLaunch,
+} = require('./opencode-launch');
+
+const NOT_STARTED = 'Switchboard could not set the model for this OpenCode session, so it was not started.';
+const NEED_VERSION = "Switchboard's tools need OpenCode 2.4.1 or newer.";
+const MOVE_TIME_LIMIT_MS = 30_000;
+
+/**
+ * The name the sessions see the tools under. Another data folder is another
+ * copy of the app: with a name of its own, two copies never take each other's
+ * calls in a folder.
+ */
+function serverName(dataDir, home) {
+  if (path.resolve(dataDir) === path.join(home, '.switchboard')) return SERVER_NAME;
+  return `${SERVER_NAME}_${crypto.createHash('sha1').update(dataDir).digest('hex').slice(0, 6)}`;
+}
+
+/** The text that comes with the tools, with the name they are under in this folder. */
+function instructionsFor(name) {
+  return `${INSTRUCTIONS}\n- In OpenCode's Code Mode, these tools are under tools.${name}; otherwise their names start with ${name}_.`;
+}
+
+/**
+ *   dataDir, home, env    the app's data folder, the home folder, the app's environment
+ *   harness()             the OpenCode harness (parentSessionId, sessionFolder)
+ *   handleRpc             createRpcHandler's, over the control core
+ *   checkCaller(id)       the core's, the last check of every call
+ *   settingsFor(folder)   effectiveSettings
+ *   sessions              the app's activeSessions
+ *   emit                  broadcast.js's, for the one message about the version
+ */
+function createOpencodeTools({
+  dataDir, home, env = process.env, platform = process.platform, harness, handleRpc, checkCaller, settingsFor, sessions, emit,
+  log, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
+  makeService = createOpencodeService, makeHost = createOpencodeMcpHost, prepare = prepareOpencodeLaunch,
+}) {
+  const name = serverName(dataDir, home);
+  const launchDir = path.join(dataDir, 'opencode-launch');
+  const defaultStateHome = path.isAbsolute(env.XDG_STATE_HOME || '') ? env.XDG_STATE_HOME : path.join(home, '.local', 'state');
+  const links = new Map(); // state folder → { service, sessions, host, isTold }
+  let isClosed = false;
+  let holders = 0;
+
+  const realOrNull = (folder) => {
+    try { return realpath(folder); } catch { return null; }
+  };
+  const isOpen = session => session && !session.exited && session.runtime === 'opencode';
+  const currentId = (session, key) => session.realSessionId || key;
+  const liveSessions = () => [...new Set(sessions.values())].filter(session => isOpen(session) && session.opencode);
+
+  /** The open OpenCode session that has this id now, as its key or its real id. */
+  function sessionWith(id) {
+    const keyed = sessions.get(id);
+    if (isOpen(keyed)) return keyed;
+    return [...sessions.values()].find(session => isOpen(session) && session.realSessionId === id) || null;
+  }
+
+  const caller = createOpencodeCaller({
+    parentOf: id => harness().parentSessionId(id),
+    folderOf: id => sessionWith(id)?.opencode?.folders ?? [],
+    liveSession(key) {
+      const session = sessionWith(key);
+      return session ? { callerId: currentId(session, key), projectPath: session.projectPath } : null;
+    },
+    enabledFor: folder => !!settingsFor(folder).agentSessions,
+  });
+
+  /** Who calls, then the core's own check, with the id the session has now. */
+  function resolveCaller(meta, folder) {
+    const found = caller.callerOf(meta, folder);
+    return found.ok ? checkCaller(found.callerId) : found;
+  }
+
+  function linkFor(stateHome) {
+    let link = links.get(stateHome);
+    if (!link) {
+      const service = makeService({ stateHome, log });
+      const host = makeHost({ service, handleRpc, callerOf: resolveCaller, name, WebSocket, realpath, timers, log });
+      link = { service, sessions: createOpencodeSessions({ service }), host, isTold: false };
+      links.set(stateHome, link);
+    }
+    return link;
+  }
+
+  /** Once for each service: its OpenCode cannot have the tools. */
+  function tooOld(link, session) {
+    if (link.isTold) return;
+    link.isTold = true;
+    log.info(`[opencode] ${NEED_VERSION}`);
+    const key = [...sessions].find(([, value]) => value === session)?.[0];
+    if (key) emit('terminal-notification', currentId(session, key), NEED_VERSION, null);
+  }
+
+  // --- What a session holds ---
+
+  /** Connect a folder for the session: its real path, or null. Never once the app quits. */
+  function attach(own, link, directory) {
+    if (isClosed) return null;
+    const folder = link.host.retain(directory, own.holder);
+    if (folder && !own.folders.includes(folder)) own.folders.push(folder);
+    return folder;
+  }
+
+  function letGo(own) {
+    const link = links.get(own.stateHome);
+    for (const folder of own.folders) link?.host.release(folder, own.holder);
+    own.folders = [];
+  }
+
+  async function writeText(own, text) {
+    const link = linkFor(own.stateHome);
+    const folder = own.folders.at(-1);
+    if (!folder) return;
+    const written = await link.sessions.setInstructions(own.openCodeId, folder, text);
+    if (text !== null) own.hasText = written.ok;
+    if (!written.ok) log.info(`[opencode] the instructions of ${own.openCodeId} were not ${text === null ? 'taken away' : 'written'}: ${written.error}`);
+  }
+
+  /** The tools, connected after the start (no script, picked up again, or turned on): from a later step on. */
+  async function attachLater(session, own) {
+    const link = linkFor(own.stateHome);
+    const folder = attach(own, link, session.projectPath);
+    if (!folder) return;
+    const isReady = await link.host.ready(folder);
+    if (session.opencode !== own || !own.tools) return;
+    if (!isReady) {
+      if (await link.service.supportsClientMcp() === 'no') tooOld(link, session);
+      return;
+    }
+    // A new session has no row in OpenCode yet: its text comes at its re-key (rekey).
+    if (session.pendingLaunch && !session.realSessionId) return;
+    await writeText(own, instructionsFor(link.host.serverName(folder) ?? name));
+  }
+
+  function giveTools(own) {
+    own.tools = true;
+    caller.track(own.openCodeId, own.key);
+  }
+
+  function takeTools(own) {
+    own.tools = false;
+    own.hasText = false;
+    if (!own.folders.length) return;
+    writeText(own, null);
+    letGo(own);
+  }
+
+  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32' } = {}) {
+    holders += 1;
+    return {
+      openCodeId, key, holder: `opencode-${holders}`, stateHome, folders: [], tools: false, hasText: false,
+      launchFolder, canHaveTools, isMoving: false, ended: new AbortController(),
+    };
+  }
+
+  // --- The launch ---
+
+  /**
+   * How an OpenCode session starts, decided right before its process: { error }
+   * when it must not start, or the plan for command and started. Only a session
+   * with the tools, or with a model or effort, starts through the script.
+   */
+  function plan({ launchId, projectPath, isNew, options, shell }) {
+    const model = options?.opencodeModel || undefined;
+    const variant = options?.opencodeEffort || undefined;
+    const mode = model || variant ? 'required' : 'optional';
+    const canHaveTools = platform !== 'win32' && !runsOwnServer(options?.customArgs);
+    const tools = canHaveTools && !!settingsFor(projectPath).agentSessions;
+    const decided = { openCodeId: launchId, isNew, tools, canHaveTools, mode, model, variant, script: null, launchFolder: null };
+    if (!tools && mode === 'optional') return decided;
+    if (!canUseScript({ shell, platform, customArgs: options?.customArgs })) return mode === 'required' ? { error: NOT_STARTED } : decided;
+    try {
+      return { ...decided, script: ensureWrapper(launchDir), launchFolder: createLaunchFolder(launchDir) };
+    } catch (err) {
+      log.error('[opencode] the launch script could not be written', err);
+      return mode === 'required' ? { error: NOT_STARTED } : decided;
+    }
+  }
+
+  function command(decided, { shell, binary, args, customArgs, preLaunchCmd }) {
+    return launchCommand({ shell, binary, args, customArgs, preLaunchCmd, script: decided.script, launchFolder: decided.launchFolder, mode: decided.mode });
+  }
+
+  /** The start did not happen: what plan made goes. */
+  function discard(decided) {
+    removeLaunchFolder(decided?.launchFolder);
+  }
+
+  /** What the launch prepares through, once the script has said where the service is. */
+  function connectFor(session, own, stateHome) {
+    own.stateHome = stateHome;
+    // herdr-core keeps it, for the next start of the app.
+    try { session.pty?.relabel?.({ opencodeState: stateHome }); } catch {}
+    const link = linkFor(stateHome);
+    return {
+      service: link.service,
+      sessions: {
+        create: input => link.sessions.create(input),
+        async setInstructions(...args) {
+          const written = await link.sessions.setInstructions(...args);
+          own.hasText = written.ok;
+          return written;
+        },
+      },
+      attach: directory => attach(own, link, directory),
+      ready: folder => link.host.ready(folder),
+      instructions: folder => instructionsFor(link.host.serverName(folder) ?? name),
+      tooOld: () => tooOld(link, session),
+    };
+  }
+
+  /**
+   * The session's process has started, under `key`. Its id is tracked now, not
+   * once OpenCode has written it. Returns the preparation's promise for a
+   * required start, which open-terminal waits for; null for any other.
+   */
+  function started(key, session, decided) {
+    const own = makeOwn(key, decided.openCodeId, { launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools });
+    session.opencode = own;
+    if (decided.tools) giveTools(own);
+    if (!decided.script) {
+      if (decided.tools) attachLater(session, own);
+      return null;
+    }
+    const done = prepare({
+      launchFolder: decided.launchFolder, launchKey: key, openCodeId: decided.openCodeId, directory: session.projectPath,
+      isNew: decided.isNew, tools: decided.tools, model: decided.model, variant: decided.variant,
+      deadlineMs: decided.mode === 'required' ? REQUIRED_DEADLINE_MS : OPTIONAL_DEADLINE_MS, signal: own.ended.signal,
+    }, { timers, realpath, connect: stateHome => connectFor(session, own, stateHome) }).then((result) => {
+      if (result.ok) return result;
+      log.info(`[opencode] ${key}: ${decided.mode === 'required' ? 'not started' : 'started without waiting for its tools'}: ${result.error}`);
+      // An optional start goes on without the guarantee: the tools can still come at a later step.
+      if (decided.mode === 'optional' && decided.tools && session.opencode === own && !own.folders.length) attachLater(session, own);
+      return { ok: false, error: NOT_STARTED };
+    });
+    return decided.mode === 'required' ? done : null;
+  }
+
+  // --- Afterwards ---
+
+  /** A session herdr-core kept running: its tools come back as its folder's setting says. */
+  function adopted(key, session, labels = {}) {
+    const stateHome = path.isAbsolute(String(labels.opencodeState || '')) ? labels.opencodeState : defaultStateHome;
+    const own = makeOwn(key, session.pendingLaunch?.tag || key, { stateHome });
+    session.opencode = own;
+    if (own.canHaveTools && settingsFor(session.projectPath).agentSessions) {
+      giveTools(own);
+      attachLater(session, own);
+    } else if (labels.opencodeState) {
+      // It had them when the app quit: its text must not say that it still has.
+      own.folders = [realOrNull(session.projectPath)].filter(Boolean);
+      writeText(own, null);
+      own.folders = [];
+    }
+  }
+
+  /** It ended (or the app quits without herdr-core). What a newer process of it holds stays. */
+  function exited(session) {
+    const own = session?.opencode;
+    if (!own) return;
+    session.opencode = null;
+    own.ended.abort();
+    letGo(own);
+    const isOpenElsewhere = liveSessions().some(other => other.opencode.openCodeId === own.openCodeId);
+    if (!isOpenElsewhere) caller.forget(own.key);
+    removeLaunchFolder(own.launchFolder);
+  }
+
+  /** A session's id changed (session-detected). A new one that has no text yet gets it now: OpenCode has it. */
+  function rekey(from, to) {
+    caller.rekey(from, to);
+    const session = sessionWith(to);
+    const own = session?.opencode;
+    if (!own || own.key !== from) return;
+    own.key = to;
+    if (own.tools && !own.hasText && own.folders.length) writeText(own, instructionsFor(linkFor(own.stateHome).host.serverName(own.folders.at(-1)) ?? name));
+  }
+
+  /** The settings changed somewhere: a session whose folder turned the tools on or off follows. */
+  function settingsChanged() {
+    for (const session of liveSessions()) {
+      const own = session.opencode;
+      const isOn = own.canHaveTools && !!settingsFor(session.projectPath).agentSessions;
+      if (isOn === own.tools) continue;
+      if (isOn) {
+        giveTools(own);
+        attachLater(session, own);
+      } else {
+        takeTools(own);
+      }
+    }
+  }
+
+  /** A session in another folder now (OpenCode's database says so): the new folder first, then the old one goes. */
+  async function move(session, own, directory) {
+    own.isMoving = true;
+    const link = linkFor(own.stateHome);
+    const before = [...own.folders];
+    const folder = attach(own, link, directory);
+    if (folder) {
+      await new Promise((resolve) => {
+        const timer = timers.setTimeout(resolve, MOVE_TIME_LIMIT_MS);
+        link.host.ready(folder).then(() => { timers.clearTimeout(timer); resolve(); });
+      });
+    }
+    own.isMoving = false;
+    if (session.opencode !== own || !own.tools || !folder) return;
+    for (const old of before) link.host.release(old, own.holder);
+    own.folders = own.folders.filter(kept => !before.includes(kept));
+  }
+
+  function checkMoves() {
+    for (const session of liveSessions()) {
+      const own = session.opencode;
+      if (!own.tools || own.isMoving || !own.folders.length) continue;
+      let directory = null;
+      try { directory = harness().sessionFolder(own.openCodeId); } catch {}
+      const real = directory && realOrNull(directory);
+      if (real && !own.folders.includes(real)) move(session, own, directory);
+    }
+  }
+
+  /** At the start of the app: the launch folders of earlier runs, not those of this one's launches. */
+  function removeOldLaunches() {
+    const kept = new Set(liveSessions().map(session => session.opencode.launchFolder));
+    removeLaunchFolders(launchDir, folder => !kept.has(folder));
+  }
+
+  /** The app quits: every connection closes. herdr-core's sessions get their tools back at the next start. */
+  function close() {
+    isClosed = true;
+    for (const link of links.values()) link.host.close();
+  }
+
+  return { plan, command, discard, started, adopted, exited, rekey, settingsChanged, checkMoves, removeOldLaunches, close };
+}
+
+module.exports = { createOpencodeTools, serverName, instructionsFor, NOT_STARTED, NEED_VERSION };

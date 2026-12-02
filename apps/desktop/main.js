@@ -25,7 +25,8 @@ const { createTerminalFanout } = require('./terminal-fanout');
 const { createSessionLauncher } = require('./remote-launch');
 const { createSessionControl, lastMessages } = require('./session-control');
 const { createControlTokens } = require('./session-control-tokens');
-const { createMcpHttpServer } = require('./session-control-mcp');
+const { createMcpHttpServer, createRpcHandler } = require('./session-control-mcp');
+const { createOpencodeTools } = require('./opencode-tools');
 const { isTokenVar, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken } = require('./session-mcp-config');
 const { goesThroughLink } = require('./folder-links');
 const { findRepository, needsRepository, protectLaunch, CODEX_RESTRICTED_NOTICE } = require('./protected-launch');
@@ -1932,7 +1933,11 @@ const launchableHarnessIds = () => allHarnesses().filter(h => h.buildLaunchArgs)
 // The one patch of the settings (settings-patch.js): the panel and a paired phone save through it.
 const settingsPatcher = createSettingsPatcher({
   getSetting,
-  setSetting,
+  // An OpenCode session follows its folder's setting at once (opencode-tools.js).
+  setSetting: (key, value) => {
+    setSetting(key, value);
+    opencodeTools.settingsChanged();
+  },
   harnessIds: launchableHarnessIds,
   launchableHarnessIds,
   shellProfileIds: () => getShellProfiles().map(p => p.id),
@@ -1987,6 +1992,7 @@ ipcMain.handle('set-setting', (_event, key, value) => {
   }
 
   setSetting(key, value);
+  opencodeTools.settingsChanged();
 
   if (key === 'global' && before !== [...disabledHarnessIds()].sort().join(',')) harnessSetChanged();
   return { ok: true };
@@ -1994,6 +2000,7 @@ ipcMain.handle('set-setting', (_event, key, value) => {
 
 ipcMain.handle('delete-setting', (_event, key) => {
   deleteSetting(key);
+  opencodeTools.settingsChanged();
   return { ok: true };
 });
 
@@ -3307,6 +3314,23 @@ const sessionControlTokens = createControlTokens({ db: dbModule });
 const sessionControlServer = createMcpHttpServer({
   control: sessionControl, tokens: sessionControlTokens, log, appVersion: app.getVersion(),
 });
+
+// OpenCode gets them from the app instead, on a connection to its shared
+// service, where its sessions are known by their ids (opencode-tools.js).
+const opencodeTools = createOpencodeTools({
+  dataDir: dbModule.DATA_DIR,
+  home: os.homedir(),
+  harness: () => getHarness('opencode'),
+  handleRpc: createRpcHandler({ control: sessionControl, log, appVersion: app.getVersion() }),
+  checkCaller: id => sessionControl.checkCaller(id),
+  settingsFor: folder => effectiveSettings(folder),
+  sessions: activeSessions,
+  emit,
+  log,
+});
+addSink((channel, args) => {
+  if (channel === 'session-detected') opencodeTools.rekey(...args);
+});
 // Over once the server has started, or cannot (its url() is then ''). Never rejects.
 let sessionControlReady = Promise.resolve();
 let sessionControlStopped = false; // for good, when the app quits
@@ -3325,6 +3349,7 @@ async function startSessionControl() {
     await sessionsReady;
     if (sessionControlStopped) return;
     removeEndedMcpFiles();
+    opencodeTools.removeOldLaunches();
     const savedPort = savedControlPort();
     const port = await sessionControlServer.start(savedPort ?? 0);
     if (!sessionControlStopped) {
@@ -3356,6 +3381,7 @@ function keepControlPort(port, savedPort) {
 function stopSessionControl() {
   sessionControlStopped = true;
   sessionControlServer.stop();
+  opencodeTools.close();
 }
 
 /** Where the sessions' own MCP configs are (session-mcp-config.js). */
@@ -3458,6 +3484,7 @@ function endSessionTools(session) {
   const { tools } = session;
   session.tools = null;
   endTools(tools);
+  if (session.opencode) opencodeTools.exited(session);
 }
 
 const remoteAuth = createRemoteAuth({ nacl, getSetting, setSetting });
@@ -4009,6 +4036,8 @@ async function adoptHcSessions() {
       claimKnownClaudeId(sessionId, session);
       if (session.activity) startTerminalActivitySweep();
       wireSessionPty(sessionId, session, harness);
+      // Its tools come back on a new connection to OpenCode's service (opencode-tools.js).
+      if (runtimeId === 'opencode') opencodeTools.adopted(sessionId, session, labels);
       log.info(`[hc] picked up ${sessionId} (${labels.kind || 'cli'}) running in ${record.address}`);
     } catch (err) {
       log.error(`[hc] could not pick up ${sessionId || 'a session'}`, err);
@@ -4133,6 +4162,17 @@ function launchedSessionProtection(harness, projectPath, sessionOptions, { repos
 function askedToOpenRestricted(sessionId, session) {
   session._needsAttention = true;
   emit('terminal-notification', sessionId, CODEX_RESTRICTED_NOTICE, 'attention');
+}
+
+/**
+ * A start that failed after its process had started: the process is ended, and
+ * the session is no longer open. Its exit then takes away what it was given.
+ */
+function endFailedStart(sessionId, session, error) {
+  session.stopRequested = true;
+  try { session.pty.kill(); } catch {}
+  if (activeSessions.get(sessionId) === session) activeSessions.delete(sessionId);
+  return { ok: false, error };
 }
 
 /** What open-terminal does, and returns, for a session that is open under `key`. A remote call has no `sender`. */
@@ -4332,10 +4372,12 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
   let mcpServer = null;
   let given = null; // Switchboard's tools (giveTools)
   let protectedStart = null; // launchedSessionProtection's, for a session that another one asked for
+  let opencodeLaunch = null; // opencodeTools.plan's, for an OpenCode session
   // Nothing this launch made may stay when its session does not start.
   const undoLaunch = () => {
     endTools(given?.tools);
     if (mcpServer) closeMcpServer(mcpServer);
+    if (opencodeLaunch) opencodeTools.discard(opencodeLaunch);
   };
   // Asked again after the last wait: meanwhile, another launch may have started
   // this session, or an open one may have got its id. It must not have two
@@ -4424,6 +4466,15 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         return { ok: false, error: protectedStart.error };
       }
       given = giveTools(sessionId, { harnessId: harness.id, projectPath, graph });
+      // OpenCode gets them from the app once it has started; with them, or with
+      // a model chosen, it starts through its launch script (opencode-tools.js).
+      if (harness.id === 'opencode') {
+        opencodeLaunch = opencodeTools.plan({ launchId, projectPath, isNew: startFresh, options: sessionOptions, shell });
+        if (opencodeLaunch.error) {
+          undoLaunch();
+          return { ok: false, error: opencodeLaunch.error };
+        }
+      }
 
       // Argv is built by the harness and quoted here, so a value can never be
       // spliced into the command line as shell syntax. Only this code gives a
@@ -4437,6 +4488,11 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       // The user's shell does the quoting of these two.
       if (sessionOptions?.customArgs) claudeCmd += ' ' + String(sessionOptions.customArgs);
       if (sessionOptions?.preLaunchCmd) claudeCmd = String(sessionOptions.preLaunchCmd) + ' ' + claudeCmd;
+      if (opencodeLaunch?.script) {
+        claudeCmd = opencodeTools.command(opencodeLaunch, {
+          shell, binary: harness.binary, args: cliArgs, customArgs: sessionOptions?.customArgs, preLaunchCmd: sessionOptions?.preLaunchCmd,
+        });
+      }
 
       // The environment files come first, after the user's own startup files
       // (-l -i) and ahead of preLaunchCmd, so its wrapper and the CLI both see
@@ -4546,6 +4602,16 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     });
   }
 
+  // An OpenCode session gets the tools now, and the start its script waits for
+  // is prepared (opencode-tools.js). Only one whose model was chosen waits for
+  // that here: it must not start without it, and then nothing of it stays.
+  const opencodeRequired = opencodeLaunch ? opencodeTools.started(sessionId, session, opencodeLaunch) : null;
+  if (opencodeRequired) {
+    wireSessionPty(sessionId, session, harness);
+    const prepared = await opencodeRequired;
+    if (!prepared.ok) return endFailedStart(sessionId, session, prepared.error);
+  }
+
   // A session launched from a project is filed there. Recorded under whatever
   // id the session has right now; resolvePendingLaunches moves it to the real
   // id for a harness that only learns its id from the transcript.
@@ -4579,7 +4645,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     if (meta?.projectId) { session.projectId = meta.projectId; session.trackId = meta.trackId || null; }
   }
 
-  wireSessionPty(sessionId, session, harness);
+  if (!opencodeRequired) wireSessionPty(sessionId, session, harness);
   if (protectedStart?.restricted) askedToOpenRestricted(sessionId, session);
 
   if (sessionOptions?.forkFrom) {
@@ -4948,6 +5014,8 @@ function startDatabaseWatcher(h) {
       try { refreshFolder(folder); } catch (err) { log.error('[harness-watch]', folder, err.message); }
     }
     if (folders.length) notifyRendererProjectsChanged('sessions');
+    // An OpenCode session that moved gets its tools in its new folder.
+    if (h.id === 'opencode') opencodeTools.checkMoves();
   }
 
   try {

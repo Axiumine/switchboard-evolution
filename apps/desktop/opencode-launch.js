@@ -1,0 +1,331 @@
+// How an OpenCode session that gets Switchboard's tools starts (design 5b).
+//
+// The tools are on a connection of the app to OpenCode's shared service
+// (opencode-mcp-host.js). For the session's first turn to have them, they must
+// be there before OpenCode sends its first request, so the session starts
+// through a small script, inside the user's environment and preLaunchCmd:
+//
+//   <preLaunchCmd> /bin/sh opencode-launch.sh <launch folder> <mode> opencode <argument...>
+//
+// The script starts the service in the session's own shell, so the service
+// gets the environment it always got, and writes where the service keeps its
+// registration into the launch folder (`state`). Meanwhile the app connects,
+// creates a new session with one request, writes its instructions, and then
+// creates `ready`. The script waits for it, then runs OpenCode with exec:
+//   optional  3 s at most, then OpenCode starts anyway
+//   required  (a model or effort was chosen) 10 s at most; without `ready`,
+//             OpenCode does not start, and the session ends with exit status 1
+// The script is written at run time into the data folder (like shell-env.js's
+// startup files), so the package does not change. A launch folder is random,
+// for this user only, and holds no secret.
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { isPosixShell, quoteArgForShell } = require('./shell-profiles');
+
+const SCRIPT_NAME = 'opencode-launch.sh';
+const NOT_STARTED = 'Switchboard could not set the model for this session, so OpenCode was not started.';
+// The app's own deadlines, inside the script's waits (3 s and 10 s).
+const OPTIONAL_DEADLINE_MS = 2500;
+const REQUIRED_DEADLINE_MS = 9500;
+const STATE_WAIT_MS = 30_000; // for the user's shell to start, and the script with it
+const STATE_POLL_MS = 50;
+const RETRY_MS = 100;
+const MAX_STATE_BYTES = 4096;
+const LAUNCH_FOLDER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const SCRIPT = [
+  '#!/bin/sh',
+  '# Written by Switchboard Evolution, which rewrites it. An OpenCode session that',
+  "# gets Switchboard's tools starts through it:",
+  '#   /bin/sh opencode-launch.sh <launch folder> <optional|required> <opencode> [argument...]',
+  "# It starts OpenCode's service in the session's own shell, so the service has",
+  "# the session's environment, says where the service is, and waits for",
+  '# Switchboard before OpenCode starts. It prints nothing but the sentence of a',
+  '# required start that failed, and it runs nothing from the launch folder.',
+  'sb_launch=$1',
+  'sb_mode=$2',
+  'shift 2',
+  '',
+  "# One of OpenCode's own commands, with no input, for $1 seconds at most.",
+  'sb_within() {',
+  '  sb_limit=$1',
+  '  shift',
+  '  "$@" </dev/null 2>/dev/null &',
+  '  sb_pid=$!',
+  '  (',
+  '    trap \'kill "$sb_sleep" 2>/dev/null; exit 0\' TERM',
+  '    sleep "$sb_limit" &',
+  '    sb_sleep=$!',
+  '    wait "$sb_sleep"',
+  '    kill "$sb_pid" 2>/dev/null',
+  '  ) </dev/null >/dev/null 2>&1 &',
+  '  sb_dog=$!',
+  '  wait "$sb_pid"',
+  '  sb_status=$?',
+  '  kill "$sb_dog" 2>/dev/null',
+  '  wait "$sb_dog" 2>/dev/null',
+  '  return "$sb_status"',
+  '}',
+  '',
+  '# Is the last word of $1, what `opencode --version` printed, 2.4.1 or newer?',
+  'sb_recent() {',
+  '  sb_version=${1##*[[:space:]]}',
+  '  sb_version=${sb_version#v}',
+  '  case $sb_version in',
+  '    [0-9]*.[0-9]*.[0-9]*) ;;',
+  '    *) return 1 ;;',
+  '  esac',
+  '  sb_major=${sb_version%%.*}',
+  '  sb_rest=${sb_version#*.}',
+  '  sb_minor=${sb_rest%%.*}',
+  '  sb_patch=${sb_rest#*.}',
+  '  sb_patch=${sb_patch%%[!0-9]*}',
+  '  case $sb_major$sb_minor in *[!0-9]*) return 1 ;; esac',
+  "  case $sb_patch in ''|*[!0-9]*) return 1 ;; esac",
+  '  if [ "$sb_major" -ne 2 ]; then [ "$sb_major" -gt 2 ]; return; fi',
+  '  if [ "$sb_minor" -ne 4 ]; then [ "$sb_minor" -gt 4 ]; return; fi',
+  '  [ "$sb_patch" -ge 1 ]',
+  '}',
+  '',
+  'sb_kind=old',
+  'if [ -d "$sb_launch" ] && sb_recent "$(sb_within 3 "$1" --version)"; then',
+  '  sb_kind=recent',
+  '  # A service the user turned off stays off.',
+  '  if [ "$(sb_within 3 "$1" service get disabled)" != true ]; then',
+  '    sb_within 5 "$1" service start >/dev/null',
+  '  fi',
+  'fi',
+  '{ printf \'%s\\n%s\\n\' "${XDG_STATE_HOME:-$HOME/.local/state}" "$sb_kind" >"$sb_launch/state.$$" && mv -f "$sb_launch/state.$$" "$sb_launch/state"; } 2>/dev/null',
+  '',
+  'if [ "$sb_kind" = recent ]; then',
+  '  sb_wait=3',
+  '  [ "$sb_mode" = required ] && sb_wait=10',
+  '  sleep "$sb_wait" </dev/null >/dev/null 2>&1 &',
+  '  sb_timer=$!',
+  '  while [ ! -e "$sb_launch/ready" ] && kill -0 "$sb_timer" 2>/dev/null; do',
+  '    sleep 0.05 2>/dev/null || sleep 1',
+  '  done',
+  '  kill "$sb_timer" 2>/dev/null',
+  '  wait "$sb_timer" 2>/dev/null',
+  'fi',
+  'if [ "$sb_mode" = required ] && [ ! -e "$sb_launch/ready" ]; then',
+  `  printf '%s\\n' '${NOT_STARTED}' >&2`,
+  '  exit 1',
+  'fi',
+  'exec "$@"',
+  '',
+].join('\n');
+
+// --- Files ---
+
+function lookAt(file) {
+  try {
+    return fs.lstatSync(file);
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/** A folder for this user only, never through a link. */
+function privateFolder(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!fs.lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+  fs.chmodSync(dir, 0o700); // it may have been there, and the umask may have taken some away
+}
+
+/** Write the script into `dir` when it is missing or not as it must be; returns its path. */
+function ensureWrapper(dir) {
+  privateFolder(dir);
+  const file = path.join(dir, SCRIPT_NAME);
+  const found = lookAt(file);
+  if (found && !found.isFile()) throw new Error(`${file} is not a file`);
+  if (found && (found.mode & 0o777) === 0o600 && fs.readFileSync(file, 'utf8') === SCRIPT) return file;
+  const temporary = path.join(dir, `${SCRIPT_NAME}.${crypto.randomUUID()}`);
+  try {
+    fs.writeFileSync(temporary, SCRIPT, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temporary, file);
+  } catch (err) {
+    fs.rmSync(temporary, { force: true });
+    throw err;
+  }
+  return file;
+}
+
+/** A new, random folder in `dir` for one launch. */
+function createLaunchFolder(dir) {
+  privateFolder(dir);
+  const folder = path.join(dir, crypto.randomUUID());
+  fs.mkdirSync(folder, { mode: 0o700 });
+  fs.chmodSync(folder, 0o700);
+  return folder;
+}
+
+/** Remove a launch folder, and only one. A link in it is removed, not followed. Never throws. */
+function removeLaunchFolder(folder) {
+  if (!folder || !LAUNCH_FOLDER.test(path.basename(folder))) return;
+  try { fs.rmSync(folder, { recursive: true, force: true }); } catch {}
+}
+
+/** Remove the launch folders in `dir` that `isOld` says, all of them by default. */
+function removeLaunchFolders(dir, isOld = () => true) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch {}
+  for (const name of names) if (isOld(path.join(dir, name))) removeLaunchFolder(path.join(dir, name));
+}
+
+// --- The command ---
+
+const OWN_SERVER = /(^|[\s;&|()<>])--(server|standalone)(?=$|[=\s;&|()<>])/;
+
+/**
+ * Do the custom arguments make OpenCode run a server of its own? Then the
+ * session is not on the shared service, which the tools reach. They are
+ * shell: quotes and backslashes may be anywhere in an option.
+ */
+function runsOwnServer(customArgs) {
+  return OWN_SERVER.test(String(customArgs || '').replace(/\$(?=['"])/g, '').replace(/['"\\]/g, ''));
+}
+
+/**
+ * Can a session start through the script? Only in bash, zsh and sh, which can
+ * run it, never on Windows or in WSL, where its service and files are not the
+ * app's, and not when OpenCode runs its own server.
+ */
+function canUseScript({ shell, platform = process.platform, customArgs = '' }) {
+  return platform !== 'win32' && isPosixShell(shell) && !runsOwnServer(customArgs);
+}
+
+/**
+ * The command of a session that starts through the script: what open-terminal
+ * would run, with the script between preLaunchCmd and OpenCode. `args` are the
+ * harness's, quoted here; `customArgs` and `preLaunchCmd` are raw shell, as
+ * always. preLaunchCmd runs OpenCode as a program anyway. Without it, the
+ * user's shell may have an alias or a function called opencode, which the
+ * script could not run: then the command runs it as before, without the
+ * script, and a required start ends with the sentence and exit status 1.
+ */
+function launchCommand({ shell, binary, args, customArgs, preLaunchCmd, script, launchFolder, mode }) {
+  const quote = value => quoteArgForShell(shell, value);
+  const custom = customArgs ? ` ${customArgs}` : '';
+  const wrapper = `/bin/sh ${quote(script)} ${quote(launchFolder)} ${mode}`;
+  if (preLaunchCmd) return `${preLaunchCmd} ${wrapper} ${binary} ${args.map(quote).join(' ')}${custom}`;
+  const fallback = mode === 'required' ? `printf '%s\\n' ${quote(NOT_STARTED)} >&2; exit 1` : `${binary} "$@"${custom}`;
+  return [
+    `{ set -- ${args.map(quote).join(' ')}`,
+    `case "$(command -v ${quote(binary)})" in /*) ${wrapper} ${binary} "$@"${custom}`,
+    `;; *) ${fallback}`,
+    ';; esac',
+    '}',
+  ].join('\n');
+}
+
+// --- What the app does meanwhile ---
+
+/** What the script wrote: { stateHome, isRecent }, or null when it is not that. */
+function parseState(text) {
+  if (typeof text !== 'string' || text.length > MAX_STATE_BYTES) return null;
+  const [stateHome, kind] = text.split('\n');
+  if (!path.isAbsolute(stateHome) || stateHome.includes('\0') || !['recent', 'old'].includes(kind)) return null;
+  return { stateHome, isRecent: kind === 'recent' };
+}
+
+/**
+ * Prepare the start of a session that waits in the script, once the script
+ * says where the service is. Resolves { ok: true } once `ready` is there, or
+ * { ok: false, error } (for the log) when it is not created: then a session in
+ * `optional` starts without the guarantee, and one in `required` does not start.
+ * Each step comes only once the one before has succeeded:
+ *   the connection of the folder (`tools`) → one POST that creates a new session,
+ *   with its model and effort → its instructions (`tools`) → `ready`
+ * Nothing is created after the deadline, which starts when the script has spoken.
+ *   connect(stateHome)  { service, sessions, attach(directory) → real folder | null,
+ *                       ready(folder), instructions(folder), tooOld() }
+ *   signal              aborted when the session ends
+ */
+async function prepareOpencodeLaunch(
+  { launchFolder, openCodeId, directory, isNew, tools, model, variant, deadlineMs, signal },
+  { fs: files = fs, timers, connect, realpath = fs.realpathSync },
+) {
+  const failed = error => ({ ok: false, error });
+  const sleep = ms => new Promise((resolve) => { timers.setTimeout(resolve, ms); });
+
+  let state = null;
+  const giveUpAt = timers.now() + STATE_WAIT_MS;
+  for (;;) {
+    let text = null;
+    try { text = files.readFileSync(path.join(launchFolder, 'state'), 'utf8'); } catch {}
+    if (text !== null) {
+      state = parseState(text);
+      break;
+    }
+    if (signal?.aborted || timers.now() >= giveUpAt) break;
+    await sleep(STATE_POLL_MS);
+  }
+  if (!state) return failed('the launch script did not say where the service is');
+
+  const deadline = timers.now() + deadlineMs;
+  const left = () => deadline - timers.now();
+  /** Ask again every 100 ms until the answer will do, or the time is over: the last answer. */
+  const untilDone = async (ask, isDone) => {
+    for (;;) {
+      const answer = await ask();
+      if (isDone(answer) || left() <= 0) return answer;
+      await sleep(Math.min(RETRY_MS, left()));
+    }
+  };
+  /** A promise's value, or false once the time is over. */
+  const inTime = promise => new Promise((resolve) => {
+    const timer = timers.setTimeout(() => resolve(false), Math.max(0, left()));
+    promise.then((value) => { timers.clearTimeout(timer); resolve(value); }, () => resolve(false));
+  });
+
+  const link = connect(state.stateHome);
+  if (!state.isRecent) {
+    link.tooOld();
+    return failed('OpenCode is older than 2.4.1');
+  }
+  const found = await untilDone(() => link.service.discover(), answer => answer.ok);
+  if (!found.ok) return failed('the service was not found in time');
+
+  let folder;
+  if (tools) {
+    const support = await untilDone(() => link.service.supportsClientMcp(), answer => answer !== 'unknown');
+    if (support === 'no') {
+      link.tooOld();
+      return failed('the service has no route for the tools');
+    }
+    if (support !== 'yes') return failed('the service did not say in time whether it has the route');
+    folder = link.attach(directory);
+    if (!folder) return failed('the folder is not there');
+    if (!(await inTime(link.ready(folder)))) return failed('the tools were not ready in time');
+  } else {
+    try { folder = realpath(directory); } catch { return failed('the folder is not there'); }
+  }
+  // A session that has ended meanwhile gets nothing more.
+  if (signal?.aborted) return failed('the session ended');
+  if (isNew) {
+    if (left() <= 0) return failed('it was too late to create the session');
+    const created = await link.sessions.create({ id: openCodeId, directory: folder, model, variant });
+    if (!created.ok) return failed(created.error);
+  }
+  if (tools) {
+    const written = await link.sessions.setInstructions(openCodeId, folder, link.instructions(folder));
+    if (!written.ok) return failed(written.error);
+  }
+  if (signal?.aborted) return failed('the session ended');
+  if (left() <= 0) return failed('it was too late to start OpenCode');
+  try {
+    files.writeFileSync(path.join(launchFolder, 'ready'), '', { flag: 'wx', mode: 0o600 });
+  } catch {
+    return failed('ready could not be written');
+  }
+  return { ok: true };
+}
+
+module.exports = {
+  SCRIPT, SCRIPT_NAME, NOT_STARTED, OPTIONAL_DEADLINE_MS, REQUIRED_DEADLINE_MS,
+  ensureWrapper, createLaunchFolder, removeLaunchFolder, removeLaunchFolders, runsOwnServer, canUseScript, launchCommand, prepareOpencodeLaunch,
+};
