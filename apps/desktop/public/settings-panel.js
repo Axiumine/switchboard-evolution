@@ -39,6 +39,7 @@
     shellProfile: 'sv-shell-profile',
     visibleSessionCount: 'sv-visible-count',
     sessionMaxAgeDays: 'sv-max-age',
+    navBackDepth: 'sv-nav-back-depth',
     terminalEngine: 'sv-terminal-engine',
     projectsRoot: 'sv-projects-root',
     mcpEmulation: 'sv-mcp-emulation',
@@ -49,7 +50,7 @@
   const FALLBACKS = {
     permissionMode: '', worktree: false, worktreeName: '', chrome: false, addDirs: '',
     codexSandbox: '', codexApproval: '', codexModel: '', preLaunchCmd: '',
-    visibleSessionCount: 10, sessionMaxAgeDays: 3, terminalTheme: 'switchboard', mcpEmulation: true, shellProfile: 'auto',
+    visibleSessionCount: 10, sessionMaxAgeDays: 3, navBackDepth: 20, terminalTheme: 'switchboard', mcpEmulation: true, shellProfile: 'auto',
     desktopNotifications: true,
   };
 
@@ -293,7 +294,9 @@
     document.getElementById('process-viewer').style.display = 'none';
     // Which settings are on screen: the Global settings tab lights only for its own.
     settingsViewer.dataset.scope = scope;
+    settingsViewer.dataset.projectPath = isProject ? projectPath : '';
     settingsViewer.style.display = 'flex';
+    if (typeof noteScreen === 'function') noteScreen(); // the mouse's back button (nav-back.js)
 
     const set = v => v !== undefined && v !== null;
     // What runs when this scope has no value of its own: the global setting, else the app's default.
@@ -341,6 +344,7 @@
     const addDirsValue = fieldValue('addDirs');
     const visCountValue = fieldValue('visibleSessionCount');
     const maxAgeValue = fieldValue('sessionMaxAgeDays');
+    const navBackValue = fieldValue('navBackDepth');
     const themeValue = fieldValue('terminalTheme');
     // Global only: the accent colour of the whole app (accent.js).
     const accentValue = window.AccentColor ? AccentColor.normalize(current.accentColor) : '#8088ff';
@@ -563,6 +567,16 @@
           </div>
           <div class="settings-field-control">
             <input type="number" class="settings-input settings-input-compact" id="sv-max-age" min="1" max="365" value="${maxAgeValue}">
+          </div>
+        </div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <span class="settings-label">Mouse Back Button Steps</span>
+            <div class="settings-description">How many screens the mouse back button goes back through, with the pointer to the right of the sidebar. 0 turns it off</div>
+          </div>
+          <div class="settings-field-control">
+            <input type="number" class="settings-input settings-input-compact" id="sv-nav-back-depth" min="0" max="200" value="${navBackValue}">
           </div>
         </div>
 

@@ -40,6 +40,7 @@ const global: GlobalSettingsInfo = {
     shellProfile: 'auto',
     visibleSessionCount: 5,
     sessionMaxAgeDays: 3,
+    navBackDepth: 20,
     terminalEngine: 'hc',
     projectsRoot: '',
     mcpEmulation: false,

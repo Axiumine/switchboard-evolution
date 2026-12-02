@@ -111,6 +111,8 @@
       help: 'Show up to this many sessions per folder or project track before collapsing the rest', default: 5, folder: false, min: 1, max: 100 },
     { key: 'sessionMaxAgeDays', tab: 'application', section: 'Application', kind: 'int', label: 'Session Max Age (days)',
       help: 'Sessions older than this are hidden behind "+N older" even if under the count limit', default: 3, folder: false, min: 1, max: 365 },
+    { key: 'navBackDepth', tab: 'application', section: 'Application', kind: 'int', label: 'Mouse Back Button Steps',
+      help: 'How many screens the mouse back button goes back through, with the pointer to the right of the sidebar. 0 turns it off', default: 20, folder: false, min: 0, max: 200 },
     { key: 'terminalEngine', tab: 'application', section: 'Application', kind: 'choice', label: 'Terminal Engine',
       help: 'Where sessions run. In herdr-core they keep running when Switchboard quits, and only Stop (or Quit and Stop All Sessions) ends them. Takes effect at the next start.', default: 'hc', folder: false,
       choices: [{ value: 'hc', label: 'herdr-core (keep running)' }, { value: 'inside', label: 'Inside Switchboard' }] },

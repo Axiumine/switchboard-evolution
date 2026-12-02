@@ -323,6 +323,7 @@ async function openPlan(plan) {
   planViewer.style.display = 'flex';
 
   planPanel.open(plan.title, currentPlanFilePath, currentPlanContent);
+  if (typeof noteScreen === 'function') noteScreen(); // the mouse's back button (nav-back.js)
 }
 
 /** Hide the full-page viewers and bring the terminal area back, leaving any project chrome alone. */

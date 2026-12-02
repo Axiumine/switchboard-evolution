@@ -668,6 +668,7 @@
     render();
     refresh();
     schedule();
+    if (typeof noteScreen === 'function') noteScreen(); // the mouse's back button (nav-back.js)
   }
 
   /** Back to whatever the viewer covered: the active session, the grid, or the placeholder. */
