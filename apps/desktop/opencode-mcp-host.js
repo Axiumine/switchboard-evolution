@@ -51,6 +51,16 @@ function hasServer(answer, name) {
 }
 
 /**
+ * Does GET /api/config's answer name a server with this name? It is a list of
+ * layers; a file's has its servers in info.mcp.servers, in both of OpenCode's
+ * forms. It names a project's server at once, where /api/mcp lists it only once
+ * OpenCode has started it, 0.3 to 0.6 s after the folder's first load.
+ */
+function isConfigured(answer, name) {
+  return Array.isArray(answer) && answer.some(layer => isObject(layer?.info?.mcp?.servers) && Object.hasOwn(layer.info.mcp.servers, name));
+}
+
+/**
  *   service      createOpencodeService's, for one state folder
  *   handleRpc    createRpcHandler's
  *   callerOf(meta, folder)  { ok: true, callerId } or { ok: false, error }, for each call
@@ -81,11 +91,17 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
 
   // --- Connecting ---
 
-  /** The name for a folder: ours, unless its configuration already has a server with it. Null when it cannot be told. */
+  /**
+   * The name for a folder: ours, unless its configuration already has a server
+   * with it, by either answer. Null when /api/mcp cannot tell; a configuration
+   * that cannot be read leaves /api/mcp's answer alone, as before.
+   */
   async function nameIn(folder) {
-    const { status, body } = await service.request('GET', '/api/mcp', { directory: folder });
-    if (status !== 200) return null;
-    return hasServer(body, name) ? `${name}${CONFIG_CLASH}` : name;
+    const listed = await service.request('GET', '/api/mcp', { directory: folder });
+    if (listed.status !== 200) return null;
+    const configured = await service.request('GET', '/api/config', { directory: folder });
+    const isTaken = hasServer(listed.body, name) || (configured.status === 200 && isConfigured(configured.body, name));
+    return isTaken ? `${name}${CONFIG_CLASH}` : name;
   }
 
   function retry(entry, { slow = false } = {}) {

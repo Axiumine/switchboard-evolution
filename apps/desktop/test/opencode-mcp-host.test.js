@@ -72,9 +72,9 @@ function fakeWebSocket(onCreate = () => {}, clock = () => 0) {
 }
 
 /** `configured` has the names of the servers in each folder's configuration. */
-function fakeService({ support = 'yes', configured = {} } = {}) {
+function fakeService({ support = 'yes', configured = {}, config = {} } = {}) {
   const service = {
-    up: true, support, configured, discovers: 0, queries: [],
+    up: true, support, configured, config, discovers: 0, queries: [],
     async discover() { service.discovers += 1; return service.up ? { ok: true, id: 'svc', version: '2.4.1', url: 'http://127.0.0.1:47971' } : { ok: false, reason: 'missing' }; },
     async supportsClientMcp() { return service.support; },
     async request(method, path, { directory } = {}) {
@@ -83,6 +83,11 @@ function fakeService({ support = 'yes', configured = {} } = {}) {
       if (method === 'GET' && path === '/api/mcp') {
         const data = (service.configured[directory] ?? []).map(name => ({ name, status: { status: 'connected' }, integrationID: `mcp_${name}` }));
         return { status: 200, body: { location: { directory }, data } };
+      }
+      // `config`: the answer of GET /api/config for a folder, { status, body } or a body for a 200.
+      if (method === 'GET' && path === '/api/config' && Object.hasOwn(service.config, directory)) {
+        const answer = service.config[directory];
+        return Number.isInteger(answer?.status) ? answer : { status: 200, body: answer };
       }
       return { status: 404, body: null };
     },
@@ -334,6 +339,53 @@ test('the name is ours, unless a configured server in that folder has it: then <
   made.WebSocket.made[0].drop(1012);
   await made.timers.advance(100);
   assert.equal(names()[2], 'switchboard_evolution');
+});
+
+test("on a folder's first load its configuration names a project's server before /api/mcp lists it: <name>_app at once", async () => {
+  // As OpenCode 2.4.3 answered GET /api/config (cli-trials/final, fo_cfgshape): a list of layers, a file's with its
+  // servers in info.mcp.servers, in both forms (opencode.json's old one is shown converted).
+  const layers = (file, servers) => [
+    { type: 'document', path: '/Users/demo/.config/opencode/opencode.json', info: { $schema: 'https://opencode.ai/config.json', model: { providerID: 'p', model: 'm' } } },
+    { type: 'directory', path: '/Users/demo/.config/opencode' },
+    { type: 'document', path: file, info: { mcp: { servers } } },
+  ];
+  const local = { type: 'local', command: ['/bin/true'] };
+  const folders = ['/Users/demo/old-form', '/Users/demo/new-form', '/Users/demo/another', '/Users/demo/none'];
+  const service = fakeService({
+    config: {
+      [folders[0]]: layers(`${folders[0]}/opencode.json`, { switchboard_evolution: local }),
+      [folders[1]]: [...layers(`${folders[1]}/.opencode/opencode.jsonc`, { switchboard_evolution: local }), { type: 'directory', path: `${folders[1]}/.opencode` }],
+      [folders[2]]: layers(`${folders[2]}/opencode.json`, { switchboard_evolution_app: local, other: local }),
+      [folders[3]]: layers(`${folders[3]}/opencode.json`, {}),
+    },
+  });
+  const made = makeHost({ service });
+  for (const folder of folders) {
+    made.host.retain(folder, 'a');
+    await settle();
+  }
+  const names = () => made.WebSocket.made.map(socket => new URL(socket.url).searchParams.get('name'));
+  // /api/mcp lists nothing yet in any of them.
+  assert.deepEqual(names(), ['switchboard_evolution_app', 'switchboard_evolution_app', 'switchboard_evolution', 'switchboard_evolution']);
+  assert.deepEqual(service.queries.filter(([, apiPath]) => apiPath === '/api/config').map(([, , directory]) => directory), folders);
+  // Either answer is enough: /api/mcp's alone too, when the configuration cannot be read or has another shape.
+  const other = fakeService({
+    configured: { '/Users/demo/listed': ['switchboard_evolution'] },
+    config: {
+      '/Users/demo/listed': { status: 500, body: null },
+      '/Users/demo/failed': { status: 0, body: null },
+      '/Users/demo/object': { mcp: { servers: { switchboard_evolution: local } } },
+      '/Users/demo/wrapped': { data: layers('/Users/demo/wrapped/opencode.json', { switchboard_evolution: local }) },
+      '/Users/demo/odd': [null, 'x', { info: null }, { info: { mcp: { servers: ['switchboard_evolution'] } } }],
+    },
+  });
+  const second = makeHost({ service: other });
+  for (const folder of ['/Users/demo/listed', '/Users/demo/failed', '/Users/demo/object', '/Users/demo/wrapped', '/Users/demo/odd']) {
+    second.host.retain(folder, 'a');
+    await settle();
+  }
+  assert.deepEqual(second.WebSocket.made.map(socket => new URL(socket.url).searchParams.get('name')),
+    ['switchboard_evolution_app', 'switchboard_evolution', 'switchboard_evolution', 'switchboard_evolution', 'switchboard_evolution']);
 });
 
 // --- 7. Cancelling and reconnecting ---
