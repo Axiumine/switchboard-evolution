@@ -202,7 +202,7 @@ test('at the launch the id is tracked at once, before any re-key, and the prepar
   const [{ input, deps }] = made.prepared;
   assert.deepEqual({ ...input, signal: undefined }, {
     launchFolder: plan.launchFolder, openCodeId: 'ses_new', directory: APP, isNew: true, tools: true, graph: false,
-    model: undefined, variant: undefined, isChecked: false, checkedIn: null, deadlineMs: 2500, signal: undefined,
+    model: undefined, variant: undefined, asked: { model: undefined, variant: undefined }, isChecked: false, checkedIn: null, deadlineMs: 2500, signal: undefined,
   });
   // The call of a session that OpenCode knows by its chosen id, while the app still has it under its temporary key.
   const link = deps.connect('/Users/demo/.local/state');
@@ -707,10 +707,6 @@ function opencodeAnswers(world) {
     if (method === 'GET' && at === '/api/session/active') {
       return { status: 200, body: { data: Object.fromEntries([...world.active].map(id => [id, { type: 'running' }])) } };
     }
-    if (method === 'GET' && at === '/api/session') {
-      const parentID = url.searchParams.get('parentID');
-      return { status: 200, body: { data: Object.entries(world.parents).filter(([, parent]) => parent === parentID).map(([id]) => ({ id, parentID })), cursor: {} } };
-    }
     if ((match = /^\/api\/session\/(ses_\w+)$/.exec(at)) && method === 'GET') {
       const parentID = world.parents[match[1]];
       return { status: 200, body: { data: { id: match[1], ...(parentID && { parentID }), projectID: 'prj_demo', location: { directory } } } };
@@ -784,6 +780,8 @@ test('plan takes what was checked: the preparation does not check again, and an 
   const { input } = made.prepared[0];
   // Checked with the service of that state folder: the preparation checks again if the script names another (opencode-launch.js).
   assert.deepEqual([input.model, input.variant, input.isChecked, input.checkedIn, input.deadlineMs], ['fake/fake', 'high', true, STATE_HOME, 9500]);
+  // What was asked, for another service to answer: an effort alone takes that service's model.
+  assert.deepEqual(input.asked, { model: undefined, variant: 'high' });
 });
 
 test('a resumed session at work is not changed: refused before it starts', async (t) => {
@@ -989,7 +987,9 @@ test('stop_session on a session whose terminal has ended: the same stop in the s
   // No service of 2.4.1 or newer, Windows, an id that is not OpenCode's: today's answer (null).
   const none = makeTools(t, { discovered: () => false });
   assert.equal(none.tools.stopEnded('ses_gone', APP), null);
-  assert.equal(await meanwhile(none, makeTools(t, { version: '2.4.0' }).tools.stopEnded('ses_gone', APP) ?? Promise.resolve(null)), null);
+  const old = makeTools(t, { version: '2.4.0' });
+  assert.equal(await meanwhile(old, old.tools.stopEnded('ses_gone', APP)), null);
+  assert.equal(old.services[0].discoveries, 1, 'it was asked its version');
   assert.equal(makeTools(t, { platform: 'win32' }).tools.stopEnded('ses_gone', APP), null);
   assert.equal(makeTools(t).tools.stopEnded('old-session', APP), null);
   // A service that does not answer: not confirmed.
@@ -1130,4 +1130,67 @@ test('the graph turned off: it is taken away from those folders and from the ses
   made.tools.exited(second.session);
   assert.equal(made.graphs[0].calls.some(([call]) => call === 'release'), false);
   assert.ok(kept.opencode.graph);
+});
+
+// --- What a Stop knows of a session that another one started, and of one that ended before its re-key ---
+
+const namesFolder = (made, folder) => made.record.filter(([, apiPath, directory]) => directory !== undefined || String(apiPath).includes(encodeURIComponent(folder)) || String(apiPath).includes(folder));
+
+test('a session refused at its late check runs on: the Stop still stops it in the service, and no request names its folder', async (t) => {
+  const folder = projectFolder(t);
+  const settings = { [folder]: false };
+  const world = openCodeWorld({ active: new Set(['ses_new', 'ses_kid']), parents: { ses_kid: 'ses_new' } });
+  const made = makeTools(t, { settings, answer: opencodeAnswers(world) });
+  const { session } = launch(made, { projectPath: folder, options: BY_A_SESSION });
+  fs.mkdirSync(path.join(folder, '.opencode', 'agent'), { recursive: true });
+  settings[folder] = true;
+  made.tools.settingsChanged();
+  await settle();
+  assert.ok(session.opencode.refused, 'refused at its late check, and running on');
+  assert.deepEqual(await meanwhile(made, made.tools.stop('temp-1', session)), { stopped: true, automations: 'not checked' });
+  assert.deepEqual(made.record.filter(([method]) => method === 'POST').map(([, apiPath]) => apiPath),
+    ['/api/session/ses_kid/interrupt', '/api/session/ses_new/interrupt']);
+  assert.deepEqual(namesFolder(made, folder), []);
+  // After its end, stop_session too, whatever folder the core gives.
+  made.tools.exited(session);
+  world.active = new Set(['ses_new']);
+  assert.deepEqual(await meanwhile(made, made.tools.stopEnded('ses_new', folder)), { stopped: true, automations: 'not checked' });
+  assert.deepEqual(namesFolder(made, folder), []);
+});
+
+test('a session that another one started, before its second check: the Stop names no folder either, open or ended', async (t) => {
+  const folder = projectFolder(t);
+  const world = openCodeWorld({ active: new Set(['ses_new']) });
+  const made = makeTools(t, { settings: { [folder]: false }, answer: opencodeAnswers(world) });
+  const { session } = launch(made, { projectPath: folder, options: BY_A_SESSION });
+  assert.equal(session.opencode.isChecked, false);
+  assert.deepEqual(await meanwhile(made, made.tools.stop('temp-1', session)), { stopped: true, automations: 'not checked' });
+  made.tools.exited(session);
+  world.active = new Set(['ses_new']);
+  assert.deepEqual(await meanwhile(made, made.tools.stopEnded('ses_new', folder)), { stopped: true, automations: 'not checked' });
+  assert.deepEqual(namesFolder(made, folder), []);
+  // Opened again by the user, it ends as any session: its folder may be named again.
+  const reopened = launch(made, { key: 'ses_new', launchId: 'ses_new', projectPath: folder, isNew: false });
+  made.tools.exited(reopened.session);
+  assert.deepEqual(await meanwhile(made, made.tools.stopEnded('ses_new', folder)), { stopped: true, automations: 0 });
+  assert.equal(namesFolder(made, folder).length, 1, 'its automations are counted');
+  // Checked and accepted, its folder is named again, as any session's.
+  const checked = makeTools(t, { answer: opencodeAnswers(openCodeWorld()) });
+  const other = launch(checked, { projectPath: folder, options: BY_A_SESSION });
+  checked.prepared[0].deps.connect(STATE_HOME).attach(folder); // its second check, before its first request
+  assert.equal(other.session.opencode.isChecked, true);
+  assert.deepEqual(await meanwhile(checked, checked.tools.stop('temp-1', other.session)), { stopped: true, automations: 0 });
+  assert.equal(checked.record.some(([, apiPath]) => apiPath === `/api/experimental/automation?directory=${encodeURIComponent(folder)}`), true);
+});
+
+test('stop_session on a new session whose terminal closed before its re-key: stopped by the id OpenCode has for it', async (t) => {
+  const world = openCodeWorld({ active: new Set(['ses_new']) });
+  const made = makeTools(t, { answer: opencodeAnswers(world) });
+  const { session } = launch(made, { key: 'temp-1', launchId: 'ses_new' });
+  made.tools.exited(session);
+  assert.deepEqual(await meanwhile(made, made.tools.stopEnded('temp-1', APP)), { stopped: true, automations: 0 });
+  assert.deepEqual(made.record.filter(([method]) => method === 'POST').map(([, apiPath]) => apiPath), ['/api/session/ses_new/interrupt']);
+  assert.deepEqual([...world.active], []);
+  // An id the app never had for an OpenCode session: nothing to ask.
+  assert.equal(made.tools.stopEnded('temp-2', APP), null);
 });

@@ -194,19 +194,19 @@ function createOpencodeService({
     return { ok: true, id: found.id, version: found.version, url: found.url };
   }
 
-  async function current() {
+  async function current(signal) {
     if (found && !isAlive(found.pid)) found = null;
-    if (!found) await discover();
+    if (!found) await discover({ signal });
     return found;
   }
 
   async function request(method, apiPath, { directory, body, signal } = {}) {
     const query = directory === undefined ? '' : `${apiPath.includes('?') ? '&' : '?'}location[directory]=${encodeURIComponent(directory)}`;
-    const service = await current();
+    const service = await current(signal);
     if (!service) return { status: 0, body: null };
     const answer = await ask(service, method, apiPath, { query, body, signal });
     // A new password: the service has started again, and its file says so.
-    if (answer.status !== 401 || !(await discover()).ok) return answer;
+    if (answer.status !== 401 || !(await discover({ signal })).ok) return answer;
     return ask(found, method, apiPath, { query, body, signal });
   }
 

@@ -122,9 +122,8 @@ test('a model that is not "provider/model", or a value that is not a word, is a 
 // A fake of the shared service with the shapes of OpenCode 2.4.1 and 2.4.3's API, as the trials ran them: `data`, the
 // effort as `model.variant`, a list of models with `{ location, data }`, `/api/session/active` as
 // `{ data: { <id>: { type: 'running' } } }` for the whole service (a session waiting for the user is in it too), a
-// session's own route for any folder, sessions page by page with `next` on every page that has sessions and then an
-// empty one, pending permission requests and forms only for the folder asked (without one, the home folder's: none of
-// the project's), `{ interrupted }` for an interrupt, 204 for a new model.
+// session's own route for any folder, pending permission requests and forms only for the folder asked (without one,
+// the home folder's: none of the project's), `{ interrupted }` for an interrupt, 204 for a new model.
 
 const FOLDER = '/Users/demo/app';
 const modelInfo = (providerID, id, variants = [], more = {}) => ({
@@ -141,7 +140,7 @@ function fakeOpencode(world = {}) {
   const state = {
     models: [modelInfo('fake', 'fake', ['low', 'medium', 'high']), modelInfo('fake', 'fake2', ['quick', 'deep'])],
     defaultModel: 'fake/fake', sessions: {}, active: new Set(), permissions: [], forms: [], automations: [],
-    pageSize: 2, answers: {}, onInterrupt: () => {}, modelsFrom: 0, folder: FOLDER, ...world,
+    answers: {}, onInterrupt: () => {}, modelsFrom: 0, folder: FOLDER, ...world,
   };
   const requests = [];
   const answer = (status, body = null) => ({ status, body });
@@ -162,14 +161,6 @@ function fakeOpencode(world = {}) {
     }
     if (method === 'GET' && at === '/api/session/active') {
       return answer(200, { data: Object.fromEntries([...state.active].map(id => [id, { type: 'running' }])) });
-    }
-    if (method === 'GET' && at === '/api/session') {
-      const cursor = params.get('cursor');
-      const [parentID, offset] = cursor ? JSON.parse(Buffer.from(cursor, 'base64url').toString()) : [params.get('parentID'), 0];
-      const all = Object.values(state.sessions).filter(s => s.parentID === parentID);
-      const page = all.slice(offset, offset + state.pageSize);
-      const next = page.length ? Buffer.from(JSON.stringify([parentID, offset + state.pageSize])).toString('base64url') : null;
-      return answer(200, { data: page, cursor: { previous: null, next } });
     }
     if ((match = /^\/api\/session\/(ses_\w+)$/.exec(at)) && method === 'GET') {
       return state.sessions[match[1]] ? answer(200, { data: state.sessions[match[1]] }) : answer(404, { _tag: 'SessionNotFoundError', sessionID: match[1] });
@@ -487,7 +478,7 @@ test('stop ends at once when it is told to, and asks nothing more', async () => 
   const timers = fakeTimers();
   assert.deepEqual(await createOpencodeSessions({ service, timers }).stop('ses_main', FOLDER, { signal: controller.signal }), { stopped: false, automations: 'not checked' });
   assert.equal(service.requests.at(-1).path, '/api/session/ses_main/interrupt', 'nothing after it');
-  assert.ok(timers.at < 1000, `${timers.at} ms`);
+  assert.equal(timers.at, 0, 'no wait once it was told to end');
 });
 
 test("a wrong model's sentence names the provider asked for first, then the user's other providers, then OpenCode's own models", async () => {

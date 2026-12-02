@@ -83,8 +83,12 @@ const isDone = status => status >= 200 && status < 300;
  */
 function createOpencodeSessions({ service, timers = { setTimeout, clearTimeout, now: Date.now } }) {
   const sleep = ms => new Promise((resolve) => { timers.setTimeout(resolve, ms); });
-  /** A wait that ends early when `signal` is aborted. */
+  /** A wait that ends early when `signal` is aborted, and at once when it already is. */
   const pause = (ms, signal) => new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
     const timer = timers.setTimeout(done, ms);
     function done() {
       timers.clearTimeout?.(timer);

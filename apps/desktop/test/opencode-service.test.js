@@ -405,3 +405,22 @@ test("a discovery takes its caller's signal, as every request does (a Stop's dea
   assert.equal(fetch.calls[0].signal, controller.signal);
   assert.equal(fetch.calls.length, 1);
 });
+
+test("a request's own rediscovery takes its signal too: when no service is known yet, and after a 401", async () => {
+  const controller = new AbortController();
+  // Nothing found yet: the request discovers first.
+  const fresh = serviceWith();
+  await fresh.service.request('GET', '/api/session/active', { signal: controller.signal });
+  assert.deepEqual(fresh.fetch.calls.map(call => [new URL(call.url).pathname, call.signal === controller.signal]),
+    [['/api/info', true], ['/api/session/active', true]]);
+  // A 401: the file is read again and the service asked again, with the same signal.
+  let refused = true;
+  const again = serviceWith({ answer: (method, at, init) => {
+    if (at === '/api/session/active' && refused) { refused = false; return { status: 401, body: null }; }
+    return running()(method, at, init);
+  } });
+  await again.service.discover();
+  await again.service.request('GET', '/api/session/active', { signal: controller.signal });
+  assert.deepEqual(again.fetch.calls.slice(1).map(call => [new URL(call.url).pathname, call.signal === controller.signal]),
+    [['/api/session/active', true], ['/api/info', true], ['/api/session/active', true]]);
+});

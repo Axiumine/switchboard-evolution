@@ -293,7 +293,8 @@ function parseState(text) {
  * Each step comes only once the one before has succeeded:
  *   the connection of the folder (`tools`) → the model and effort checked against
  *   the folder's list, unless that was done before the start with the service of
- *   the state folder the script names (`isChecked`, `checkedIn`) → for
+ *   the state folder the script names (`isChecked`, `checkedIn`; else what was
+ *   `asked` is checked, so that another service gives an effort alone its model) → for
  *   a resumed session, while it is idle, its new model → for a new one, one POST
  *   that creates it, with its model and effort (not for the code graph alone:
  *   OpenCode creates it, as without the script) → its instructions (`tools`) → `ready`
@@ -307,7 +308,7 @@ function parseState(text) {
  *   signal              aborted when the session ends
  */
 async function prepareOpencodeLaunch(
-  { launchFolder, openCodeId, directory, isNew, tools, graph = false, model, variant, isChecked = false, checkedIn = null, deadlineMs, signal },
+  { launchFolder, openCodeId, directory, isNew, tools, graph = false, model, variant, asked = null, isChecked = false, checkedIn = null, deadlineMs, signal },
   { fs: files = fs, timers, connect, realpath = fs.realpathSync },
 ) {
   // `refusal`: the sentence for whoever chose a name that the service does not have.
@@ -381,7 +382,8 @@ async function prepareOpencodeLaunch(
   if (model !== undefined || variant !== undefined) {
     if (!isChecked || checkedIn !== state.stateHome) {
       const waitMs = Math.max(0, Math.min(CHOICE_WAIT_MS, left() - 1000));
-      const chosen = await link.sessions.choose({ id: openCodeId, directory: folder, isNew, model, variant, waitMs, signal });
+      const wanted = asked ?? { model, variant };
+      const chosen = await link.sessions.choose({ id: openCodeId, directory: folder, isNew, model: wanted.model, variant: wanted.variant, waitMs, signal });
       if (!chosen.ok) return failed(chosen.error, chosen.refusal);
       ({ model, variant } = chosen);
     }

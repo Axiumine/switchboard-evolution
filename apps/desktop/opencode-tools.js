@@ -4,8 +4,9 @@
 // this: open-terminal (checkChoice, plan, command, discard, started), the
 // sessions herdr-core kept (adopted), their ends (exited), their new ids
 // (rekey), their moves (checkMoves), the settings (settingsChanged), the code
-// graph turned off (graphOff), the Stop of a session (stop), what a session
-// does for the waits (state) and the quit (close). The parts are in
+// graph turned off (graphOff), the Stop of a session (stop) and stop_session on
+// one whose terminal has closed (stopEnded), what a session does for the waits
+// (state) and the quit (close). The parts are in
 // opencode-service.js, opencode-mcp-host.js, opencode-caller.js,
 // opencode-sessions.js, opencode-launch.js and opencode-graph.js.
 //
@@ -37,13 +38,15 @@
 //                 for, which it lets go at its end
 // The code graph does not follow a move: it stays in the folder it was added for.
 // Only for a session with the tools, or a chosen model, does the app ask the
-// service what it does (usesService). The Stop button is the user's own choice:
-// it stops any OpenCode session the app opened in a service of 2.4.1 or newer,
-// when one is registered; without one, its terminal alone, as before.
+// service what it does (usesService). The Stop button and stop_session are the
+// user's and the agents' own choice: they stop any OpenCode session the app
+// opened in a service of 2.4.1 or newer, when one is registered; without one,
+// its terminal alone, as before. Their requests name the session's folder only
+// once the checks of a session that another one started have accepted it.
 // The database also records which sessions have the app's instructions
 // (`texts`, db.js opencodeText), over restarts: only those are ever asked to
-// drop them. The service is never contacted for a session that has no record
-// and no tools.
+// drop them. Apart from a Stop, the service is never contacted for a session
+// that has no record and no tools.
 // A session whose folder has the tools off gets nothing new: it starts and runs
 // as it always did.
 
@@ -123,6 +126,11 @@ function createOpencodeTools({
   const defaultStateHome = path.isAbsolute(env.XDG_STATE_HOME || '') ? env.XDG_STATE_HOME : path.join(home, '.local', 'state');
   const links = new Map(); // state folder → { service, sessions, host, graph, isTold }
   const stateHomes = new Map(); // OpenCode id → where its launch script said its service is, for a stop after its end
+  // For a stop after a session's end: the OpenCode id of a key it ended under (a new one keeps its first key until its
+  // re-key), and the OpenCode ids of sessions whose folder no request may name (another session started them, and their
+  // folder was not accepted).
+  const endedIds = new Map();
+  const unnamedFolders = new Set();
   let isClosed = false;
   let holders = 0;
 
@@ -403,7 +411,7 @@ function createOpencodeTools({
     // Only main.js sets `launch`, for a session that another one asked for.
     const isProtected = !!options?.launch;
     const decided = {
-      openCodeId: launchId, isNew, tools, graph: graphServer, canHaveTools, mode, model, variant, isChecked: !!choice?.isChecked,
+      openCodeId: launchId, isNew, tools, graph: graphServer, canHaveTools, mode, model, variant, asked, isChecked: !!choice?.isChecked,
       checkedIn: choice?.isChecked ? choice.stateHome ?? null : null, script: null, launchFolder: null, isProtected,
     };
     if (!tools && !graphServer && mode === 'optional') return decided;
@@ -481,7 +489,8 @@ function createOpencodeTools({
     }
     const done = prepare({
       launchFolder: decided.launchFolder, openCodeId: decided.openCodeId, directory: session.projectPath,
-      isNew: decided.isNew, tools: decided.tools, graph: !!own.graph, model: decided.model, variant: decided.variant, isChecked: decided.isChecked, checkedIn: decided.checkedIn,
+      isNew: decided.isNew, tools: decided.tools, graph: !!own.graph, model: decided.model, variant: decided.variant, asked: decided.asked,
+      isChecked: decided.isChecked, checkedIn: decided.checkedIn,
       deadlineMs: decided.mode === 'required' ? REQUIRED_DEADLINE_MS : OPTIONAL_DEADLINE_MS, signal: own.ended.signal,
     }, { timers, realpath, connect: stateHome => connectFor(session, own, stateHome) }).then((result) => {
       if (own.refused) {
@@ -562,28 +571,38 @@ function createOpencodeTools({
   }
 
   /**
+   * May a request name this session's folder? Not for one that another session
+   * started until its second check has accepted the folder (R81): a refused one
+   * runs on (R82), and is still stopped, without its folder.
+   */
+  const mayNameFolder = own => !own.isProtected || (own.isChecked && !own.refused);
+
+  /**
    * The Stop of an open OpenCode session, its terminal closed afterwards: for
    * any session the app opened, with the tools or not (the user asked for it),
-   * where a service can have it: not on Windows or with its own server, not one
-   * refused for its folder's OpenCode settings, and only under an id of
-   * OpenCode's. null at once for any other, whose terminal alone stops it.
+   * where a service can have it: not on Windows or with its own server, and
+   * only under an id of OpenCode's. null at once for any other, whose terminal
+   * alone stops it. Without its folder, its automations are 'not checked'.
    */
   function stop(key, session) {
     const own = session?.opencode;
-    if (!own?.canHaveTools || own.refused || !SESSION_ID.test(String(own.openCodeId))) return null;
-    return stopThere(own.stateHome, own.openCodeId, folderOf(session), id => isOtherOpen(id, session));
+    if (!own?.canHaveTools || !SESSION_ID.test(String(own.openCodeId))) return null;
+    return stopThere(own.stateHome, own.openCodeId, mayNameFolder(own) ? folderOf(session) : null, id => isOtherOpen(id, session));
   }
 
   /**
-   * stop_session on a session whose terminal has already closed: its agent may
-   * still work in the service. The same stop, by its id, in the service its
-   * launch script named (or the default one). null at once where there can be
-   * none of 2.4.1 or newer to ask: today's answer then holds.
+   * stop_session on a session whose terminal has already closed, by the core's
+   * id for it: its agent may still work in the service. The same stop, by the
+   * id OpenCode has for it (a new one ended before its re-key is known by its
+   * first key), in the service its launch script named (or the default one),
+   * and as the session's checks allowed its folder to be named. null at once
+   * where there can be none of 2.4.1 or newer to ask: today's answer then holds.
    */
-  function stopEnded(openCodeId, folder) {
+  function stopEnded(id, folder) {
+    const openCodeId = endedIds.get(id) ?? id;
     if (platform === 'win32' || !SESSION_ID.test(String(openCodeId))) return null;
-    const directory = folder ? realOrNull(folder) ?? folder : null;
-    return stopThere(stateHomes.get(openCodeId) ?? defaultStateHome, openCodeId, directory, id => isOtherOpen(id, null));
+    const directory = folder && !unnamedFolders.has(openCodeId) ? realOrNull(folder) ?? folder : null;
+    return stopThere(stateHomes.get(openCodeId) ?? defaultStateHome, openCodeId, directory, other => isOtherOpen(other, null));
   }
 
   // --- Afterwards ---
@@ -614,6 +633,10 @@ function createOpencodeTools({
     if (!own) return;
     session.opencode = null;
     own.ended.abort();
+    // A stop_session after its end finds it by the key it ended under, and names its folder only if it could before.
+    endedIds.set(own.key, own.openCodeId);
+    if (mayNameFolder(own)) unnamedFolders.delete(own.openCodeId);
+    else unnamedFolders.add(own.openCodeId);
     letGo(own);
     letGraphGo(own);
     // Its id stays known: OpenCode may still make its calls, which are told that it is not open.

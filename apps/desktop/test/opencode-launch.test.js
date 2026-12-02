@@ -820,3 +820,14 @@ test("a resumed session's model is not set once the deadline has passed", async 
   assert.equal(run.steps.some(step => step[0] === 'model'), false);
   assert.deepEqual(run.fs.writes, []);
 });
+
+test('checked again with another service, an effort chosen alone takes its model from that service, not from the first one', async () => {
+  // The app's own service gave its folder's model (p/default) before the start; the script names another service.
+  const run = prepare({ input: {
+    tools: false, model: 'p/default', variant: 'high', asked: { model: undefined, variant: 'high' },
+    isChecked: true, checkedIn: '/Users/demo/other-state', deadlineMs: 9500,
+  }, link: { chosen: ({ model, variant }) => ({ ok: true, model: model ?? 'q/theirs', variant }) } });
+  assert.deepEqual(await run.result, { ok: true });
+  assert.deepEqual(run.steps.find(step => step[0] === 'choose')[1], { id: 'ses_a', directory: '/Users/demo/app-real', isNew: true, model: undefined, variant: 'high' });
+  assert.deepEqual(run.steps.find(step => step[0] === 'POST')[1], { id: 'ses_a', directory: '/Users/demo/app-real', model: 'q/theirs', variant: 'high' });
+});
