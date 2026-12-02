@@ -125,7 +125,7 @@ function loadApp(t, { store = createStore(), makeServer = createMcpHttpServer, f
   };
   const nothing = () => {};
   const context = vm.createContext({
-    URL,
+    URL, SettingsModel: require(path.join(DESKTOP, 'public', 'settings-model.js')), sidebarWindow: { close() {}, followMainWindow() {}, isSidebarWindow: () => false, openHandler: () => null, adopt() {} }, windowTheme: { apply() {}, track() {}, options: () => ({}) }, 
     require, process, path,
     console: { log: nothing, error: nothing },
     log: { info: nothing, warn: nothing, debug: nothing, error: (...args) => { errors.push(args); } },
@@ -652,7 +652,7 @@ async function startWholeApp(root, home) {
   registry.install(ipcMain);
   const captured = {};
   const context = vm.createContext({
-    URL,
+    URL, SettingsModel: load('public/settings-model'), sidebarWindow: { close() {}, followMainWindow() {}, isSidebarWindow: () => false, openHandler: () => null, adopt() {} }, windowTheme: { apply() {}, track() {}, options: () => ({}) }, 
     require: name => (name.startsWith('./') ? load(name) : require(name)),
     path, fs, os: require('node:os'), process, console, log, ipcMain, activeSessions,
     app: { getVersion: () => '1.2.3', getPath: () => path.join(home, 'user-data') },

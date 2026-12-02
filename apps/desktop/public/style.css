@@ -4104,7 +4104,7 @@ button.cm-status-item:disabled { cursor: default; }
 }
 
 /* The command guard's rules: one regular expression per line. */
-.settings-input.sv-rules { resize: vertical; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 12px; line-height: 1.5; }
+.settings-input.sv-rules { resize: vertical; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 12px; line-height: 1.5; }
 
 /* --- Buttons --- */
 .settings-btn-row {

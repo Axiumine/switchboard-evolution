@@ -301,7 +301,7 @@ printf '%s\\0' "$@"
       app.onEvent?.(...event);
     }));
     const context = vm.createContext({
-      URL, bypassLoopbackProxy,
+      URL, bypassLoopbackProxy, SettingsModel: require(path.join(root, 'public', 'settings-model.js')), sidebarWindow: { close() {}, followMainWindow() {}, isSidebarWindow: () => false, openHandler: () => null, adopt() {} }, windowTheme: { apply() {}, track() {}, options: () => ({}) }, 
       require: name => (name.startsWith('./') ? load(name) : require(name)),
       path, os, process: Object.create(process, { platform: { value: platform } }), console: { log: quiet, error: quiet }, log,
       fs: { ...fs, watch: (_dir, _options, listener) => { folderChanged = listener; return { on: quiet, close: quiet }; } },
