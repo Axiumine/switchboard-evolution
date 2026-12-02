@@ -114,6 +114,12 @@ describe('sessions started by sessions', () => {
     });
   });
 
+  it('a rule that is not a regular expression is refused, as the desktop refuses it', () => {
+    expect(parseFieldInput(field('agentSessionsForbid'), 'git +stash\n!git +(stash', info)).toEqual({
+      ok: false, error: 'Commands to hold (one regular expression per line; empty for the built-in list): line 2 is not a regular expression',
+    });
+  });
+
   it('the switch and the limits are read from the computer\'s values', () => {
     expect(savedValue(field('agentSessions'), info)).toBe(true);
     expect([field('agentSessionsMaxChildren'), field('agentSessionsMaxDepth'), field('agentSessionsMaxRunning')].map((f) => fieldText(f, info))).toEqual(['6', '2', '10']);

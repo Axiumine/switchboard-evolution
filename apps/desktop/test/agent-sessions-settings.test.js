@@ -86,6 +86,20 @@ test('the guard takes a switch, and its rules one expression per line, trimmed, 
   assert.deepEqual(M.validateFolderPatch({ worktreeName: 'a\rb' }), { ok: false, error: 'Worktree Name must be a single line' });
 });
 
+test('a line of the rules that is not a regular expression is refused, by the number it has as typed', () => {
+  const label = GUARD_WORDS.agentSessionsForbid.label;
+  assert.deepEqual(M.validateGlobalPatch({ agentSessionsForbid: 'git +stash\n[' }), { ok: false, error: `${label}: line 2 is not a regular expression` });
+  assert.deepEqual(M.validateGlobalPatch({ agentSessionsForbid: '\r\n# Mine\r\n!git +(stash\ngit +stash' }),
+    { ok: false, error: `${label}: line 3 is not a regular expression` }, 'an exception too, counted with the empty first line');
+  // Comments and empty lines are not rules, as the guard reads them (agent-forbid.js).
+  assert.deepEqual(M.validateGlobalPatch({ agentSessionsForbid: '# [\n\n  \ngit +(stash|clean)' }),
+    { ok: true, patch: { agentSessionsForbid: '# [\n\n  \ngit +(stash|clean)' } });
+  assert.deepEqual(M.validateGlobalPatch({ agentSessionsForbid: '\n  #[\ngit' }), { ok: true, patch: { agentSessionsForbid: '#[\ngit' } }, 'a comment once trimmed');
+  const { DEFAULT_RULES } = require('../agent-forbid');
+  assert.equal(M.validateGlobalPatch({ agentSessionsForbid: DEFAULT_RULES }).ok, true, 'the built-in list');
+  assert.deepEqual(M.validateFolderPatch({ preLaunchCmd: '[' }), { ok: true, patch: { preLaunchCmd: '[' } }, 'only the rules are expressions');
+});
+
 test('the labels and the help texts are the exact ones', () => {
   for (const key of KEYS) {
     assert.equal(field(key).label, WORDS[key].label, key);

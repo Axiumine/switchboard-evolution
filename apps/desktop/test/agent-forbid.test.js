@@ -14,6 +14,15 @@ test('default rules hold commands that affect shared work', () => {
   }
 });
 
+test('a line that is not a regular expression is left out, and the others still hold', () => {
+  const parsed = parseRules('git +(stash\n![\ngit +clean\n!git +clean +-n');
+  assert.equal(parsed.rules.length, 1);
+  assert.equal(parsed.exceptions.length, 1);
+  assert.equal(forbiddenBy('git clean -fd', parsed), 'git +clean');
+  assert.equal(forbiddenBy('git clean -n', parsed), null);
+  assert.equal(forbiddenBy('git stash', parsed), null);
+});
+
 test('remove every exception before returning the first matching rule', () => {
   const parsed = parseRules('# comment\n!git +stash +list\ngit +stash\nstash');
   assert.equal(forbiddenBy('git stash list && git stash list', parsed), null);

@@ -62,13 +62,22 @@ rm +(.* )?(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)( |$)
 find +(.* )?-delete( |$)
 `;
 
+/** An expression, or null for one that does not compile. */
+function compiled(source, flags) {
+  try { return new RegExp(source, flags); } catch { return null; }
+}
+
+// A line that does not compile is left out: one mistake must not hold every
+// command. The settings refuse such a line (settings-model.js); one saved
+// before they did may still be in the file.
 function parseRules(text) {
   const rules = [];
   const exceptions = [];
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim() || line.startsWith('#')) continue;
-    if (line.startsWith('!')) exceptions.push(new RegExp(line.slice(1), 'g'));
-    else rules.push(new RegExp(line));
+    const isException = line.startsWith('!');
+    const rule = isException ? compiled(line.slice(1), 'g') : compiled(line);
+    if (rule) (isException ? exceptions : rules).push(rule);
   }
   return { rules, exceptions };
 }

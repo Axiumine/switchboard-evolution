@@ -41,12 +41,22 @@ test('reads the supplied rules file in place of the defaults', t => {
   assert.equal(JSON.parse(run(bash('example command'), [file])).hookSpecificOutput.permissionDecision, 'deny');
 });
 
+test('a rule that is not a regular expression is skipped: the others hold, and other commands pass', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rules-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'forbid.txt');
+  fs.writeFileSync(file, '[\ngit +reset\n!(');
+  assert.equal(run(bash('git status'), [file]), '');
+  assert.equal(JSON.parse(run(bash('git reset --hard'), [file])).hookSpecificOutput.permissionDecisionReason,
+    'Switchboard holds this command in sessions started by sessions: git +reset');
+  fs.writeFileSync(file, '[');
+  assert.equal(run(bash('git status'), [file]), '', 'a file with no rule that compiles holds nothing');
+});
+
 test('denies Bash without disclosing diagnostics when the rules cannot be loaded', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rules-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const invalid = path.join(dir, 'invalid.txt');
-  fs.writeFileSync(invalid, '[');
-  for (const file of [path.join(dir, 'missing.txt'), dir, invalid]) {
+  for (const file of [path.join(dir, 'missing.txt'), dir]) {
     const input = bash('git status');
     assert.deepEqual(JSON.parse(run(input, [file])), { hookSpecificOutput: {
       hookEventName: 'PreToolUse',
