@@ -263,9 +263,10 @@ function setSettings(projectId, patch) {
   const settings = settingsFor(projectId);
   watchEnabledFolders();
   if (current.enabled !== settings.enabled || current.crossRepo !== settings.crossRepo) briefChanged(projectId);
-  // Turned off: what Switchboard added to OpenCode's service for its folders goes, where it is certainly its own.
+  // Turned off: what Switchboard added to OpenCode's service for its folders goes, where it is certainly its own,
+  // and no other project with the graph on has the folder.
   if (current.enabled && !settings.enabled) {
-    try { onGraphOff(projectId, knowledgeFolders(projectId).map(f => f.path)); } catch (err) { log.warn?.('[knowledge] could not take the graph away from OpenCode', err.message); }
+    try { onGraphOff(projectId, knowledgeFolders(projectId).map(f => f.path), foldersWithGraph(projectId)); } catch (err) { log.warn?.('[knowledge] could not take the graph away from OpenCode', err.message); }
   }
   // Turned on: the folders without a graph are read now, the project folder first.
   if (!current.enabled && settings.enabled) {
@@ -699,6 +700,11 @@ async function prompt(projectId, folderPath, promptName, args = {}) {
 
 function changed(projectId, folderPath, reason) {
   emit('knowledge-changed', { projectId, folderPath, reason });
+}
+
+/** The folders of the other projects that have the code graph on. */
+function foldersWithGraph(projectId) {
+  return db.listProjects().filter(p => p.id !== projectId && settingsFor(p.id).enabled).flatMap(p => knowledgeFolders(p.id).map(f => f.path));
 }
 
 /** Projects that have this folder among the tab's folders (attached, or as their project folder). */

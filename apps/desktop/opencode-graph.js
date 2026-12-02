@@ -5,6 +5,11 @@
 // server of anybody's: a server with CBM's name that the folder lists or
 // configures, connected or not, is left as it is.
 //
+// On a folder's first load, OpenCode lists a project's own server 0.3 to 0.6 s
+// late, and 2.4.1's configuration may not name it yet: before a PUT in a folder
+// that this run has not named in this service, both are asked again a second
+// later.
+//
 // The service loses what was added when it restarts or lets the folder go. So
 // while a session holds the folder, it is made sure of again when the service
 // has a new id (a restart) and every 5 minutes. A release stops that and takes
@@ -26,6 +31,8 @@ const FIRST_RETRY_MS = WATCH_EVERY_MS;
 // How long an added server may take to say it is connected, asked this often.
 const CONNECT_WAIT_MS = 10_000;
 const CONNECT_POLL_MS = 200;
+// How long after a folder's first naming its server is looked for again, before a PUT.
+const FIRST_LOAD_MS = 1000;
 const NEED_VERSION = "the code graph needs OpenCode 2.4.1 or newer, with its route for MCP servers";
 
 const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -52,7 +59,9 @@ function statusOf(answer, name) {
 function createOpencodeGraph({ service, registered, realpath, timers, log }) {
   const folders = new Map(); // real folder → { folder, server, holds, checkedIn, dueAt, retryMs, running }
   const added = new Map(); // real folder → { serviceId, name }: what this run added
+  const named = new Map(); // real folder → the id of the service this run last named it in
   const told = new Set(); // the ids of the services said to be too old
+  const refusedIn = new Set(); // the ids of the services whose refusal of a PUT was said
   const sleeps = new Set();
   let watchTimer = null;
   let isClosed = false;
@@ -116,7 +125,13 @@ function createOpencodeGraph({ service, registered, realpath, timers, log }) {
     }
     if (isRegistered(entry.folder)) return done(entry, found.id, 'present');
     const { name, config } = entry.server;
-    const isThere = await hasServerIn(service, entry.folder, name, { strict: true });
+    const isFirstLoad = named.get(entry.folder) !== found.id;
+    named.set(entry.folder, found.id);
+    let isThere = await hasServerIn(service, entry.folder, name, { strict: true });
+    if (isThere === false && isFirstLoad && isHeld(entry)) {
+      await sleep(FIRST_LOAD_MS);
+      if (isHeld(entry)) isThere = await hasServerIn(service, entry.folder, name, { strict: true });
+    }
     if (!isHeld(entry)) return 'unavailable';
     if (isThere === null) return done(entry, found.id, 'unavailable');
     if (isThere) return done(entry, found.id, 'present');
@@ -125,7 +140,13 @@ function createOpencodeGraph({ service, registered, realpath, timers, log }) {
       tellOnce(found.id);
       return done(entry, found.id, 'unavailable', { canTell: true });
     }
-    if (put.status !== 204 && put.status !== 200) return done(entry, found.id, 'unavailable');
+    if (put.status !== 204 && put.status !== 200) {
+      if (!refusedIn.has(found.id)) {
+        refusedIn.add(found.id);
+        log.warn(`[opencode] OpenCode's service refused the code graph's server (HTTP ${put.status})`);
+      }
+      return done(entry, found.id, 'unavailable');
+    }
     added.set(entry.folder, { serviceId: found.id, name });
     log.info(`[opencode] the code graph was added to OpenCode's service for ${entry.folder}`);
     return done(entry, found.id, (await isConnected(entry, name)) ? 'added' : 'unavailable');
@@ -220,4 +241,4 @@ function createOpencodeGraph({ service, registered, realpath, timers, log }) {
   return { ensure, release, remove, close };
 }
 
-module.exports = { createOpencodeGraph, CHECK_EVERY_MS, WATCH_EVERY_MS };
+module.exports = { createOpencodeGraph, CHECK_EVERY_MS, WATCH_EVERY_MS, FIRST_LOAD_MS };

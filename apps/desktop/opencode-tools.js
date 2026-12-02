@@ -38,10 +38,11 @@
 // its terminal alone, as before.
 // The database also records which sessions have the app's instructions
 // (`texts`, db.js opencodeText), over restarts: only those are ever asked to
-// drop them. Apart from a Stop, the service is never contacted for a session
-// that has no record and no tools.
-// A session whose folder has the tools off gets nothing new: it starts and runs
-// as it always did.
+// drop them. For a session that has no record and no tools, the service is
+// contacted only for a Stop, a chosen model (checked and set there before the
+// session opens) and the code graph (added there for the session's folder).
+// A session whose folder has the tools off, with no model chosen and no code
+// graph to add, gets nothing new: it starts and runs as it always did.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -170,6 +171,9 @@ function createOpencodeTools({
 
   // --- What a session holds ---
 
+  /** Its end has come, or another start of the session holds what it needs now. */
+  const isOver = (session, own) => own.ended.signal.aborted || session.opencode !== own;
+
   /** Connect a folder for the session: its real path, or null. Never once the app quits. */
   function attach(own, link, directory) {
     if (isClosed) return null;
@@ -279,9 +283,13 @@ function createOpencodeTools({
 
   // --- The code graph (design 5d; opencode-graph.js) ---
 
-  /** Its server for the session's folder, in the service of its state folder, once. Resolves what ensure says. */
-  function ensureGraph(own, link, folder) {
-    if (!own.graph || own.graphFolder || isClosed) return Promise.resolve('unavailable');
+  /**
+   * Its server for the session's folder, in the service of its state folder,
+   * once. Resolves what ensure says. Never for a session that has ended, or
+   * that another start of it has taken over: nothing would let the folder go.
+   */
+  function ensureGraph(session, own, link, folder) {
+    if (!own.graph || own.graphFolder || isClosed || isOver(session, own)) return Promise.resolve('unavailable');
     own.graphFolder = folder;
     return link.graph.ensure(folder, own.graph);
   }
@@ -289,7 +297,7 @@ function createOpencodeTools({
   /** After the start: without the script, picked up again, or a preparation that did not get to it. */
   function graphLater(session, own) {
     if (!own.graph || own.graphFolder || own.isTooOld || isClosed) return;
-    ensureGraph(own, linkFor(own.stateHome), session.projectPath);
+    ensureGraph(session, own, linkFor(own.stateHome), session.projectPath);
   }
 
   function letGraphGo(own) {
@@ -384,8 +392,9 @@ function createOpencodeTools({
           return written;
         },
       },
-      attach: directory => attach(own, link, directory),
-      graph: folder => ensureGraph(own, link, folder),
+      // A session that ended meanwhile holds nothing more: its end let go of what it had.
+      attach: directory => (isOver(session, own) ? null : attach(own, link, directory)),
+      graph: folder => ensureGraph(session, own, link, folder),
       ready: folder => link.host.ready(folder),
       instructions: folder => instructionsFor(link.host.serverName(folder) ?? name),
       tooOld: () => tooOld(link, session),
@@ -613,19 +622,24 @@ function createOpencodeTools({
 
   /**
    * The code graph turned off for these folders (knowledge.js): it is taken
-   * away there, and from the sessions in them, where this run added it to the
-   * same service and OpenCode's configuration has no CBM (opencode-graph.js).
-   * The sessions run on.
+   * away there, and from the sessions in them, also those still being
+   * prepared, where this run added it to the same service and OpenCode's
+   * configuration has no CBM (opencode-graph.js). Not inside `kept`, the
+   * folders of another project with the graph on: their sessions share the
+   * server. The sessions run on.
    */
-  function graphOff(folders) {
-    const reals = folders.map(folder => realOrNull(folder) ?? folder);
-    const isIn = folder => reals.some(real => folder === real || folder.startsWith(real.endsWith(path.sep) ? real : real + path.sep));
-    const gone = new Set(reals);
+  function graphOff(folders, kept = []) {
+    const realsOf = list => list.map(folder => realOrNull(folder) ?? folder);
+    const within = reals => folder => reals.some(real => folder === real || folder.startsWith(real.endsWith(path.sep) ? real : real + path.sep));
+    const [isOff, isKept] = [within(realsOf(folders)), within(realsOf(kept))];
+    const isGone = folder => isOff(folder) && !isKept(folder);
+    const gone = new Set(realsOf(folders).filter(isGone));
     for (const session of liveSessions()) {
       const own = session.opencode;
-      const real = own.graphFolder && (realOrNull(own.graphFolder) ?? own.graphFolder);
-      if (!real || !isIn(real)) continue;
-      gone.add(real);
+      if (!own.graph) continue;
+      const real = realOrNull(own.graphFolder ?? session.projectPath) ?? own.graphFolder ?? session.projectPath;
+      if (!isGone(real)) continue;
+      if (own.graphFolder) gone.add(real);
       own.graph = null;
       own.graphFolder = null;
     }

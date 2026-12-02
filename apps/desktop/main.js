@@ -994,7 +994,7 @@ knowledge.init({
   syncBrief: (id) => projects.syncProjectBrief(id),
   cbmDir: () => path.join(app.getPath('userData'), 'cbm'),
   // What the app added to OpenCode's service for those folders goes (opencode-tools.js).
-  onGraphOff: (_projectId, folders) => opencodeTools.graphOff(folders),
+  onGraphOff: (_projectId, folders, kept) => opencodeTools.graphOff(folders, kept),
 });
 // Projects with the code graph on get a "Code graph" section in their managed block.
 projects.addBriefSection((id) => knowledge.briefSection(id));

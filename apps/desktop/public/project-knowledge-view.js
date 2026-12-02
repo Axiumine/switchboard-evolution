@@ -600,18 +600,22 @@ function knSwitchHtml(id, on, label) {
  * The Agents card's rows: how Claude Code, Codex and OpenCode get the graph,
  * 'global' (their own config), 'session' (Switchboard adds it) or none (no CBM).
  */
-function knAgentRowsHtml(agents, enabled) {
+function knAgentRowsHtml(agents, enabled, platform = window.api?.platform) {
   const names = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
   return Object.entries(names).map(([id, name]) => {
     const how = agents?.[id];
-    // OpenCode's goes into its shared service, for the folder, and needs its route (opencode-graph.js).
+    // OpenCode's goes into its shared service, for the folder, and needs its route (opencode-graph.js). A session
+    // with a server of its own never gets it: on Windows, or started with --server or --standalone (opencode-tools.js plan).
     const given = id === 'opencode'
-      ? "Switchboard adds the server to OpenCode's service, for the folder of each of this project's sessions."
+      ? "Switchboard adds the server to OpenCode's shared service, for the folder of each of this project's sessions that runs in it (not one started with --server or --standalone)."
       : 'Switchboard gives this project\'s sessions the server on their command line.';
+    const isNever = id === 'opencode' && how === 'session' && platform === 'win32';
     const text = how === 'global' ? `${name} has codebase-memory-mcp in its own config: every session sees the graph.`
+      : isNever ? `${name} has no codebase-memory-mcp of its own: on Windows, Switchboard does not add the server to its sessions.`
       : how === 'session' ? `${name} has no codebase-memory-mcp of its own: ${enabled ? given : 'with the code graph on, Switchboard gives this project\'s sessions the server.'}${id === 'opencode' ? ' Needs OpenCode 2.4.1 or newer.' : ''}`
       : 'Needs codebase-memory-mcp.';
-    return `<div class="ws-row"><div class="ws-row-k"><b>${name}</b><span>${escapeHtml(text)}</span></div><div class="ws-row-v"><span class="kn-label${how === 'global' ? '' : ' kn-label--muted'}">${how === 'global' ? 'Its own' : how === 'session' ? 'Per session' : '—'}</span></div></div>`;
+    const label = how === 'global' ? 'Its own' : how === 'session' && !isNever ? 'Per session' : '—';
+    return `<div class="ws-row"><div class="ws-row-k"><b>${name}</b><span>${escapeHtml(text)}</span></div><div class="ws-row-v"><span class="kn-label${how === 'global' ? '' : ' kn-label--muted'}">${label}</span></div></div>`;
   }).join('');
 }
 

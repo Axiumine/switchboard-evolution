@@ -119,14 +119,17 @@ function codexRegistered({ configPath = codexConfigPath(), readFile = fs.readFil
  * (OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode or ~/.config/opencode),
  * the file OPENCODE_CONFIG names and, with `folder`, opencode.json(c) and
  * .opencode/opencode.json(c) in it and in every folder above it, up to the root.
+ * `env` is the app's, which may not be the one OpenCode runs with: with
+ * OPENCODE_CONFIG_DIR set, the usual folder is read as well.
  */
 function opencodeConfigFiles({ env = process.env, home = os.homedir(), platform = process.platform, folder = null } = {}) {
   const inFolder = dir => [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
   const absolute = value => (typeof value === 'string' && path.isAbsolute(value) ? value : null);
   const system = platform === 'darwin' ? '/Library/Application Support/opencode'
     : platform === 'win32' ? path.join(env.ProgramData || 'C:\\ProgramData', 'opencode') : '/etc/opencode';
-  const user = absolute(env.OPENCODE_CONFIG_DIR) || path.join(absolute(env.XDG_CONFIG_HOME) || path.join(home, '.config'), 'opencode');
-  const files = [...inFolder(system), path.join(user, 'config.json'), ...inFolder(user)];
+  const usual = path.join(absolute(env.XDG_CONFIG_HOME) || path.join(home, '.config'), 'opencode');
+  const users = [...new Set([absolute(env.OPENCODE_CONFIG_DIR), usual].filter(Boolean))];
+  const files = [...inFolder(system), ...users.flatMap(user => [path.join(user, 'config.json'), ...inFolder(user)])];
   if (absolute(env.OPENCODE_CONFIG)) files.push(env.OPENCODE_CONFIG);
   for (let dir = folder ? path.resolve(folder) : null; dir; dir = path.dirname(dir) === dir ? null : path.dirname(dir)) {
     files.push(...inFolder(dir), ...inFolder(path.join(dir, '.opencode')));

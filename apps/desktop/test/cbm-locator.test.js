@@ -146,6 +146,14 @@ test("finds CBM in OpenCode's configuration: both forms, JSON with comments, ano
   assert.equal(registered({ env: { OPENCODE_CONFIG: path.join(xdg, 'opencode', 'opencode.json') } }), true, 'OPENCODE_CONFIG');
   assert.equal(registered({ env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { 'codebase-memory-mcp': server } }) } }), true, 'OPENCODE_CONFIG_CONTENT');
 
+  // The app's environment may not be the one OpenCode runs with (R84): with OPENCODE_CONFIG_DIR, the usual folder is read too.
+  const other = w.at('other-config');
+  fs.mkdirSync(other);
+  assert.equal(registered({ env: { OPENCODE_CONFIG_DIR: other, XDG_CONFIG_HOME: xdg } }), true, 'OPENCODE_CONFIG_DIR, and CBM under XDG_CONFIG_HOME');
+  fs.rmSync(path.join(xdg, 'opencode', 'opencode.json'));
+  w.write(w.at('home', '.config', 'opencode', 'opencode.json'), { mcp: { servers: { 'codebase-memory-mcp': server } } });
+  assert.equal(registered({ env: { OPENCODE_CONFIG_DIR: other } }), true, 'OPENCODE_CONFIG_DIR, and CBM under ~/.config');
+  assert.equal(registered({ env: { OPENCODE_CONFIG_DIR: 'relative' } }), true, 'a relative OPENCODE_CONFIG_DIR');
 });
 
 test("finds nothing without CBM: no file, a file that cannot be read or is not JSON, another server; and it writes nothing", (t) => {

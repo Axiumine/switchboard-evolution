@@ -552,6 +552,23 @@ test("turning the graph off tells OpenCode's sessions which folders lose it; tur
   assert.equal(off.length, 1, 'once');
 });
 
+test('a folder that another project with the graph on still has is named as kept when the graph is turned off', () => {
+  const db = fakeDb();
+  db.addProject('p1', ['/work/shared', '/work/api']);
+  db.addProject('p2', ['/work/shared']);
+  db.addProject('p3', ['/work/api']);
+  ['/work/one', '/work/two', '/work/three'].forEach((root, i) => { db.rows.projects[i].root = root; });
+  const off = [];
+  knowledge.init({
+    db, log: quiet, projects: fakeProjects(db), client: fakeClient({}), locator: fakeLocator, emit() {},
+    timers: { setTimeout: () => 1, clearTimeout() {} }, onGraphOff: (...args) => off.push(args),
+  });
+  for (const id of ['p1', 'p2']) knowledge.setSettings(id, { enabled: true });
+  knowledge.setSettings('p1', { enabled: false });
+  // p2 has the graph on and the shared folder; p3, which has the other one, has it off.
+  assert.deepEqual(off, [['p1', ['/work/one', '/work/shared', '/work/api'], ['/work/two', '/work/shared']]]);
+});
+
 test('the agents\' installer runs as a dry run first, then for real', async () => {
   const ran = [];
   const db = fakeDb();

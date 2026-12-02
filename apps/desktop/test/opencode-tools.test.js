@@ -906,6 +906,51 @@ test('the graph turned off: it is taken away from those folders and from the ses
   assert.ok(kept.opencode.graph);
 });
 
+test('a session that ends while its preparation runs: the graph and the tools give nothing, and nothing is held for it', async (t) => {
+  for (const how of ['ended', 'replaced']) {
+    const made = makeTools(t);
+    const { session } = launch(made, { graph: GRAPH });
+    const link = made.prepared[0].deps.connect(STATE_HOME);
+    if (how === 'ended') made.tools.exited(session);
+    else session.opencode = { ...session.opencode }; // another start of it holds its own now
+    assert.equal(await link.graph(APP), 'unavailable', how);
+    assert.equal(link.attach(APP), null, how);
+    assert.deepEqual(made.graphs.flatMap(graph => graph.calls), [], `${how}: no hold in the graph`);
+    assert.deepEqual([made.record, made.hosts.flatMap(host => [...host.held.keys()])], [[], []], `${how}: no folder connected`);
+    made.prepared[0].finish({ ok: false, error: 'the session ended' });
+    await settle();
+    assert.deepEqual(made.graphs.flatMap(graph => graph.calls), [], `${how}: nor at a later step`);
+  }
+});
+
+test('the graph turned off reaches sessions still in their preparation, and those whose real folder is inside, also by a link', async (t) => {
+  const made = makeTools(t, { settings: { [APP]: false } });
+  const preparing = launch(made, { graph: GRAPH });
+  const linked = launch(made, { key: 'temp-2', launchId: 'ses_two', projectPath: '/Users/demo/app/sub-link', graph: GRAPH });
+  const elsewhere = launch(made, { key: 'temp-3', launchId: 'ses_three', projectPath: '/Users/demo/web', graph: GRAPH });
+  made.tools.graphOff([APP]);
+  await settle();
+  assert.deepEqual([preparing.session.opencode.graph, linked.session.opencode.graph, elsewhere.session.opencode.graph], [null, null, GRAPH]);
+  assert.equal(await made.prepared[0].deps.connect(STATE_HOME).graph(APP), 'unavailable');
+  assert.equal(await made.prepared[1].deps.connect(STATE_HOME).graph('/Users/demo/app/sub'), 'unavailable');
+  assert.equal(await made.prepared[2].deps.connect(STATE_HOME).graph('/Users/demo/web'), 'added');
+  assert.deepEqual(made.graphs.flatMap(graph => graph.calls.filter(([call]) => call === 'ensure')), [['ensure', '/Users/demo/web', GRAPH]]);
+});
+
+test('a folder that another project with the graph on still uses keeps the graph, and so do its sessions', async (t) => {
+  const made = makeTools(t, { settings: { [APP]: false, '/Users/demo/shared': false } });
+  const inShared = launch(made, { graph: GRAPH, projectPath: '/Users/demo/shared/sub' });
+  await made.prepared[0].deps.connect(STATE_HOME).graph('/Users/demo/shared/sub');
+  const inApp = launch(made, { key: 'temp-2', launchId: 'ses_two', graph: GRAPH });
+  await made.prepared[1].deps.connect(STATE_HOME).graph(APP);
+  // The project turned off has both folders; another one with the graph on has the shared one.
+  made.tools.graphOff([APP, '/Users/demo/shared'], ['/Users/demo/shared']);
+  await settle();
+  const removed = made.graphs.flatMap(graph => graph.calls.filter(([call]) => call === 'remove').map(([, folder]) => folder));
+  assert.deepEqual(removed, [APP]);
+  assert.deepEqual([inShared.session.opencode.graph, inApp.session.opencode.graph], [GRAPH, null]);
+});
+
 // --- What a Stop knows of a session that ended before its re-key ---
 
 test('stop_session on a new session whose terminal closed before its re-key: stopped by the id OpenCode has for it', async (t) => {

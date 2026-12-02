@@ -214,7 +214,7 @@ test('the Agents card shows how Claude Code, Codex and OpenCode get the graph: t
 
   const added = api.knAgentRowsHtml({ claude: 'session', codex: 'session', opencode: 'session' }, true);
   const opencode = rowOf(added, 'OpenCode');
-  assert.match(opencode, /OpenCode has no codebase-memory-mcp of its own: Switchboard adds the server to OpenCode's service, for the folder of each of this project's sessions\. Needs OpenCode 2\.4\.1 or newer\./);
+  assert.match(opencode, /OpenCode has no codebase-memory-mcp of its own: Switchboard adds the server to OpenCode's shared service, for the folder of each of this project's sessions that runs in it \(not one started with --server or --standalone\)\. Needs OpenCode 2\.4\.1 or newer\./);
   assert.match(opencode, /kn-label--muted">Per session</);
   assert.match(rowOf(added, 'Codex'), /Switchboard gives this project's sessions the server on their command line\./, 'Claude and Codex as before');
   assert.doesNotMatch(rowOf(added, 'Codex'), /2\.4\.1/);
@@ -226,4 +226,19 @@ test('the Agents card shows how Claude Code, Codex and OpenCode get the graph: t
   assert.match(none, /kn-label--muted">—</);
   assert.match(rowOf(api.knAgentRowsHtml(null, true), 'OpenCode'), /Needs codebase-memory-mcp\./);
   assert.deepEqual(['Claude Code', 'Codex', 'OpenCode'].map(name => own.indexOf(`<b>${name}</b>`) >= 0), [true, true, true]);
+});
+
+test('on Windows the Agents card does not say that the server is added for each OpenCode session: it never is there', () => {
+  const api = load();
+  const rowOf = (html, name) => html.split('<div class="ws-row">').find(part => part.includes(`<b>${name}</b>`));
+  const agents = { claude: 'session', codex: 'session', opencode: 'session' };
+  for (const enabled of [true, false]) {
+    const windows = rowOf(api.knAgentRowsHtml(agents, enabled, 'win32'), 'OpenCode');
+    assert.match(windows, /OpenCode has no codebase-memory-mcp of its own: on Windows, Switchboard does not add the server to its sessions\./);
+    assert.doesNotMatch(windows, /adds the server|each of this project's sessions|gives this project's sessions|2\.4\.1/);
+    assert.match(windows, /kn-label--muted">—</);
+    assert.match(rowOf(api.knAgentRowsHtml(agents, enabled, 'win32'), 'Codex'), /kn-label--muted">Per session</, 'Claude and Codex as everywhere');
+  }
+  assert.match(rowOf(api.knAgentRowsHtml(agents, true, 'darwin'), 'OpenCode'), /kn-label--muted">Per session</);
+  assert.match(rowOf(api.knAgentRowsHtml({ ...agents, opencode: 'global' }, true, 'win32'), 'OpenCode'), /every session sees the graph/);
 });

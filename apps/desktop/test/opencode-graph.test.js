@@ -12,7 +12,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createOpencodeGraph, CHECK_EVERY_MS, WATCH_EVERY_MS } = require('../opencode-graph');
+const { createOpencodeGraph, CHECK_EVERY_MS, WATCH_EVERY_MS, FIRST_LOAD_MS } = require('../opencode-graph');
 
 const APP = '/Users/demo/app';
 const LINK = '/Users/demo/app-link'; // a link to APP
@@ -123,6 +123,13 @@ function makeGraph({ service = fakeService(), registered = () => false } = {}) {
   return { graph, service, timers, log, isRegistered };
 }
 
+/** ensure() of a folder named for the first time in its service, which is asked again FIRST_LOAD_MS later. */
+async function ensured({ graph, timers }, folder, server = SERVER) {
+  const result = graph.ensure(folder, server);
+  await timers.advance(FIRST_LOAD_MS);
+  return result;
+}
+
 // --- Never a server of the user's ---
 
 test('never replaces a server: a name that GET /api/mcp lists, connected or not, is present and gets no PUT', async () => {
@@ -181,8 +188,9 @@ test('an error or an answer that is not OpenCode\'s is unavailable, and gets no 
 // --- Adding it ---
 
 test("a missing name gets one PUT, with CBM started in the session's folder and its own cache", async () => {
-  const { graph, service } = makeGraph();
-  assert.equal(await graph.ensure(APP, SERVER), 'added');
+  const made = makeGraph();
+  const { graph, service } = made;
+  assert.equal(await ensured(made, APP), 'added');
   assert.deepEqual(service.of('PUT'), [['PUT', `/api/experimental/mcp/${NAME}`, APP, {
     config: { type: 'local', command: ['/opt/cbm/codebase-memory-mcp', '--tool-profile=scout'], cwd: APP },
   }]]);
@@ -196,7 +204,7 @@ test('added waits for connected; a server that fails is unavailable; two calls t
   pending.service.statusAfterPut = 'pending';
   let result = null;
   pending.graph.ensure(APP, SERVER).then((value) => { result = value; });
-  await pending.timers.advance(600);
+  await pending.timers.advance(FIRST_LOAD_MS + 600);
   assert.equal(result, null, 'not while it is pending');
   pending.service.runtime.get(APP).get(NAME).status = 'connected';
   await pending.timers.advance(600);
@@ -206,13 +214,14 @@ test('added waits for connected; a server that fails is unavailable; two calls t
   const failing = makeGraph();
   failing.service.statusAfterPut = 'failed';
   const failed = failing.graph.ensure(APP, SERVER);
-  await failing.timers.advance(1000);
+  await failing.timers.advance(FIRST_LOAD_MS + 1000);
   assert.equal(await failed, 'unavailable');
   assert.equal(failing.service.of('PUT').length, 1);
   failing.graph.close();
 
-  const { graph, service } = makeGraph();
-  const both = await Promise.all([graph.ensure(APP, SERVER), graph.ensure(LINK, SERVER)]);
+  const made = makeGraph();
+  const { graph, service } = made;
+  const both = await Promise.all([graph.ensure(APP, SERVER), ensured(made, LINK)]);
   assert.deepEqual(both, ['added', 'added']);
   assert.equal(service.of('PUT').length, 1);
   assert.equal(service.of('PUT')[0][2], APP, 'for the real folder');
@@ -224,18 +233,19 @@ test('added waits for connected; a server that fails is unavailable; two calls t
 // --- While a session is alive ---
 
 test('it comes back while a session holds the folder: after a new id of the service, and at the check every 5 minutes', async () => {
-  const { graph, service, timers } = makeGraph();
-  assert.equal(await graph.ensure(APP, SERVER), 'added');
-  // A restart: a new id, and the runtime servers are gone.
+  const made = makeGraph();
+  const { graph, service, timers } = made;
+  assert.equal(await ensured(made, APP), 'added');
+  // A restart: a new id, and the runtime servers are gone. The folder is loaded for the first time in the new service.
   service.restart();
-  await timers.advance(WATCH_EVERY_MS);
+  await timers.advance(WATCH_EVERY_MS + FIRST_LOAD_MS);
   assert.equal(service.of('PUT').length, 2, 'added again to the new service');
   assert.ok(service.runtime.get(APP).has(NAME));
   // The folder was unloaded (same service): the 5-minute check adds it again.
   service.runtime.clear();
-  await timers.advance(CHECK_EVERY_MS - WATCH_EVERY_MS - 1);
+  await timers.advance(CHECK_EVERY_MS - FIRST_LOAD_MS - 1);
   assert.equal(service.of('PUT').length, 2, 'not before 5 minutes');
-  await timers.advance(WATCH_EVERY_MS + 1);
+  await timers.advance(WATCH_EVERY_MS);
   assert.equal(service.of('PUT').length, 3);
   // A user's server of that name in the meantime: left alone.
   service.restart();
@@ -247,8 +257,9 @@ test('it comes back while a session holds the folder: after a new id of the serv
 });
 
 test('after the release of the last session, or close, no timer is left, nothing more is asked, and neither removes anything', async () => {
-  const { graph, service, timers } = makeGraph();
-  await graph.ensure(APP, SERVER);
+  const made = makeGraph();
+  const { graph, service, timers } = made;
+  await ensured(made, APP);
   await graph.ensure(LINK, SERVER); // a second session in the same folder
   graph.release(APP);
   assert.ok(timers.pending.size > 0, 'one session still holds it');
@@ -261,8 +272,8 @@ test('after the release of the last session, or close, no timer is left, nothing
   assert.deepEqual(service.of('DELETE'), []);
 
   const closing = makeGraph();
-  await closing.graph.ensure(APP, SERVER);
-  await closing.graph.ensure('/Users/demo/web', SERVER);
+  await ensured(closing, APP);
+  await ensured(closing, '/Users/demo/web');
   closing.graph.close();
   assert.equal(closing.timers.pending.size, 0);
   const before = closing.service.requests.length;
@@ -291,7 +302,7 @@ test('after the release of the last session, or close, no timer is left, nothing
 test('it is removed only when it is certainly ours: added by this run, on the same service, and still not in the user\'s configuration', async () => {
   // Ours: one DELETE, for the real folder, and the folder is not checked any more.
   const ours = makeGraph();
-  await ours.graph.ensure(LINK, SERVER);
+  await ensured(ours, LINK);
   assert.equal(await ours.graph.remove(LINK), true);
   assert.deepEqual(ours.service.of('DELETE'), [['DELETE', `/api/experimental/mcp/${NAME}`, APP, null]]);
   assert.equal(ours.timers.pending.size, 0);
@@ -309,25 +320,25 @@ test('it is removed only when it is certainly ours: added by this run, on the sa
 
   // Added, then the service restarted: a server of that name now is not ours.
   const restarted = makeGraph();
-  await restarted.graph.ensure(APP, SERVER);
+  await ensured(restarted, APP);
   restarted.service.restart();
   restarted.service.configured.set(APP, new Map([[NAME, 'connected']]));
   assert.equal(await restarted.graph.remove(APP), false);
 
   // Added, then the user put CBM in their configuration.
   const registered = makeGraph();
-  await registered.graph.ensure(APP, SERVER);
+  await ensured(registered, APP);
   registered.isRegistered.now = () => true;
   assert.equal(await registered.graph.remove(APP), false);
 
   // Never added in this folder, or the service is gone, or the app closed.
   const other = makeGraph();
-  await other.graph.ensure(APP, SERVER);
+  await ensured(other, APP);
   assert.equal(await other.graph.remove('/Users/demo/web'), false);
   other.service.isUp = false;
   assert.equal(await other.graph.remove(APP), false);
   const closed = makeGraph();
-  await closed.graph.ensure(APP, SERVER);
+  await ensured(closed, APP);
   closed.graph.close();
   assert.equal(await closed.graph.remove(APP), false);
 
@@ -341,7 +352,7 @@ test('a removal during the check of the folder waits for it, and takes away what
   const { graph, service, timers } = makeGraph();
   service.statusAfterPut = 'pending';
   const adding = graph.ensure(APP, SERVER);
-  await settle();
+  await timers.advance(FIRST_LOAD_MS);
   assert.equal(service.of('PUT').length, 1);
   const removing = graph.remove(APP);
   await timers.advance(30_000);
@@ -362,14 +373,95 @@ test('OpenCode older than 2.4.1, or without the route (404): unavailable, said o
   assert.equal(old.log.lines.filter(line => line.includes('2.4.1')).length, 1, 'said once');
   old.graph.close();
 
-  const { graph, service, timers, log } = makeGraph();
+  const made = makeGraph();
+  const { graph, service, timers, log } = made;
   service.answer = (method, apiPath) => (method === 'PUT' && apiPath.startsWith('/api/experimental/mcp/') ? { status: 404, body: null } : undefined);
-  assert.equal(await graph.ensure(APP, SERVER), 'unavailable');
+  assert.equal(await ensured(made, APP), 'unavailable');
   assert.equal(log.lines.filter(line => line.includes('2.4.1')).length, 1);
   await timers.advance(WATCH_EVERY_MS * 10);
   assert.equal(service.of('PUT').length, 1, 'not again at once');
   await timers.advance(CHECK_EVERY_MS);
   assert.equal(service.of('PUT').length, 2, 'at the next check');
   assert.equal(log.lines.filter(line => line.includes('2.4.1')).length, 1, 'said once');
+  graph.close();
+});
+
+// --- A folder's first load (R84) and a refused PUT ---
+
+test("a folder named for the first time is asked again about 1 s later before a PUT: OpenCode lists a project's own server late", async () => {
+  const { graph, service, timers } = makeGraph();
+  // OpenCode 2.4.1 on a folder's first load: /api/mcp lists the project's server only after 0.5 s, and /api/config does not name it.
+  service.answer = (method, apiPath, directory) => {
+    if (method !== 'GET' || apiPath !== '/api/mcp' || timers.now() < 500) return undefined;
+    return { status: 200, body: { location: { directory }, data: [{ name: NAME, status: { status: 'connected' }, integrationID: `mcp_${NAME}` }] } };
+  };
+  const ensured = graph.ensure(APP, SERVER);
+  await timers.advance(900);
+  assert.deepEqual(service.of('PUT'), [], 'not before it is asked again');
+  await timers.advance(200);
+  assert.equal(await ensured, 'present');
+  assert.deepEqual(service.of('PUT'), [], "the project's own server is never replaced");
+  assert.deepEqual(service.requests.map(([method, apiPath]) => `${method} ${apiPath}`), ['GET /api/mcp', 'GET /api/config', 'GET /api/mcp', 'GET /api/config']);
+  graph.close();
+});
+
+test('a folder already named in this service is not waited for again; after a restart of the service it is', async () => {
+  const made = makeGraph();
+  const { graph, service, timers } = made;
+  const asked = []; // what was asked, and when
+  const { request } = service;
+  service.request = (method, apiPath, options) => { asked.push([`${method} ${apiPath}`, timers.now()]); return request(method, apiPath, options); };
+  assert.equal(await ensured(made, APP), 'added');
+  const CHECK_AND_PUT = ['GET /api/mcp', 'GET /api/config', `PUT /api/experimental/mcp/${NAME}`, 'GET /api/mcp'];
+  // The folder was unloaded (same service): the check of 5 minutes asks once, and adds it at once.
+  service.runtime.clear();
+  asked.length = 0;
+  await timers.advance(CHECK_EVERY_MS + WATCH_EVERY_MS);
+  assert.deepEqual(asked.map(([what]) => what), CHECK_AND_PUT);
+  assert.equal(new Set(asked.map(([, at]) => at)).size, 1, 'all at the same moment');
+  // A new service: the folder is loaded for the first time there, so it is asked again a second later, before the PUT.
+  service.restart();
+  asked.length = 0;
+  await timers.advance(WATCH_EVERY_MS + FIRST_LOAD_MS);
+  assert.deepEqual(asked.map(([what]) => what), ['GET /api/mcp', 'GET /api/config', ...CHECK_AND_PUT]);
+  assert.equal(asked[2][1] - asked[0][1], FIRST_LOAD_MS);
+  graph.close();
+});
+
+test('a release or a removal during the wait of a first load leaves no PUT', async () => {
+  for (const end of ['release', 'remove', 'close']) {
+    const { graph, service, timers } = makeGraph();
+    const ensured = graph.ensure(APP, SERVER);
+    await timers.advance(300);
+    if (end === 'close') graph.close();
+    else await Promise.all([graph[end](APP), timers.advance(0)]);
+    await timers.advance(2000);
+    assert.equal(await ensured, 'unavailable', end);
+    assert.deepEqual(service.of('PUT'), [], end);
+    assert.equal(timers.pending.size, 0, end);
+  }
+});
+
+test('a PUT the service refuses with anything but 404 is said once in the log for each service', async () => {
+  const { graph, service, timers, log } = makeGraph();
+  service.answer = (method, apiPath) => (method === 'PUT' && apiPath.startsWith('/api/experimental/mcp/') ? { status: 500, body: null } : undefined);
+  const refused = line => line.includes('refused');
+  const first = graph.ensure(APP, SERVER);
+  await timers.advance(1000);
+  assert.equal(await first, 'unavailable');
+  assert.deepEqual(log.lines.filter(refused), ["[opencode] OpenCode's service refused the code graph's server (HTTP 500)"]);
+  // Asked again (after 2 s, 4 s …): refused again, not said again.
+  await timers.advance(20_000);
+  assert.ok(service.of('PUT').length > 1);
+  assert.equal(log.lines.filter(refused).length, 1);
+  const second = graph.ensure('/Users/demo/web', SERVER);
+  await timers.advance(1000);
+  assert.equal(await second, 'unavailable');
+  assert.equal(log.lines.filter(refused).length, 1, 'nor for another folder');
+  // Another service: said once more.
+  service.restart();
+  await timers.advance(WATCH_EVERY_MS + 1000);
+  assert.equal(log.lines.filter(refused).length, 2);
+  assert.equal(log.lines.some(line => line.includes('2.4.1')), false, 'not said to be too old');
   graph.close();
 });
