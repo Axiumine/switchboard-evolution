@@ -1244,16 +1244,15 @@ const PARSER_WORKTREE = '/Users/demo/app.worktrees/feat-parser';
 const NO_REPOSITORY = 'A worktree needs a project folder that is a git repository.';
 
 test('with "worktree", the session starts in a new worktree of its folder, on that branch, attached to the project', async () => {
-  const there = { permissionMode: 'plan', worktree: false };
-  const app = createApp({ folders: { [PARSER_WORKTREE]: there } });
+  const app = createApp();
   const value = await app.start({ worktree: 'feat/parser' });
   assert.deepEqual(app.worktrees, [['p1', { repoPath: '/Users/demo/app', mode: 'new', branch: 'feat/parser', attach: true }]]);
   assert.deepEqual(app.launches, [{
     spec: {
       mode: 'new', projectPath: PARSER_WORKTREE, projectId: 'p1', trackId: 't1', runtime: 'claude',
-      // Its options are those of the folder it runs in, as for a session the user starts there:
-      // the agent's "worktree" is not Claude's option of that name.
-      initialPrompt: 'Task:\nDo the work', options: sessionConfig.resolveOptions('claude', { ...SETTINGS, ...there }, {}),
+      // Its options are those of the folder it starts from, as for a session the user starts there,
+      // except that Claude's own "worktree" option is off: the agent's worktree is the one made here.
+      initialPrompt: 'Task:\nDo the work', options: { ...sessionConfig.resolveOptions('claude', SETTINGS, {}), worktree: false },
     },
     trusted: { launch: { launchedBy: 'lead', squadId: 'squad-1', squadName: 'claude-1' } },
   }]);
@@ -1261,6 +1260,20 @@ test('with "worktree", the session starts in a new worktree of its folder, on th
     sessionId: 'new-2', name: 'claude-1', projectId: 'p1', projectName: 'App', folder: PARSER_WORKTREE, cli: 'claude',
     worktreePath: PARSER_WORKTREE,
   });
+});
+
+test('a worktree does not change which settings apply: a stricter folder keeps its options', async () => {
+  const plan = createApp({ folders: { '/Users/demo/app': { permissionMode: 'plan', worktree: true } } });
+  await plan.start({ worktree: 'feat/plan' });
+  assert.equal(plan.launches[0].spec.projectPath, '/Users/demo/app.worktrees/feat-plan');
+  assert.equal(plan.launches[0].spec.options.permissionMode, 'plan');
+  assert.equal(plan.launches[0].spec.options.worktree, false, 'not a second worktree inside this one');
+
+  const codex = createApp({ folders: { '/Users/demo/app': { codexSandbox: 'read-only', codexApproval: 'never' } } });
+  await codex.start({ worktree: 'feat/ro', cli: 'codex' });
+  assert.equal(codex.launches[0].spec.projectPath, '/Users/demo/app.worktrees/feat-ro');
+  assert.equal(codex.launches[0].spec.options.codexSandbox, 'read-only');
+  assert.equal(codex.launches[0].spec.options.codexApproval, 'never');
 });
 
 test('the worktree is made from the folder the session would start in, wherever that is', async () => {

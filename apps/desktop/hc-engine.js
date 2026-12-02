@@ -532,8 +532,8 @@ async function createHcEngine({ binary, env, log = console, connect } = {}) {
     let sawUnknown = false;
     function observe(records) {
       if (!Array.isArray(records) || !records.every(record => {
-        const hash = launched.get(record?.address);
-        return typeof hash === 'string' && !!hash && hash === record.labels?.tokenHash;
+        // A terminal this engine started without a token is stored as null.
+        return launched.has(record?.address) && launched.get(record.address) === (record.labels?.tokenHash ?? null);
       })) sawUnknown = true;
       if (sawUnknown) trust.known = false;
     }

@@ -1127,6 +1127,50 @@ test('each connection inventories its own terminals before revealing diagnostic 
   await assert.rejects(engine._call('probe'), /diagnostic withheld/);
 });
 
+/** A terminal started by the engine, then a reconnect to a core that kept it: what does the next error show? */
+async function errorAfterReconnect(t, { spawnOptions, change = () => {} }) {
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', fn => { timers.push(fn); return fn; });
+  const onCall = (msg, { fail }) => {
+    if (msg.method !== 'probe') return false;
+    fail('internal', 'private details');
+    return true;
+  };
+  const terminals = [];
+  const cores = [fakeCore({ terminals, onCall }), fakeCore({ terminals, onCall })];
+  const connections = [];
+  const engine = await createHcEngine({
+    connect() {
+      const conn = cores[connections.length].connect();
+      connections.push(conn);
+      return conn;
+    },
+    log: quiet,
+  });
+  t.after(() => engine.close());
+  await engine.list();
+  const pty = engine.spawn('/bin/sh', [], { cwd: '/', ...spawnOptions });
+  await soon(() => pty.channel !== null, 'it starts');
+  change(terminals);
+  connections.at(-1).output.end();
+  await soon(() => timers.length, 'a reconnect is scheduled');
+  timers.shift()();
+  await soon(() => engine.isConnected(), 'reconnected');
+  return engine._call('probe');
+}
+
+test('after a reconnect, a terminal this engine started without a token is known, so an error is readable', async (t) => {
+  await assert.rejects(errorAfterReconnect(t, { spawnOptions: {} }), /private details/);
+});
+
+test('after a reconnect, a terminal whose token hash is not the one stored stays unknown, and an error is withheld', async (t) => {
+  const token = `${'Zx-_'.repeat(10)}abc`;
+  const spawnOptions = { env: { [`SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`]: token }, labels: { tokenHash: HASH } };
+  await assert.rejects(errorAfterReconnect(t, {
+    spawnOptions, change: (terminals) => { terminals[0].labels.tokenHash = 'c3d4'.repeat(16); },
+  }), /diagnostic withheld/);
+});
+
 test('a reconnection that fails logs no token', async (t) => {
   const token = `${'Zx-_'.repeat(10)}abc`;
   const name = `SWITCHBOARD_MCP_TOKEN_${'0f'.repeat(16)}`;

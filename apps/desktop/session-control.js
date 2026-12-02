@@ -376,15 +376,16 @@ function createSessionControl({
     if (!settings.agentSessions) refuse(TURNED_OFF);
     const cli = args.cli ?? session.runtime ?? DEFAULT_CLI;
     if (!isCliEnabled(cli)) refuse(`${CLI_NAMES[cli]} is turned off in Switchboard's settings.`);
-    let options = launchOptions(cli, settings, args);
+    const options = launchOptions(cli, settings, args);
 
     const callerSquadId = db.getMeta(caller.id)?.squadId || null;
     const name = chooseName(args.name, cli, callerSquadId);
     const link = { launchedBy: caller.id, squadId: callerSquadId || newId(), squadName: name };
     const projectId = project?.id ?? null;
     const worktreePath = args.worktree === undefined ? null : await newWorktree(project, folder, args.worktree);
-    // In its worktree it has that folder's settings, as a session the user starts there.
-    if (worktreePath) options = launchOptions(cli, settingsFor(worktreePath), args);
+    // A new folder has no settings of its own, so the global ones would apply: the options stay those of the start folder.
+    // Claude's own Worktree option would make a second worktree inside this one.
+    if (worktreePath && cli === 'claude') options.worktree = false;
     const runsIn = worktreePath ?? folder;
     const launched = await launcher.launch({
       mode: 'new', projectPath: runsIn, projectId, trackId, runtime: cli,
