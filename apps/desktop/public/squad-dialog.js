@@ -4,7 +4,7 @@
 // schedule dialog and uses its styles.
 //
 // Depends on globals: SQUAD_PRESETS (squad-presets.js); escapeHtml,
-// escapeAttr, harnessLabel, LAUNCH_CLIS (utils.js); loadProjects (projects-view.js).
+// escapeAttr, harnessLabel, LAUNCH_CLIS (utils.js); loadProjects (app.js).
 
 /** A CLI for each member of a preset: its own, or the one in `chosen` for its name. */
 function squadMembersHtml(presetId, chosen = {}) {
