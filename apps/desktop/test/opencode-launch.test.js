@@ -487,7 +487,7 @@ function fakeLink(steps, {
       async create(input) { steps.push(['POST', input]); await later('create'); return created ? { ok: true } : { ok: false, error: 'refused' }; },
       async setInstructions(id, folder, text) { steps.push(['PUT', id, folder, text]); await later('put'); return put ? { ok: true } : { ok: false, error: 'refused' }; },
       async choose(input) { const { waitMs, signal, ...asked } = input; steps.push(['choose', asked]); return chosen(input); },
-      async state(id, folder) { steps.push(['state', id, folder]); return now; },
+      async state(id, folder) { steps.push(['state', id, folder]); await later('state'); return now; },
       async setModel(id, folder, choice) { steps.push(['model', id, folder, choice]); return modelSet ? { ok: true } : { ok: false, error: 'not set' }; },
     },
     attach(folder) { steps.push(['attach', folder]); return `${folder}-real`; },
@@ -537,7 +537,7 @@ test('a resumed session is not created: the instructions are written again, then
 
 test('the model and the effort go in the one POST; without the tools there is no connection and no instructions', async () => {
   // Their names were checked with the service before the start (opencode-tools.js checkChoice).
-  const run = prepare({ input: { tools: false, model: 'p/m', variant: 'high', isChecked: true, deadlineMs: 9500 } });
+  const run = prepare({ input: { tools: false, model: 'p/m', variant: 'high', isChecked: true, checkedIn: '/Users/demo/.local/state', deadlineMs: 9500 } });
   assert.deepEqual(await run.result, { ok: true });
   assert.deepEqual(run.steps, ['connect', 'discover', ['POST', { id: 'ses_a', directory: '/Users/demo/app-real', model: 'p/m', variant: 'high' }]]);
 });
@@ -583,7 +583,7 @@ test('a resumed session gets its model before OpenCode opens it, and only while 
   ]);
   assert.deepEqual(run.fs.writes, [[READY, 0o600]]);
   // Checked before the start: set as it was checked.
-  const checked = prepare({ input: { isNew: false, tools: false, model: 'p/m', variant: 'high', isChecked: true, deadlineMs: 9500 } });
+  const checked = prepare({ input: { isNew: false, tools: false, model: 'p/m', variant: 'high', isChecked: true, checkedIn: '/Users/demo/.local/state', deadlineMs: 9500 } });
   assert.deepEqual(await checked.result, { ok: true });
   assert.deepEqual(checked.steps, ['connect', 'discover', ['state', 'ses_a', '/Users/demo/app-real'], ['model', 'ses_a', '/Users/demo/app-real', { model: 'p/m', variant: 'high' }]]);
   // At work, waiting for the user, or not known: it is not changed, and OpenCode does not open it.
@@ -732,3 +732,24 @@ test('a first turn with the real script: the service starts, the app creates the
   assert.deepEqual(log.at(-1).tui, ['--session', 'ses_a', '--prompt', 'Task:\nHi'], "OpenCode started at the app's signal");
 });
 
+
+test("names checked with another service than the one the script names are checked again", async () => {
+  // The app asked the service of its own state folder before the start; the session's shell has another one.
+  const run = prepare({ input: { tools: false, model: 'p/m', variant: 'high', isChecked: true, checkedIn: '/Users/demo/other-state', deadlineMs: 9500 } });
+  assert.deepEqual(await run.result, { ok: true });
+  assert.deepEqual(run.steps, ['connect', 'discover',
+    ['choose', { id: 'ses_a', directory: '/Users/demo/app-real', isNew: true, model: 'p/m', variant: 'high' }],
+    ['POST', { id: 'ses_a', directory: '/Users/demo/app-real', model: 'p/m', variant: 'high' }]]);
+});
+
+test("a resumed session's model is not set once the deadline has passed", async () => {
+  const timers = fakeTimers();
+  const run = prepare({
+    timers, input: { isNew: false, tools: false, model: 'p/m', isChecked: true, checkedIn: '/Users/demo/.local/state', deadlineMs: 9500 },
+    link: { slow: { state: () => new Promise((resolve) => { timers.setTimeout(resolve, 10_000); }) } },
+  });
+  await timers.advance(11_000);
+  assert.deepEqual(await run.result, { ok: false, error: 'it was too late to set the model' });
+  assert.equal(run.steps.some(step => step[0] === 'model'), false);
+  assert.deepEqual(run.fs.writes, []);
+});

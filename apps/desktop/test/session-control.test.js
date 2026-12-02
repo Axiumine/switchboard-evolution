@@ -79,6 +79,8 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     tail: async () => ({ messages: [] }),
     stop: async (id) => { app.exit(id); return { ok: true }; },
     agentState: () => null, // what OpenCode's service says (opencode-tools.js state); none here
+    stopEnded: () => null, // the stop of an ended session in OpenCode's service (opencode-tools.js stopEnded); none here
+    endedStops: [],
 
     open(id, state = {}) {
       live.set(id, {
@@ -192,6 +194,7 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     readTail: (id, n) => app.tail(id, n),
     stopSession: (id) => { app.stops.push(id); return app.stop(id); },
     agentState: id => app.agentState(id),
+    stopEnded: (id, folder) => { app.endedStops.push([id, folder]); return app.stopEnded(id, folder); },
     settingsFor: folder => ({ ...SETTINGS, ...settings, ...folders[folder] }),
     isCliEnabled: cli => !app.clisOff.has(cli),
     newId: () => `squad-${++ids}`,
@@ -1304,6 +1307,47 @@ test('stop_session says when it cannot be sure', async () => {
   assert.deepEqual(await stopWith(async (app) => { app.exit('child'); return { ok: false }; }), [{ ok: true, value: { stopped: true } }, 0]);
   // OpenCode's agent runs in its service: its terminal closes anyway, and that says nothing about the agent.
   assert.deepEqual(await stopWith(async (app) => { app.exit('child'); return { ok: false, unconfirmed: true, automations: 1 }; }), [unsure, 0]);
+});
+
+test("stop_session on an OpenCode session whose terminal has closed asks its service, and says stopped only when it confirms", async () => {
+  const unsure = { ok: false, error: 'Switchboard could not confirm that this session stopped.' };
+  const closedOpencode = () => {
+    const app = createSquad();
+    app.exit('child');
+    app.cached.set('child', { sessionId: 'child', runtime: 'opencode', projectPath: '/Users/demo/app' });
+    return app;
+  };
+  const cases = [
+    [() => Promise.resolve({ stopped: true, automations: 1 }), { ok: true, value: { stopped: true, automations: 1 } }],
+    [() => Promise.resolve({ stopped: false, automations: 'not checked' }), unsure],
+    [() => Promise.reject(new Error('no answer')), unsure],
+    [() => { throw new Error('not even a promise'); }, unsure],
+    [() => null, { ok: true, value: { stopped: true } }], // no service of 2.4.1 or newer: as before
+    [() => Promise.resolve(null), { ok: true, value: { stopped: true } }],
+  ];
+  for (const [stopEnded, expected] of cases) {
+    const app = closedOpencode();
+    app.stopEnded = stopEnded;
+    assert.deepEqual(await app.call('lead', 'stop_session', { sessionId: 'child' }), expected, String(stopEnded));
+    assert.deepEqual([app.endedStops, app.stops], [[['child', '/Users/demo/app']], []]);
+  }
+  // Its terminal ends while it is being stopped: the handler says 'not running', and the service is asked.
+  const app = createSquad();
+  app.live.get('child').runtime = 'opencode';
+  app.cached.set('child', { sessionId: 'child', runtime: 'opencode', projectPath: '/Users/demo/app' });
+  app.stop = async () => { app.exit('child'); return { ok: false, error: 'not running' }; };
+  app.stopEnded = () => Promise.resolve({ stopped: false, automations: 'not checked' });
+  assert.deepEqual(await app.call('lead', 'stop_session', { sessionId: 'child' }), unsure);
+  assert.deepEqual(app.endedStops, [['child', '/Users/demo/app']]);
+  // Claude's and Codex's: nothing to ask, as before.
+  for (const runtime of ['claude', 'codex']) {
+    const other = createSquad();
+    other.exit('child');
+    other.cached.set('child', { sessionId: 'child', runtime, projectPath: '/Users/demo/app' });
+    other.stopEnded = () => Promise.resolve({ stopped: false });
+    assert.deepEqual(await other.call('lead', 'stop_session', { sessionId: 'child' }), { ok: true, value: { stopped: true } }, runtime);
+    assert.deepEqual(other.endedStops, []);
+  }
 });
 
 test('stop_session passes on the automations it is told about', async () => {

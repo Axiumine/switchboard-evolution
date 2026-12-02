@@ -396,3 +396,12 @@ test('loopbackFetch refuses any other address before it connects', async () => {
     await assert.rejects(loopbackFetch(url, { method: 'GET' }), /loopback/, url);
   }
 });
+
+test("a discovery takes its caller's signal, as every request does (a Stop's deadline aborts it)", async () => {
+  const controller = new AbortController();
+  const { service, fetch } = serviceWith();
+  controller.abort();
+  await service.discover({ signal: controller.signal });
+  assert.equal(fetch.calls[0].signal, controller.signal);
+  assert.equal(fetch.calls.length, 1);
+});

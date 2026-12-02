@@ -3322,8 +3322,10 @@ const sessionControl = createSessionControl({
   liveState: id => sessionStates(activeSessions).find(session => session.sessionId === id) || null,
   readTail: readLastMessages,
   stopSession: async id => getHandler('stop-session').fn(null, id),
-  // What OpenCode's service says a session does, for the waits (opencode-tools.js).
+  // What OpenCode's service says a session does, for the waits, and the stop there of
+  // one whose terminal has closed (opencode-tools.js).
   agentState: id => opencodeTools.state(id),
+  stopEnded: (id, folder) => opencodeTools.stopEnded(id, folder),
   settingsFor: effectiveSettings,
   isCliEnabled: cli => !disabledHarnessIds().has(cli),
   newId: () => require('crypto').randomUUID(),

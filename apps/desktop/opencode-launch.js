@@ -287,7 +287,8 @@ function parseState(text) {
  * guarantee, and one in `required` does not start.
  * Each step comes only once the one before has succeeded:
  *   the connection of the folder (`tools`) → the model and effort checked against
- *   the folder's list, unless that was done before the start (`isChecked`) → for
+ *   the folder's list, unless that was done before the start with the service of
+ *   the state folder the script names (`isChecked`, `checkedIn`) → for
  *   a resumed session, while it is idle, its new model → for a new one, one POST
  *   that creates it, with its model and effort → its instructions (`tools`) → `ready`
  * Nothing is created after the deadline, which starts when the script has spoken.
@@ -296,7 +297,7 @@ function parseState(text) {
  *   signal              aborted when the session ends
  */
 async function prepareOpencodeLaunch(
-  { launchFolder, openCodeId, directory, isNew, tools, model, variant, isChecked = false, deadlineMs, signal },
+  { launchFolder, openCodeId, directory, isNew, tools, model, variant, isChecked = false, checkedIn = null, deadlineMs, signal },
   { fs: files = fs, timers, connect, realpath = fs.realpathSync },
 ) {
   // `refusal`: the sentence for whoever chose a name that the service does not have.
@@ -361,7 +362,7 @@ async function prepareOpencodeLaunch(
   if (signal?.aborted) return failed('the session ended');
   // The model and effort chosen, checked before anything is created or changed.
   if (model !== undefined || variant !== undefined) {
-    if (!isChecked) {
+    if (!isChecked || checkedIn !== state.stateHome) {
       const waitMs = Math.max(0, Math.min(CHOICE_WAIT_MS, left() - 1000));
       const chosen = await link.sessions.choose({ id: openCodeId, directory: folder, isNew, model, variant, waitMs, signal });
       if (!chosen.ok) return failed(chosen.error, chosen.refusal);
@@ -372,6 +373,7 @@ async function prepareOpencodeLaunch(
       const now = await link.sessions.state(openCodeId, folder);
       if (now !== 'idle') return failed(`the session is ${now}`);
       if (signal?.aborted) return failed('the session ended');
+      if (left() <= 0) return failed('it was too late to set the model');
       const set = await link.sessions.setModel(openCodeId, folder, { model, variant });
       if (!set.ok) return failed(set.error);
     }

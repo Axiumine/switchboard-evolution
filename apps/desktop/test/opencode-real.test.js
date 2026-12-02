@@ -155,7 +155,7 @@ async function startFakeModel(t) {
 function isolate(t, modelPort) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-real-')));
   const at = (...parts) => path.join(root, ...parts);
-  for (const dir of ['home', 'config/opencode', 'data', 'state', 'cache', 'tmp', 'app-data', 'repo', 'repo/sub']) fs.mkdirSync(at(dir), { recursive: true });
+  for (const dir of ['home', 'config/opencode', 'data', 'state', 'cache', 'tmp', 'app-data', 'repo', 'repo/sub', 'other']) fs.mkdirSync(at(dir), { recursive: true });
   fs.writeFileSync(at('config/opencode/opencode.json'), JSON.stringify({
     $schema: 'https://opencode.ai/config.json',
     autoupdate: false,
@@ -183,11 +183,14 @@ function isolate(t, modelPort) {
     TERM: 'xterm-256color', SHELL: '/bin/sh', FORCE_COLOR: '3',
     XDG_CONFIG_HOME: at('config'), XDG_DATA_HOME: at('data'), XDG_STATE_HOME: at('state'), XDG_CACHE_HOME: at('cache'),
     OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1',
+    // Only the configured models: OpenCode's own free ones would come first in its lists.
+    OPENCODE_DISABLE_FREE_MODELS: '1',
   };
   const children = new Set();
-  const opencode = (args, ms = 20_000) => spawnSync(OPENCODE, args, { env, cwd: at('repo'), encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', input: '' });
+  // OpenCode's own commands run in another folder than the sessions': a list that answered for one folder only would show.
+  const opencode = (args, ms = 20_000) => spawnSync(OPENCODE, args, { env, cwd: at('other'), encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', input: '' });
   /** What OpenCode prints, read as the launch script reads it: without colour. */
-  const said = args => spawnSync(OPENCODE, args, { env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' }, cwd: at('repo'), encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', input: '' })
+  const said = args => spawnSync(OPENCODE, args, { env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' }, cwd: at('other'), encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', input: '' })
     .stdout.replace(/\x1b\[[0-9;]*m/g, '').trim();
   t.after(async () => {
     // Each TUI is the leader of its own process group: the group goes, by its id.
@@ -260,9 +263,12 @@ function startTui(world, app, { key, folder = world.at('repo'), prompt = 'Task:\
   return { key, launchId, child, session, decided, prepared, output };
 }
 
-/** End a TUI as a closed terminal does, and let the app know. */
+/**
+ * End a TUI as a closed terminal does, and let the app know. util-linux `script`
+ * blocks SIGHUP; its end closes the TUI's terminal, as a closed window does.
+ */
 function endTui(world, app, launch) {
-  try { process.kill(-launch.child.pid, 'SIGHUP'); } catch {}
+  try { process.kill(-launch.child.pid, 'SIGKILL'); } catch {}
   world.children.delete(launch.child);
   launch.session.exited = true;
   app.tools.exited(launch.session);
@@ -272,6 +278,14 @@ function endTui(world, app, launch) {
 function serviceOf(world) {
   const { createOpencodeService } = require('../opencode-service');
   return createOpencodeService({ stateHome: world.at('state'), log: { info() {} } });
+}
+
+/** The shared service, started from another folder than the sessions' (as a user's usually is), and found. */
+async function startService(world) {
+  assert.equal(world.opencode(['service', 'start']).status, 0);
+  const service = serviceOf(world);
+  await until(async () => (await service.discover()).ok, 'the service');
+  return service;
 }
 
 /** The status records a TUI wrote, as the app reads them (cli-state.js, harnesses/opencode.js). */
@@ -408,8 +422,11 @@ test("states: each TUI's own records are its session's, and the service sees a q
   model.serverName = require('../opencode-tools').serverName(world.at('app-data'), world.env.HOME);
   const app = appSide(world);
   t.after(() => app.tools.close());
+  await startService(world);
   const quiet = startTui(world, app, { key: 'quiet' });
   model.plans.set(quiet.launchId, 'text');
+  // Created but not prompted yet, a session is idle for the service: its turn first.
+  await until(() => model.requests.some(request => request.sessionId === quiet.launchId && request.body.tools?.length), 'its first turn');
   await until(async () => (await app.tools.state('quiet')) === 'idle', 'the first one done');
   // The second asks the user a question: it waits for the answer.
   const asking = startTui(world, app, { key: 'asking' });
@@ -432,7 +449,7 @@ test('stop: a session and its subagent, which runs a command through opencode-pt
   model.serverName = require('../opencode-tools').serverName(world.at('app-data'), world.env.HOME);
   const app = appSide(world);
   t.after(() => app.tools.close());
-  const service = serviceOf(world);
+  const service = await startService(world);
   // Every permission approved by the open TUI (--auto), so the subagent's command runs.
   const main = startTui(world, app, { key: 'main', options: { dangerouslySkipPermissions: true } });
   model.plans.set(main.launchId, 'subagent');
@@ -441,8 +458,11 @@ test('stop: a session and its subagent, which runs a command through opencode-pt
   const active = async () => Object.keys((await service.request('GET', '/api/session/active')).body?.data ?? {});
   const childId = await until(async () => (await active()).find(id => id !== main.launchId && opencodeHarness.parentSessionId(id) === main.launchId),
     'the subagent runs its command', 120_000);
-  await until(() => model.requests.some(request => request.sessionId === childId && JSON.stringify(request.body).includes(model.command)), 'its command was asked for');
-  await sleep(2000); // the command runs
+  // Woken by its subagent's result, the main session must not start another one: OpenCode cannot stop that by interrupts.
+  model.plans.set(main.launchId, 'text');
+  // Its model request comes only once the command has ended: the command itself is looked for.
+  await until(() => spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout.split('\n').some(line => line.trim() === model.command), 'its command runs');
+  await sleep(2000);
   assertPtyWorks(world);
   const stopped = await app.tools.stop('main', main.session);
   assert.equal(stopped.stopped, true, JSON.stringify(stopped));
@@ -461,9 +481,7 @@ test('model and effort: a new session gets them in its one POST, a resumed one b
   model.serverName = require('../opencode-tools').serverName(world.at('app-data'), world.env.HOME);
   const app = appSide(world);
   t.after(() => app.tools.close());
-  const service = serviceOf(world);
-  assert.equal(world.opencode(['service', 'start']).status, 0);
-  await until(async () => (await service.discover()).ok, 'the service');
+  const service = await startService(world);
   const folder = world.at('repo');
   const opencodeHarness = require('../harnesses').getHarness('opencode');
   const check = (options, more = {}) => app.tools.checkChoice({ launchId: opencodeHarness.newSessionId(), projectPath: folder, isNew: true, options, shell: '/bin/sh', ...more });

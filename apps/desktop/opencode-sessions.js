@@ -13,8 +13,14 @@
 // unsent. So the names are checked against the folder's list of models first.
 // The lists of models, of pending permission requests and of forms (questions)
 // name the folder, as OpenCode's own client does, and so do the creation and
-// the instructions. The other requests about a session name none: OpenCode
-// knows where the session is.
+// the instructions: OpenCode answers those for that folder only. The other
+// requests about a session name none: the list of the sessions that run, and a
+// session's own route, answer for the whole service.
+//
+// A session's subagents are found from the sessions that run (OpenCode's active
+// list has every session that works or waits for the user), by going up each
+// one's parents: OpenCode keeps every subagent ever made, and a session's
+// history can hold hundreds of them.
 
 const INSTRUCTIONS_ENTRY = 'switchboard';
 const SESSION_ID = /^ses_[0-9A-Za-z]{1,64}$/;
@@ -27,7 +33,15 @@ const EFFORT_ALONE = 'The effort needs its model, as "provider/model".';
 // The design's sentences for a name the folder's list does not have, with at most 20 names of it.
 const MAX_NAMES = 20;
 const listed = names => (names.length ? names.slice(0, MAX_NAMES).join(', ') : 'none');
-const noModel = (model, names) => `OpenCode has no model named "${model}" for this folder. Available: ${listed(names)}.`;
+// OpenCode lists its own free models (provider `opencode`) first: the names of the provider asked for come first, then
+// the user's other providers', then OpenCode's.
+const providerOf = name => name.slice(0, name.indexOf('/'));
+const OPENCODE_PROVIDER = 'opencode';
+function byProvider(names, model) {
+  const rank = name => (providerOf(name) === providerOf(model) ? 0 : providerOf(name) === OPENCODE_PROVIDER ? 2 : 1);
+  return [...names].sort((a, b) => rank(a) - rank(b));
+}
+const noModel = (model, names) => `OpenCode has no model named "${model}" for this folder. Available: ${listed(byProvider(names, model))}.`;
 const noEffort = (model, effort, names) => `The model "${model}" has no effort named "${effort}". Available: ${listed(names)}.`;
 
 // Right after the service starts, its list of models may not be complete yet.
@@ -39,10 +53,13 @@ const STOP_LOOKS = 8;
 const STOP_SETTLE_MS = 500;
 const STOP_TIME_LIMIT_MS = 20_000;
 const STATE_TIME_LIMIT_MS = 10_000;
-// A session's subagents, at any level: more than this is not a list to trust.
-const MAX_FAMILY = 200;
-const MAX_PAGES = 20;
+// More sessions running at once, or levels of subagents, than OpenCode makes: not a list to trust.
+const MAX_RUNNING = 200;
+const MAX_DEPTH = 20;
 const NOT_CHECKED = 'not checked';
+
+/** What the service did not answer, or not in a form to trust, while the subagents are looked for. */
+class Unreadable extends Error {}
 
 /** `{ providerID, id }` from "provider/model", or null. A model's own id may have slashes too. */
 function modelOf(name) {
@@ -64,8 +81,18 @@ const isDone = status => status >= 200 && status < 300;
  *   service   opencode-service.js's
  *   timers    { setTimeout, now }, unless a test says otherwise
  */
-function createOpencodeSessions({ service, timers = { setTimeout, now: Date.now } }) {
+function createOpencodeSessions({ service, timers = { setTimeout, clearTimeout, now: Date.now } }) {
   const sleep = ms => new Promise((resolve) => { timers.setTimeout(resolve, ms); });
+  /** A wait that ends early when `signal` is aborted. */
+  const pause = (ms, signal) => new Promise((resolve) => {
+    const timer = timers.setTimeout(done, ms);
+    function done() {
+      timers.clearTimeout?.(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done);
+  });
 
   /**
    * Create a new session under `id`, in `directory`, with its model and effort
@@ -181,49 +208,44 @@ function createOpencodeSessions({ service, timers = { setTimeout, now: Date.now 
 
   // --- What a session does ---
 
-  /** The ids of the sessions whose agent runs now, or null. */
-  async function activeIds() {
-    const { status, body } = await service.request('GET', '/api/session/active');
+  /** The ids of the sessions that run now, or wait for the user, in the whole service; null when it does not say. */
+  async function activeIds(signal) {
+    const { status, body } = await service.request('GET', '/api/session/active', { signal });
     return status === 200 && isObject(body?.data) ? new Set(Object.keys(body.data)) : null;
   }
 
-  /** A session's own subagents, page by page, or null when they cannot all be read. */
-  async function childrenOf(parent, isLate) {
-    const children = [];
-    const cursors = new Set();
-    let path = `/api/session?parentID=${encodeURIComponent(parent)}`;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      if (isLate()) return null;
-      const { status, body } = await service.request('GET', path);
-      if (status !== 200 || !Array.isArray(body?.data)) return null;
-      // Only what says it is this session's: a list that ignored its filter must not reach others.
-      for (const child of body.data) if (isObject(child) && child.parentID === parent && SESSION_ID.test(String(child.id))) children.push(child.id);
-      const next = body.cursor?.next;
-      if (typeof next !== 'string' || !next) return children;
-      if (cursors.has(next)) return null;
-      cursors.add(next);
-      path = `/api/session?cursor=${encodeURIComponent(next)}`;
-    }
-    return null;
-  }
-
   /**
-   * The session and its subagents at every level, parents before their
-   * children, each once even if their links go round, or null. What `spare`
-   * says to leave is left with everything under it.
+   * Which sessions are `id`'s own or its subagents', at any level: depthOf(other)
+   * is 0 for `id`, its level under `id`, or -1 when it is not under it (no parent
+   * left, gone, going round, or under one that `spare` names). It throws
+   * Unreadable when a parent cannot be read, or the chain is longer than any.
+   * Each parent is asked once: it never changes.
    */
-  async function familyOf(id, { spare = () => false, isLate }) {
-    const family = [id];
-    for (let i = 0; i < family.length; i++) {
-      const children = await childrenOf(family[i], isLate);
-      if (!children) return null;
-      for (const child of children) {
-        if (family.includes(child) || spare(child)) continue;
-        family.push(child);
-        if (family.length > MAX_FAMILY) return null;
-      }
+  function familyWalk(id, { spare = () => false, signal, isLate }) {
+    const parents = new Map(); // session → its parent, null for a main one, undefined when it is gone
+    async function parentOf(sessionId) {
+      if (parents.has(sessionId)) return parents.get(sessionId);
+      if (isLate()) throw new Unreadable('too late');
+      const { status, body } = await service.request('GET', `/api/session/${sessionId}`, { signal });
+      let parent;
+      if (status === 404) parent = undefined;
+      else if (status === 200 && isObject(body?.data) && body.data.id === sessionId) parent = typeof body.data.parentID === 'string' ? body.data.parentID : null;
+      else throw new Unreadable(`the service answered ${status} for a session`);
+      parents.set(sessionId, parent);
+      return parent;
     }
-    return family;
+    async function depthOf(other) {
+      const seen = new Set();
+      let current = other;
+      for (let depth = 0; depth <= MAX_DEPTH; depth++) {
+        if (current === id) return depth;
+        if (typeof current !== 'string' || !SESSION_ID.test(current) || seen.has(current) || spare(current)) return -1;
+        seen.add(current);
+        current = await parentOf(current);
+      }
+      throw new Unreadable('a chain longer than any');
+    }
+    return { depthOf };
   }
 
   /** What a folder waits for the user with: its pending permission requests or forms, or null. */
@@ -245,21 +267,54 @@ function createOpencodeSessions({ service, timers = { setTimeout, now: Date.now 
   async function state(id, directory) {
     if (!SESSION_ID.test(String(id))) return 'unknown';
     const isLate = deadlineIn(STATE_TIME_LIMIT_MS);
-    const family = await familyOf(id, { isLate });
-    const active = family && await activeIds();
-    const permissions = active && await pending('/api/permission/request', directory);
+    const active = await activeIds();
+    const permissions = active && active.size <= MAX_RUNNING && await pending('/api/permission/request', directory);
     const forms = permissions && await pending('/api/form', directory);
-    if (!forms || isLate()) return 'unknown';
-    const isOurs = item => isObject(item) && family.includes(item.sessionID);
-    if (permissions.some(isOurs) || forms.some(isOurs)) return 'waiting';
-    return family.some(member => active.has(member)) ? 'working' : 'idle';
+    if (!forms) return 'unknown';
+    const walk = familyWalk(id, { isLate });
+    const isOurs = async sessionId => (await walk.depthOf(sessionId)) >= 0;
+    try {
+      for (const item of [...permissions, ...forms]) if (isObject(item) && await isOurs(item.sessionID)) return 'waiting';
+      for (const running of active) if (await isOurs(running)) return 'working';
+      return isLate() ? 'unknown' : 'idle';
+    } catch (err) {
+      if (err instanceof Unreadable) return 'unknown';
+      throw err;
+    }
   }
 
-  /** How many automations of these sessions are active in the folder's project, or 'not checked'. */
-  async function automationsOf(family, directory) {
-    const { status, body } = await service.request('GET', `/api/experimental/automation?directory=${encodeURIComponent(directory)}`);
+  /** How many automations of the session and its subagents are active in the folder's project, or 'not checked'. */
+  async function automationsOf(walk, directory, signal) {
+    if (!directory || signal?.aborted) return NOT_CHECKED;
+    const { status, body } = await service.request('GET', `/api/experimental/automation?directory=${encodeURIComponent(directory)}`, { signal });
     if (status !== 200 || !Array.isArray(body?.data)) return NOT_CHECKED;
-    return body.data.filter(automation => isObject(automation) && automation.status === 'active' && family.includes(automation.sessionID)).length;
+    let count = 0;
+    try {
+      for (const automation of body.data) {
+        if (isObject(automation) && automation.status === 'active' && (await walk.depthOf(automation.sessionID)) >= 0) count += 1;
+      }
+    } catch (err) {
+      if (err instanceof Unreadable) return NOT_CHECKED;
+      throw err;
+    }
+    return count;
+  }
+
+  /** Of the sessions that run, those of the session's family, the deepest first; null when they cannot be told. */
+  async function runningIn(walk, signal) {
+    const active = await activeIds(signal);
+    if (!active || active.size > MAX_RUNNING) return null;
+    const running = [];
+    try {
+      for (const sessionId of active) {
+        const depth = await walk.depthOf(sessionId);
+        if (depth >= 0) running.push({ sessionId, depth });
+      }
+    } catch (err) {
+      if (err instanceof Unreadable) return null;
+      throw err;
+    }
+    return running.sort((a, b) => b.depth - a.depth).map(entry => entry.sessionId);
   }
 
   /**
@@ -268,38 +323,42 @@ function createOpencodeSessions({ service, timers = { setTimeout, now: Date.now 
    * times. { stopped, automations }: stopped only when that was seen, and the
    * automations they created that are still active, or 'not checked'. Nothing
    * is deleted, and what `spare` names is not stopped (a session Switchboard
-   * started, and what runs under it).
+   * started, and what runs under it). Once `signal` is aborted, nothing more is
+   * asked, and the stop is not confirmed.
    */
-  async function stop(id, directory, { spare } = {}) {
+  async function stop(id, directory, { spare, signal } = {}) {
     if (!SESSION_ID.test(String(id))) return { stopped: false, automations: NOT_CHECKED };
-    const isLate = deadlineIn(STOP_TIME_LIMIT_MS);
-    let family = [id];
+    const isLimit = deadlineIn(STOP_TIME_LIMIT_MS);
+    const isLate = () => !!signal?.aborted || isLimit();
+    const walk = familyWalk(id, { spare, signal, isLate });
     let hasInterrupted = false;
+    let isReadable = true;
     let quietLooks = 0;
     let stopped = false;
-    for (let look = 0; look < STOP_LOOKS && !stopped; look++) {
-      const found = await familyOf(id, { spare, isLate });
-      const active = found && await activeIds();
-      if (!active || isLate()) break;
-      family = found;
-      const running = family.filter(member => active.has(member));
+    for (let look = 0; look < STOP_LOOKS && !stopped && !isLate(); look++) {
+      const running = await runningIn(walk, signal);
+      if (!running || isLate()) {
+        isReadable = !!running;
+        break;
+      }
       if (!running.length) {
         quietLooks += 1;
         stopped = !hasInterrupted || quietLooks >= 2;
       } else {
         quietLooks = 0;
         hasInterrupted = true;
-        if (!(await interruptAll(running.reverse()))) break;
+        if (!(await interruptAll(running, signal))) break;
       }
-      if (!stopped && look < STOP_LOOKS - 1) await sleep(STOP_SETTLE_MS);
+      if (!stopped && look < STOP_LOOKS - 1) await pause(STOP_SETTLE_MS, signal);
     }
-    return { stopped, automations: await automationsOf(family, directory) };
+    if (isLate()) return { stopped: false, automations: NOT_CHECKED };
+    return { stopped, automations: isReadable ? await automationsOf(walk, directory, signal) : NOT_CHECKED };
   }
 
   /** Interrupt each; a session that is gone is not running. False when one cannot be. */
-  async function interruptAll(ids) {
+  async function interruptAll(ids, signal) {
     for (const member of ids) {
-      const { status } = await service.request('POST', `/api/session/${member}/interrupt`);
+      const { status } = await service.request('POST', `/api/session/${member}/interrupt`, { signal });
       if (status !== 200 && status !== 404) return false;
     }
     return true;

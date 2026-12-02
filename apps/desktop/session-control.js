@@ -126,6 +126,9 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *   agentState(id)          what OpenCode's service says a live session does, for the
  *                           waits: a promise of 'working', 'waiting', 'idle', 'unknown'
  *                           or null, or null at once for a session it does not cover
+ *   stopEnded(id, folder)   the stop in OpenCode's service of a session whose terminal has
+ *                           closed: a promise of { stopped, automations } or null, or null
+ *                           at once where there is no service to ask (stopped as before)
  *   settingsFor(folder)     the settings that apply in a folder (effectiveSettings),
  *                           with agentSessions and its three limits
  *   isCliEnabled(cli)       whether a CLI ('claude', 'codex', 'opencode') is turned
@@ -146,7 +149,7 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *                           the start of the app
  */
 function createSessionControl({
-  launcher, db, projects, liveState, liveStates, readTail, stopSession, agentState, settingsFor, isCliEnabled, newId, log,
+  launcher, db, projects, liveState, liveStates, readTail, stopSession, agentState, stopEnded = () => null, settingsFor, isCliEnabled, newId, log,
   setTimer, clearTimer,
 }) {
   const live = createLiveSessions({ liveState, agentState, setTimer, clearTimer });
@@ -459,15 +462,38 @@ function createSessionControl({
     }
   }
 
+  /**
+   * A session whose terminal has closed. An OpenCode agent may go on in
+   * OpenCode's service: it is stopped there as the Stop button does (R83), and
+   * stopped only if the service confirms it. Where there is no service to ask,
+   * and for the other CLIs, it is over.
+   */
+  async function stopEndedOne(id) {
+    const { runtime, projectPath } = rowOf(id);
+    if (runtime !== 'opencode') return { stopped: true };
+    let result;
+    try {
+      result = await stopEnded(id, projectPath);
+    } catch (err) {
+      log.error('[session-control] could not stop a session in its service', err);
+      refuse(STOP_NOT_CONFIRMED);
+    }
+    if (!result) return { stopped: true };
+    if (!result.stopped) refuse(STOP_NOT_CONFIRMED);
+    return { stopped: true, automations: result.automations };
+  }
+
   async function stopOne(caller, args) {
     const id = reachableId(caller, args.sessionId);
     // Never true for the caller itself: launchersOf leaves the session out.
     if (!launchersOf(id).includes(caller.id)) refuse(NOT_YOURS_TO_STOP);
-    if (!live.isRunning(id)) return { stopped: true };
+    if (!live.isRunning(id)) return stopEndedOne(id);
     const session = live.follow(id); // its id may change while it stops
     try {
       const { ok, automations, unconfirmed } = await tryToStop(id);
       if (!ok && (unconfirmed || live.isRunning(session.id))) refuse(STOP_NOT_CONFIRMED);
+      // Its terminal closed before this stop could close it: as for one that had.
+      if (!ok) return stopEndedOne(session.id);
       return automations === undefined ? { stopped: true } : { stopped: true, automations };
     } finally {
       session.release();

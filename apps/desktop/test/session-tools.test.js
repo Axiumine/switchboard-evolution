@@ -2727,7 +2727,9 @@ inApp("an OpenCode session that another one starts is checked again before the a
   const launchFolder = new RegExp(`'(${launchDir}/[0-9a-f-]{36})'`).exec(command)[1];
   fs.writeFileSync(path.join(launchFolder, 'state'), `${path.join(world.home, '.local', 'state')}\nunstarted\n`);
   await world.until(() => attention(child.sessionId).length > 0, 'the attention');
-  assert.deepEqual(attention(child.sessionId), [['terminal-notification', [child.sessionId, sentence, 'attention']]]);
+  // It runs on: the sentence says so, not that it cannot start.
+  const runsOn = `The folder ${folders.app} or a folder above it has OpenCode settings, or they could not be checked, so this session runs on without Switchboard's tools.`;
+  assert.deepEqual(attention(child.sessionId), [['terminal-notification', [child.sessionId, runsOn, 'attention']]]);
   assert.equal(session._needsAttention, true);
   assert.deepEqual([session.opencode.tools, session.opencode.folders], [false, []], 'no tools, no folder connected');
   assert.equal(terminals.at(-1).kills, 0, 'it is not ended');

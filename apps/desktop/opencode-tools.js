@@ -46,7 +46,7 @@ const path = require('path');
 const { SERVER_NAME } = require('./session-mcp-config');
 const { INSTRUCTIONS } = require('./session-control-tools');
 const { createOpencodeService, isRecentVersion } = require('./opencode-service');
-const { createOpencodeSessions, SESSION_ID } = require('./opencode-sessions');
+const { createOpencodeSessions, SESSION_ID, NOT_CHECKED } = require('./opencode-sessions');
 const { createOpencodeCaller } = require('./opencode-caller');
 const { createOpencodeMcpHost } = require('./opencode-mcp-host');
 const { opencodeSettingsError } = require('./protected-launch');
@@ -57,6 +57,10 @@ const {
 
 const NOT_STARTED = 'Switchboard could not set the model for this OpenCode session, so it was not started.';
 const NEED_VERSION = "Switchboard's tools need OpenCode 2.4.1 or newer.";
+// A session that may run already is never ended for its folder's settings (R82): it goes on there without the tools.
+const runsOnWithoutTools = folder => `The folder ${folder} or a folder above it has OpenCode settings, or they could not be checked, so this session runs on without Switchboard's tools.`;
+// One deadline for a Stop, under the phone's 20 s: then its requests are aborted, and the terminal closes.
+const STOP_DEADLINE_MS = 15_000;
 const MOVE_TIME_LIMIT_MS = 30_000;
 // How long a session resumed with the tools off looks for its service, to take its old text away.
 const TAKE_AWAY_EVERY_MS = 500;
@@ -106,6 +110,7 @@ function createOpencodeTools({
   const launchDir = path.join(dataDir, 'opencode-launch');
   const defaultStateHome = path.isAbsolute(env.XDG_STATE_HOME || '') ? env.XDG_STATE_HOME : path.join(home, '.local', 'state');
   const links = new Map(); // state folder → { service, sessions, host, isTold }
+  const stateHomes = new Map(); // OpenCode id → where its launch script said its service is, for a stop after its end
   let isClosed = false;
   let holders = 0;
 
@@ -215,7 +220,7 @@ function createOpencodeTools({
   async function attachLater(session, own) {
     // After the preparation the session may run already: a refusal never ends it.
     if (recheck(session, own)) {
-      askAttention(session, own, own.refused);
+      askAttention(session, own, runsOnWithoutTools(session.projectPath));
       return;
     }
     const link = linkFor(own.stateHome);
@@ -318,9 +323,10 @@ function createOpencodeTools({
    * The model and effort chosen for a start, checked with the service before
    * the process starts, when one runs: null when none was chosen (nothing is
    * asked), { error } to refuse the start with, or { model, variant,
-   * isChecked } for plan. An effort alone gets the session's model, or the
-   * folder's for a new one. When the service cannot answer yet, the
-   * preparation checks them (isChecked false). A resumed session must be idle.
+   * isChecked, stateHome } for plan, `stateHome` being the folder of the service
+   * that was asked. An effort alone gets the session's model, or the folder's
+   * for a new one. When the service cannot answer yet, the preparation checks
+   * them (isChecked false). A resumed session must be idle.
    * A session that another one asked for is refused first for its folder's
    * OpenCode settings, before any request names the folder.
    */
@@ -339,7 +345,7 @@ function createOpencodeTools({
     const chosen = await link.sessions.choose({ id: launchId, directory, isNew, model, variant });
     if (!chosen.ok) return chosen.refusal ? { error: chosen.refusal } : unchecked;
     if (!isNew && await link.sessions.state(launchId, directory) !== 'idle') return { error: NOT_STARTED };
-    return { model: chosen.model, variant: chosen.variant, isChecked: true };
+    return { model: chosen.model, variant: chosen.variant, isChecked: true, stateHome: defaultStateHome };
   }
 
   /**
@@ -357,7 +363,8 @@ function createOpencodeTools({
     // Only main.js sets `launch`, for a session that another one asked for.
     const isProtected = !!options?.launch;
     const decided = {
-      openCodeId: launchId, isNew, tools, canHaveTools, mode, model, variant, isChecked: !!choice?.isChecked, script: null, launchFolder: null, isProtected,
+      openCodeId: launchId, isNew, tools, canHaveTools, mode, model, variant, isChecked: !!choice?.isChecked,
+      checkedIn: choice?.isChecked ? choice.stateHome ?? null : null, script: null, launchFolder: null, isProtected,
     };
     if (!tools && mode === 'optional') return decided;
     // An effort alone is for a model: a new session's would be the folder's, which the service did not give.
@@ -383,6 +390,7 @@ function createOpencodeTools({
   /** What the launch prepares through, once the script has said where the service is. */
   function connectFor(session, own, stateHome) {
     own.stateHome = stateHome;
+    stateHomes.set(own.openCodeId, stateHome);
     // herdr-core keeps it, for the next start of the app.
     try { session.pty?.relabel?.({ opencodeState: stateHome }); } catch {}
     const link = linkFor(stateHome);
@@ -429,7 +437,7 @@ function createOpencodeTools({
     }
     const done = prepare({
       launchFolder: decided.launchFolder, openCodeId: decided.openCodeId, directory: session.projectPath,
-      isNew: decided.isNew, tools: decided.tools, model: decided.model, variant: decided.variant, isChecked: decided.isChecked,
+      isNew: decided.isNew, tools: decided.tools, model: decided.model, variant: decided.variant, isChecked: decided.isChecked, checkedIn: decided.checkedIn,
       deadlineMs: decided.mode === 'required' ? REQUIRED_DEADLINE_MS : OPTIONAL_DEADLINE_MS, signal: own.ended.signal,
     }, { timers, realpath, connect: stateHome => connectFor(session, own, stateHome) }).then((result) => {
       if (own.refused) {
@@ -457,9 +465,10 @@ function createOpencodeTools({
   /** Does the app ask the service about this session now? Not without a service registered: the TUI then runs its own. */
   const asksService = own => usesService(own) && hasRegistration(own.stateHome);
 
-  /** An answer the service could not give, when its registration went meanwhile. */
-  async function withoutService(link, answer) {
-    return (await link.service.discover()).reason === 'missing' ? null : answer;
+  /** An answer the service could not give, when its registration went meanwhile, or its process ended. */
+  async function withoutService(link, answer, signal) {
+    const { reason } = await link.service.discover({ signal });
+    return reason === 'missing' || reason === 'gone' ? null : answer;
   }
 
   /**
@@ -477,28 +486,58 @@ function createOpencodeTools({
       .then(now => (now === 'unknown' ? withoutService(link, now) : now));
   }
 
+  /** Another open session of the app has this OpenCode id: one started with start_session, never stopped with another. */
+  const isOtherOpen = (id, session) => [...sessions.values()].some(other => other !== session && isOpen(other) && other.opencode?.openCodeId === id);
+
   /**
-   * Stop a session's agent and its subagents in the service, before its
-   * terminal closes: closing the TUI does not stop them. For any OpenCode
-   * session the app opened, with the tools or not (the user asked for it),
-   * where a service can have it: not on Windows or with its own server, not
-   * one refused for its folder's OpenCode settings, and only under an id of
-   * OpenCode's. A promise of { stopped, automations } (opencode-sessions.js),
-   * or of null when no service of 2.4.1 or newer answers; null at once when
-   * none is registered. With null its terminal alone stops it, as before.
-   * Another session of the app, one started with start_session, is never
-   * stopped with it.
+   * Stop a session's agent and its subagents in the service of `stateHome`,
+   * with one deadline that aborts what is pending. A promise of { stopped,
+   * automations } (opencode-sessions.js), or of null when that service is not
+   * there (its registration is missing, or its process has ended: so have its
+   * agents) or is older than 2.4.1: then the terminal alone, as before. Null at
+   * once when none is registered. Any other failure, a living service that does
+   * not answer included, is a stop that is not confirmed.
+   */
+  function stopThere(stateHome, openCodeId, folder, spare) {
+    if (!hasRegistration(stateHome)) return null;
+    const link = linkFor(stateHome);
+    const deadline = new AbortController();
+    const timer = timers.setTimeout(() => deadline.abort(), STOP_DEADLINE_MS);
+    const notConfirmed = { stopped: false, automations: NOT_CHECKED };
+    const stopping = async () => {
+      const found = await link.service.discover({ signal: deadline.signal });
+      if (deadline.signal.aborted) return notConfirmed;
+      if (!found.ok) return found.reason === 'missing' || found.reason === 'gone' ? null : notConfirmed;
+      if (!isRecentVersion(found.version)) return null;
+      const result = await link.sessions.stop(openCodeId, folder, { spare, signal: deadline.signal });
+      return result.stopped || deadline.signal.aborted ? result : withoutService(link, result, deadline.signal);
+    };
+    return stopping().finally(() => timers.clearTimeout(timer));
+  }
+
+  /**
+   * The Stop of an open OpenCode session, its terminal closed afterwards: for
+   * any session the app opened, with the tools or not (the user asked for it),
+   * where a service can have it: not on Windows or with its own server, not one
+   * refused for its folder's OpenCode settings, and only under an id of
+   * OpenCode's. null at once for any other, whose terminal alone stops it.
    */
   function stop(key, session) {
     const own = session?.opencode;
-    if (!own?.canHaveTools || own.refused || !SESSION_ID.test(String(own.openCodeId)) || !hasRegistration(own.stateHome)) return null;
-    const link = linkFor(own.stateHome);
-    const spare = id => [...sessions.values()].some(other => other !== session && isOpen(other) && other.opencode?.openCodeId === id);
-    return link.service.discover().then((found) => {
-      if (!found.ok || !isRecentVersion(found.version)) return null;
-      return link.sessions.stop(own.openCodeId, folderOf(session), { spare })
-        .then(result => (result.stopped ? result : withoutService(link, result)));
-    });
+    if (!own?.canHaveTools || own.refused || !SESSION_ID.test(String(own.openCodeId))) return null;
+    return stopThere(own.stateHome, own.openCodeId, folderOf(session), id => isOtherOpen(id, session));
+  }
+
+  /**
+   * stop_session on a session whose terminal has already closed: its agent may
+   * still work in the service. The same stop, by its id, in the service its
+   * launch script named (or the default one). null at once where there can be
+   * none of 2.4.1 or newer to ask: today's answer then holds.
+   */
+  function stopEnded(openCodeId, folder) {
+    if (platform === 'win32' || !SESSION_ID.test(String(openCodeId))) return null;
+    const directory = folder ? realOrNull(folder) ?? folder : null;
+    return stopThere(stateHomes.get(openCodeId) ?? defaultStateHome, openCodeId, directory, id => isOtherOpen(id, null));
   }
 
   // --- Afterwards ---
@@ -507,6 +546,7 @@ function createOpencodeTools({
   function adopted(key, session, labels = {}) {
     const stateHome = path.isAbsolute(String(labels.opencodeState || '')) ? labels.opencodeState : defaultStateHome;
     const own = makeOwn(key, session.pendingLaunch?.tag || key, { stateHome });
+    stateHomes.set(own.openCodeId, stateHome);
     session.opencode = own;
     if (own.canHaveTools && settingsFor(session.projectPath).agentSessions) {
       giveTools(own);
@@ -566,7 +606,7 @@ function createOpencodeTools({
     if (refused) {
       own.refusedFolders.add(real);
       log.info(`[opencode] ${own.key}: the folder it moved to is not connected: ${refused}`);
-      askAttention(session, own, refused);
+      askAttention(session, own, runsOnWithoutTools(directory));
       return;
     }
     own.isMoving = true;
@@ -609,8 +649,8 @@ function createOpencodeTools({
   }
 
   return {
-    checkChoice, plan, command, discard, started, adopted, exited, rekey, settingsChanged, checkMoves, removeOldLaunches, close, state, stop,
+    checkChoice, plan, command, discard, started, adopted, exited, rekey, settingsChanged, checkMoves, removeOldLaunches, close, state, stop, stopEnded,
   };
 }
 
-module.exports = { createOpencodeTools, serverName, instructionsFor, NOT_STARTED, NEED_VERSION };
+module.exports = { createOpencodeTools, serverName, instructionsFor, NOT_STARTED, NEED_VERSION, STOP_DEADLINE_MS };

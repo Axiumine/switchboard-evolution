@@ -133,7 +133,7 @@ function readRegistration(fs, file, uid) {
 /**
  * The service registered in `<stateHome>/opencode/service.json`. `stateHome`
  * is the session shell's XDG_STATE_HOME, or ~/.local/state.
- *   discover()            reads the registration again and asks /api/info: resolves
+ *   discover({ signal }) reads the registration again and asks /api/info: resolves
  *                         { ok: true, id, version, url } or { ok: false, reason }
  *   request(method, path, { directory, body, signal })
  *                         resolves { status, body } (body parsed, or null); status 0 when
@@ -179,12 +179,12 @@ function createOpencodeService({
     return { ok: false, reason };
   }
 
-  async function discover() {
+  async function discover({ signal } = {}) {
     const read = readRegistration(fs, file, uid);
     if (!read.ok) return lost(read.reason);
     const candidate = read.service;
     if (!isAlive(candidate.pid)) return lost('gone');
-    const { status, body } = await ask(candidate, 'GET', '/api/info');
+    const { status, body } = await ask(candidate, 'GET', '/api/info', { signal });
     if (status === 503) return lost('starting');
     if (status === 401) return lost('refused');
     if (status !== 200) return lost('unreachable');

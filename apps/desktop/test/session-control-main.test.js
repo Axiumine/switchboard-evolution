@@ -766,7 +766,7 @@ function onWholeApp(body) {
 test('the core gets the app\'s own functions', () => {
   onWholeApp(`
     assert.deepEqual(Object.keys(deps).sort(), ['agentState', 'db', 'isCliEnabled', 'launcher', 'liveState', 'liveStates', 'log', 'newId',
-      'projects', 'readTail', 'settingsFor', 'stopSession']);
+      'projects', 'readTail', 'settingsFor', 'stopEnded', 'stopSession']);
     assert.equal(deps.launcher, app.read('sessionLauncher'));
     assert.equal(deps.db, db);
     assert.equal(deps.log, app.log);
@@ -904,6 +904,11 @@ test("the core asks OpenCode's service what a session does, through opencode-too
     assert.equal(await deps.agentState('oc'), 'working');
     assert.equal(deps.agentState('claude'), null);
     assert.deepEqual(asked, ['oc', 'claude']);
+    // A session whose terminal has closed is stopped in the service by its id (R83).
+    const ended = [];
+    tools.stopEnded = (id, folder) => { ended.push([id, folder]); return Promise.resolve({ stopped: true, automations: 0 }); };
+    assert.deepEqual(plain(await deps.stopEnded('ses_x', folders.app)), { stopped: true, automations: 0 });
+    assert.deepEqual(ended, [['ses_x', folders.app]]);
     assert.deepEqual(app.errors, []);
   `);
 });
