@@ -19,12 +19,10 @@ import {
 } from '@codemirror/view';
 import { EditorState, Compartment } from '@codemirror/state';
 import { defaultKeymap, standardKeymap, indentWithTab, history, historyKeymap } from '@codemirror/commands';
-import { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldGutter, foldKeymap } from '@codemirror/language';
+import { indentOnInput, bracketMatching, foldGutter, foldKeymap } from '@codemirror/language';
 import { highlightSelectionMatches } from '@codemirror/search';
 import { closeBrackets, closeBracketsKeymap, autocompletion, completeAnyWord, completeFromList, acceptCompletion } from '@codemirror/autocomplete';
 import { MergeView, unifiedMergeView } from '@codemirror/merge';
-import { dracula } from '@ddietr/codemirror-themes/theme/dracula';
-import { tags } from '@lezer/highlight';
 import {
   getLanguageExt, markdownSupport, languageName, languageNameField, languageCompartment, CODE_LANGUAGES,
 } from './languages.mjs';
@@ -43,20 +41,8 @@ import { languageServerSupport } from './lsp-hook.mjs';
 import { formatKeymap } from './format.mjs';
 import { syntaxLint, syntaxLintCompartment } from './syntax-lint.mjs';
 import { statusBar } from './status-bar.mjs';
+import { themeExtensions } from './theme.mjs';
 import { editorContextMenu } from './context-menu.mjs';
-
-const markdownExtras = HighlightStyle.define([
-  { tag: tags.monospace, color: '#8BE9FD' },
-]);
-
-const appThemePatch = EditorView.theme({
-  '&': { height: '100%', fontSize: '12.5px' },
-  '.cm-content': { padding: '20px 8px' },
-  '.cm-scroller': {
-    scrollbarWidth: 'thin',
-    scrollbarColor: 'rgba(255,255,255,0.08) transparent',
-  },
-}, { dark: true });
 
 // A read-only viewer's text takes the focus (CodeMirror leaves it not
 // focusable), so that after a click in it the keys work there, and copying
@@ -173,9 +159,7 @@ function editorExtensions({
     frameKeys,
     editorContextMenu,
     withStatusBar ? statusBar : [],
-    dracula,
-    syntaxHighlighting(markdownExtras),
-    appThemePatch,
+    themeExtensions(),
     wrapCompartment.of(wrap ? EditorView.lineWrapping : []),
   ];
   if (readOnly) {

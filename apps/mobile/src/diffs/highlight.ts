@@ -2,7 +2,8 @@
 // pull requests' Files changed and the review threads' hunks) shows its code
 // as the file editor does, as the desktop's gitDiffCodeLines does
 // (project-git-view.js, with highlightCodeLines in public/editor/languages.mjs).
-// The file's language parses it and Dracula, the editor's theme, colours it.
+// The file's language parses it and the editor's colours it: Dracula, or the
+// app theme's (editorPalette of app-themes.js).
 //
 // The parsers are Lezer's, the ones CodeMirror's languages are made of, without
 // CodeMirror: the editor's page (scripts/editor-page/page.js) has the same
@@ -32,6 +33,9 @@ import { parser as pythonParser } from '@lezer/python';
 import { parser as rustParser } from '@lezer/rust';
 import { parser as xmlParser } from '@lezer/xml';
 import { parser as yamlParser } from '@lezer/yaml';
+
+import { editorLook } from '@/app-theme/active';
+import { lezerTags, type CodeRule } from '@/shared/vendor/app-themes';
 
 /** How a piece of code looks: a React Native text style. */
 export type CodeStyle = {
@@ -124,15 +128,17 @@ function codeBlockParser(info: string): Parser | null {
 // rule. (Its typeName rule also sets a colour as the font style, which a
 // browser ignores: so does this.)
 
-/** The colour of code no rule colours: Dracula's foreground. */
-export const CODE_COLOR = '#F8F8F2';
+/** The colour of code no rule colours: Dracula's foreground, or the app theme's. */
+export const CODE_COLOR = editorLook?.foreground ?? '#F8F8F2';
 
 const DRACULA = {
   keyword: '#FF79C6', variable: '#F8F8F2', function: '#50FA7B', string: '#F1FA8C', constant: '#BD93F9',
   type: '#8BE9FD', class: '#8BE9FD', number: '#BD93F9', comment: '#6272A4', heading: '#BD93F9', invalid: '#FF5555', regexp: '#F1FA8C',
 };
 
-const RULES: { tag: Tag | Tag[]; style: CodeStyle }[] = [
+type Rule = { tag: Tag | Tag[]; style: CodeStyle };
+
+const DRACULA_RULES: Rule[] = [
   { tag: t.keyword, style: { color: DRACULA.keyword } },
   { tag: [t.name, t.deleted, t.character, t.macroName], style: { color: DRACULA.variable } },
   { tag: [t.propertyName], style: { color: DRACULA.function } },
@@ -154,6 +160,14 @@ const RULES: { tag: Tag | Tag[]; style: CodeStyle }[] = [
   { tag: t.invalid, style: { color: DRACULA.invalid } },
   { tag: t.strikethrough, style: { textDecorationLine: 'line-through' } },
 ];
+
+/** An app theme's rules, as React Native text styles. */
+const themeRules = (rules: readonly CodeRule[]): Rule[] => rules.map(({ tags, style: { textDecoration, ...style } }) => ({
+  tag: lezerTags<Tag>(tags, t),
+  style: (textDecoration ? { ...style, textDecorationLine: textDecoration } : style) as CodeStyle,
+}));
+
+const RULES = editorLook ? themeRules(editorLook.rules) : DRACULA_RULES;
 
 // Each rule's class is its index; a piece with several tags has their classes, space-separated.
 const highlighter = tagHighlighter(RULES.map((rule, i) => ({ tag: rule.tag, class: String(i) })));

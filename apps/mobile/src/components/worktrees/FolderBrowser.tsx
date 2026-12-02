@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { request, useConnection } from '@/store/connection';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 import { MONO } from '@/components/form';
 
 type Listing = { path: string; parent: string | null; folders: { name: string; path: string }[]; error?: string };
@@ -65,6 +65,6 @@ const styles = StyleSheet.create({
   footer: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   hiddenLabel: { color: colors.textDim, fontSize: 13 },
   flex: { flex: 1 },
-  pick: { backgroundColor: colors.accent, borderRadius: 8, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  pickText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  pick: { backgroundColor: chrome.button.background, borderRadius: 8, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, ...chrome.button.frame },
+  pickText: { color: chrome.button.text, fontSize: 14, fontWeight: '600' },
 });

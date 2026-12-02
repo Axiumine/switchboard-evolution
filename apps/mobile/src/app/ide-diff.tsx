@@ -65,7 +65,7 @@ export default function IdeDiffScreen() {
               <Text style={styles.buttonText}>Reject</Text>
             </Pressable>
             <Pressable onPress={() => answer('accept')} disabled={answering} style={[styles.button, styles.accept]} accessibilityRole="button">
-              <Text style={styles.buttonText}>Accept</Text>
+              <Text style={[styles.buttonText, styles.acceptText]}>Accept</Text>
             </Pressable>
           </View>
         </>
@@ -86,4 +86,5 @@ const styles = StyleSheet.create({
   reject: { backgroundColor: 'rgba(224,108,117,0.25)' },
   accept: { backgroundColor: colors.running },
   buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  acceptText: { color: colors.onRunning },
 });

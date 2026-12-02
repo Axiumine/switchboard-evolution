@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
+import { paint } from '@/app-theme/active';
 import { donutPaths, formatPercent, type Slice } from '@/shared/vendor/usage-chart';
 import { colors, spacing } from '@/theme';
 
@@ -57,7 +58,7 @@ export function UsageDonut<O>({
             <Path
               key={key}
               d={d}
-              fill={byKey.get(key)?.color}
+              fill={paint(byKey.get(key)?.color ?? '')}
               opacity={active && active !== key ? 0.35 : 1}
               onPress={() => point(key)}
             />
@@ -83,7 +84,7 @@ export function UsageDonut<O>({
                 accessibilityLabel={`${slice.label}, ${format(shown(slice))}, ${share(shown(slice))}${shared ? ', part of it shared with another project' : ''}`}
                 style={({ pressed }) => [styles.row, active === slice.key && styles.rowActive, dim && styles.rowDim, pressed && styles.pressed]}
               >
-                <View style={[styles.dot, { backgroundColor: slice.color }]} />
+                <View style={[styles.dot, { backgroundColor: paint(slice.color) }]} />
                 {rows ? <Ionicons name={isOpen ? 'chevron-down' : 'chevron-forward'} size={11} color={colors.textFaint} /> : null}
                 <Text style={styles.name} numberOfLines={1}>
                   {slice.label}

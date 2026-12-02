@@ -25,6 +25,7 @@ const computer: ComputerInfo = {
 
 const global: GlobalSettingsInfo = {
   values: {
+    appTheme: 'switchboard',
     disabledHarnesses: [],
     permissionMode: null,
     worktree: false,
@@ -35,7 +36,6 @@ const global: GlobalSettingsInfo = {
     codexApproval: '',
     codexModel: '',
     preLaunchCmd: '',
-    terminalTheme: 'switchboard',
     accentColor: '#8088ff',
     shellProfile: 'auto',
     visibleSessionCount: 5,
@@ -144,8 +144,14 @@ describe('searching the phone\'s settings', () => {
 
   it('gives the title matches first, then the description matches, each once', () => {
     const found = searchSettings(rows, 'terminal');
-    expect(found.titles.map((e) => e.id)).toEqual(['terminalTheme', 'terminalEngine']);
-    expect(found.descriptions.map((e) => e.id)).toEqual(['shellProfile']);
+    expect(found.titles.map((e) => e.id)).toEqual(['terminalEngine']);
+    expect(found.descriptions.map((e) => e.id)).toEqual(['appTheme', 'shellProfile']);
+  });
+
+  it('leaves out the accent color under a theme that has its own', () => {
+    expect(searchSettings(rows, 'accent').titles.map((e) => e.id)).toEqual(['accentColor']);
+    const themed = { ...all, global: { ...all.global!, values: { ...all.global!.values, appTheme: 'dracula' } } };
+    expect(searchSettings(settingsEntries(tabs, themed), 'accent').titles).toEqual([]);
   });
 
   it('finds the phone\'s own rows too', () => {

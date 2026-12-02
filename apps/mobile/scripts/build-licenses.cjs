@@ -128,6 +128,13 @@ function extras() {
       'standard-navigation@0.0.5': mit('Copyright (c) 2026 React Navigation Contributors'),
     },
     copied: [
+      // The colours of the app themes (app-theme-data.js).
+      {
+        name: 'Colour themes',
+        license: 'MIT',
+        url: 'https://github.com/vivi7/switchboard-evolution/blob/master/packages/shared/THEME-LICENSES.md',
+        text: require(path.join(root, '..', '..', 'packages', 'shared', 'app-theme-data.js')).LICENSE_NOTICES,
+      },
       { name: 'Lucide', license: 'ISC AND MIT', url: 'https://lucide.dev', text: read(desktopScripts, 'licenses', 'Lucide.txt') },
       { name: 'Adwaita Mono', license: 'OFL-1.1', url: 'https://fontsource.org/fonts/adwaita-mono', text: read(root, 'licenses', 'OFL-AdwaitaMono.txt') },
       // From https://github.com/ionic-team/ionicons/blob/main/LICENSE: the font of @expo/vector-icons.

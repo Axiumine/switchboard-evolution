@@ -2,7 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Image } from 'expo-image';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { colors, spacing } from '@/theme';
+import { colors, fixed, spacing } from '@/theme';
 import type { AttachmentItem, Attachments } from './useAttachments';
 
 const SIZE = 68;
@@ -24,20 +24,20 @@ function Thumbnail({ item, onRetry, onRemove }: { item: AttachmentItem; onRetry:
         <View style={[styles.overlay, styles.dim]}><ActivityIndicator color={colors.text} /></View>
       ) : null}
       {item.state === 'done' ? (
-        <View style={styles.check}><Ionicons name="checkmark" size={12} color="#fff" /></View>
+        <View style={styles.check}><Ionicons name="checkmark" size={12} color={colors.onRunning} /></View>
       ) : null}
       {item.state === 'failed' ? (
         item.retryable === false ? (
           <View style={[styles.overlay, styles.failed]}><Text style={styles.failedText}>{item.error}</Text></View>
         ) : (
           <Pressable onPress={onRetry} style={[styles.overlay, styles.failed]} accessibilityRole="button" accessibilityLabel={`Retry ${item.name}`}>
-            <Ionicons name="refresh" size={20} color="#fff" />
+            <Ionicons name="refresh" size={20} color={fixed.white} />
             <Text style={styles.failedText}>Retry</Text>
           </Pressable>
         )
       ) : null}
       <Pressable onPress={onRemove} hitSlop={11} style={styles.remove} accessibilityRole="button" accessibilityLabel={`Remove ${item.name}`}>
-        <Ionicons name="close" size={14} color="#fff" />
+        <Ionicons name="close" size={14} color={fixed.white} />
       </Pressable>
     </View>
   );
@@ -68,8 +68,8 @@ const styles = StyleSheet.create({
   overlay: { ...StyleSheet.absoluteFill, borderRadius: 12, alignItems: 'center', justifyContent: 'center', padding: 4 },
   dim: { backgroundColor: 'rgba(17,17,24,0.55)' },
   failed: { backgroundColor: 'rgba(224,108,117,0.75)' },
-  failedText: { color: '#fff', fontSize: 11, fontWeight: '700', textAlign: 'center' },
+  failedText: { color: fixed.white, fontSize: 11, fontWeight: '700', textAlign: 'center' },
   check: { position: 'absolute', left: 4, bottom: 4, width: 18, height: 18, borderRadius: 9, backgroundColor: colors.running, alignItems: 'center', justifyContent: 'center' },
-  remove: { position: 'absolute', top: -6, right: -6, width: 22, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.75)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)', alignItems: 'center', justifyContent: 'center' },
+  remove: { position: 'absolute', top: -6, right: -6, width: 22, height: 22, borderRadius: 11, backgroundColor: fixed.scrim, borderWidth: 1, borderColor: fixed.scrimBorder, alignItems: 'center', justifyContent: 'center' },
   hint: { color: colors.textDim, fontSize: 12, paddingHorizontal: spacing.md, paddingBottom: spacing.xs },
 });

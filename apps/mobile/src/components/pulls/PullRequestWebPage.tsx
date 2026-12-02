@@ -6,7 +6,7 @@ import { BackHandler, Platform, Pressable, StyleSheet, Text, View } from 'react-
 import { WebView as RNWebView, type WebViewNavigation, type WebViewProps } from 'react-native-webview';
 
 import { inAppWebUrl } from '@/pulls/model';
-import { colors, spacing } from '@/theme';
+import { colors, fixed, spacing } from '@/theme';
 
 // react-native-webview types its class as WebView<P = undefined>, which makes
 // every prop `never`; give it the shape it actually has.
@@ -155,7 +155,7 @@ const styles = StyleSheet.create({
   toolOff: { opacity: 0.35 },
   pressed: { backgroundColor: 'rgba(255,255,255,0.08)' },
   progress: { position: 'absolute', left: 0, bottom: -1, height: 2, backgroundColor: colors.accent },
-  web: { flex: 1, backgroundColor: '#ffffff' },
+  web: { flex: 1, backgroundColor: fixed.page },
   error: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.xl, backgroundColor: colors.background },
   errorText: { color: colors.text, fontSize: 14, textAlign: 'center' },
   errorActions: { flexDirection: 'row', gap: spacing.sm },

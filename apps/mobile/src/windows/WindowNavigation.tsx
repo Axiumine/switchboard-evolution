@@ -6,7 +6,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 // A window of its own shows one screen and goes nowhere: it has no Expo
 // Router of its own (the router is global, the main window's). The screens
@@ -70,8 +70,8 @@ export function WindowNavigation({ title, tabs, children }: { title: string; tab
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 52, paddingHorizontal: spacing.lg, backgroundColor: colors.surface },
-  title: { flexShrink: 1, color: colors.text, fontSize: 17, fontWeight: '600' },
+  header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 52, paddingHorizontal: spacing.lg, backgroundColor: chrome.header.background },
+  title: { flexShrink: 1, color: chrome.header.text, fontSize: 17, fontWeight: '600' },
   titleFills: { flex: 1 },
   right: { flexDirection: 'row', alignItems: 'center' },
   body: { flex: 1 },

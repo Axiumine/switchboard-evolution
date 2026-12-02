@@ -20,6 +20,9 @@
 //
 // setFontSize(px) sets the text size; it outlives load() and revert().
 //
+// setLook(palette) gives the page an app theme's colours (editorPalette of the
+// shared app-themes.js; look.js), null its own; it outlives load() and revert().
+//
 // load(text, filename, { base }) marks, as the text is edited, what differs
 // from `base`: the Git tab edits a changed file against its staged copy.
 
@@ -61,6 +64,7 @@ import { unifiedMergeView } from '@codemirror/merge';
 
 import { CURSOR_ACTIONS, multipleCursors } from './cursors.js';
 import { findExtension, findSummary, setFind, findNext, replaceOne, replaceAll } from './find.js';
+import { themeLook } from './look.js';
 
 // ── Languages ────────────────────────────────────────────────────────
 // The same table as the desktop's public/codemirror-setup.js (CODE_LANGUAGES):
@@ -153,7 +157,8 @@ function languageFor(filename) {
 }
 
 // ── Look ─────────────────────────────────────────────────────────────
-// Dracula's colours for the code, on the app's own background (src/theme.ts).
+// Dracula's colours for the code, on the app's own background (src/theme.ts),
+// unless the app has a theme (setLook).
 
 const appTheme = Prec.highest(EditorView.theme({
   '&': { height: '100%', backgroundColor: '#111118', color: '#d0d0e0' },
@@ -167,6 +172,9 @@ const appTheme = Prec.highest(EditorView.theme({
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': { backgroundColor: 'rgba(128,136,255,0.35)' },
   '.cm-marked-line': { backgroundColor: 'rgba(128,136,255,0.28)' },
 }, { dark: true }));
+
+const OWN_LOOK = [dracula, appTheme];
+let look = OWN_LOOK;
 
 // ── The line a search result points at ──────────────────────────────
 
@@ -194,6 +202,7 @@ const editableCompartment = new Compartment();
 const languageCompartment = new Compartment();
 const wrapCompartment = new Compartment();
 const fontCompartment = new Compartment();
+const lookCompartment = new Compartment();
 
 /** The default size, in px: the same as FONT_DEFAULT in src/editor/font.ts. */
 const DEFAULT_FONT_SIZE = 12;
@@ -259,8 +268,7 @@ function createState(text, filename, wrap, base) {
       editableCompartment.of(editableExtension(editable)),
       compareWith(base),
       markField,
-      dracula,
-      appTheme,
+      lookCompartment.of(look),
       // Dirty, undo and redo change with the text, the cursors with the selection.
       EditorView.updateListener.of((update) => {
         if (update.docChanged || update.selectionSet) postState(update.state);
@@ -323,6 +331,14 @@ function setFontSize(px) {
   view.dispatch({ effects: fontCompartment.reconfigure(fontExtension(fontSize)) });
 }
 
+/** The app theme's colours (editorPalette), or null for the page's own. */
+function setLook(palette) {
+  look = palette ? themeLook(palette) : OWN_LOOK;
+  // The style sheet's background shows around the editor ('' gives it back).
+  document.documentElement.style.background = document.body.style.background = palette ? palette.background : '';
+  view.dispatch({ effects: lookCompartment.reconfigure(look) });
+}
+
 /** Back to the text as it was loaded, where the reader is now. */
 function revert() {
   const scrollTop = view.scrollDOM.scrollTop;
@@ -371,6 +387,7 @@ window.sb = {
   load,
   setEditable,
   setFontSize,
+  setLook,
   revert,
   saved,
   cursors,

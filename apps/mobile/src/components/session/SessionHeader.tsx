@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HeaderButton } from '@/components/HeaderButton';
 import { STATE_COLORS } from '@/components/SessionRow';
 import type { SessionState } from '@/sessions/model';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 export type SessionTab = 'chat' | 'terminal';
 
@@ -71,7 +71,7 @@ export function SessionHeader({ title, subtitle, state, onMore, tab, onTab, show
     <View style={[styles.container, { paddingTop: top }]}>
       <View style={styles.bar}>
         <Pressable onPress={goBack} style={styles.back} accessibilityRole="button" accessibilityLabel="Back">
-          <Ionicons name="chevron-back" size={24} color={colors.text} />
+          <Ionicons name="chevron-back" size={24} color={chrome.header.text} />
         </Pressable>
         <View style={[styles.dot, { backgroundColor: dot, borderColor: state === 'idle' ? colors.textFaint : dot }]} />
         <View style={styles.titles} accessible accessibilityRole="header" accessibilityLabel={`${title}, ${subtitle}`}>
@@ -90,13 +90,13 @@ export function SessionHeader({ title, subtitle, state, onMore, tab, onTab, show
 }
 
 const styles = StyleSheet.create({
-  container: { backgroundColor: colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  container: { backgroundColor: chrome.header.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   bar: { height: 56, flexDirection: 'row', alignItems: 'center', paddingStart: 6, paddingEnd: spacing.md },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   dot: { width: 11, height: 11, borderRadius: 6, borderWidth: 1.5, marginStart: 2, marginEnd: spacing.sm },
   titles: { flex: 1, minWidth: 0 },
-  title: { color: colors.text, fontSize: 17, fontWeight: '700', lineHeight: 22 },
-  subtitle: { color: colors.textFaint, fontSize: 12, lineHeight: 16 },
+  title: { color: chrome.header.text, fontSize: 17, fontWeight: '700', lineHeight: 22 },
+  subtitle: { color: chrome.header.faint, fontSize: 12, lineHeight: 16 },
   more: { marginStart: spacing.sm },
   tabs: { height: 54, paddingHorizontal: spacing.lg, paddingBottom: 7, justifyContent: 'center' },
   segments: { height: 40, flexDirection: 'row', backgroundColor: colors.background, borderRadius: 12, padding: 3, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },

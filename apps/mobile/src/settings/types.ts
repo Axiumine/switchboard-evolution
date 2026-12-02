@@ -16,7 +16,8 @@ export interface GlobalSettingsValues {
   codexApproval: string;
   codexModel: string;
   preLaunchCmd: string;
-  terminalTheme: string;
+  /** 'switchboard' (the app's own look) or a theme's id (app-themes.js). */
+  appTheme: string;
   /** Always '#rrggbb': the default accent when none was chosen. */
   accentColor: string;
   shellProfile: string;

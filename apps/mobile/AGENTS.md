@@ -39,3 +39,8 @@ Docs: https://docs.expo.dev/eas/index.md
 - If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
+
+## App themes
+
+- Every literal colour in `src` is painted with the computer's app theme as the app is built (`babel/paint-colors.js`), so screens are written in the colours of the app's own dark look. A colour that must stay as written goes in `fixed` of `src/theme.ts`. A colour that is saved, sent to the computer or compared with data must not be a literal in a painted file.
+- After a change to the plugin or to `babel.config.js`, start Metro with `npx expo start --clear`.

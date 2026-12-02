@@ -1,7 +1,7 @@
 import type { Ref } from 'react';
 import { StyleSheet, TextInput, type TextInputInstance, type TextInputProps } from 'react-native';
 
-import { colors, spacing } from '@/theme';
+import { chrome, spacing } from '@/theme';
 
 const LINE = 21;
 const MAX_LINES = 5;
@@ -18,7 +18,7 @@ export function ComposerField({ minHeight = 44, style, ref, ...props }: TextInpu
       ref={ref}
       multiline
       autoCorrect
-      placeholderTextColor={colors.textFaint}
+      placeholderTextColor={chrome.input.placeholder}
       textAlignVertical="center"
       {...props}
       style={[styles.input, { minHeight }, style]}
@@ -30,8 +30,9 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     maxHeight: LINE * MAX_LINES + PADDING * 2,
-    color: colors.text,
-    backgroundColor: colors.background,
+    color: chrome.input.text,
+    backgroundColor: chrome.input.composer,
+    ...chrome.input.frame,
     borderRadius: 22,
     paddingHorizontal: spacing.lg,
     paddingTop: PADDING,

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { paint } from '@/app-theme/active';
 import { riskColor, type KnowledgeSymbol } from '@/shared/vendor/knowledge-model';
 import { colors, spacing } from '@/theme';
 
@@ -85,7 +86,7 @@ export function KButton({ label, onPress, primary, danger, disabled, busy }: { l
 }
 
 export function RiskDot({ risk }: { risk?: string | null }) {
-  return <View style={[styles.dot, { backgroundColor: riskColor(risk) }]} />;
+  return <View style={[styles.dot, { backgroundColor: paint(riskColor(risk)) }]} />;
 }
 
 /** A symbol of any list: its name and kind, where it is, and the hop or the risk when there are. */

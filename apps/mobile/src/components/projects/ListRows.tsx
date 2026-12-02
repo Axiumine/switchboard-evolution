@@ -10,7 +10,7 @@ import { markTint, projectInitials, trackTint, type DrawerGroup } from '@/projec
 import type { Project, RowStat } from '@/projects/model';
 import { useProjectIcon } from '@/projects/queries';
 import { cliLabel, relativeTime, sessionTitle, shortProjectPath, type RowState, type Session } from '@/sessions/model';
-import { colors, spacing } from '@/theme';
+import { chrome, colors, spacing } from '@/theme';
 
 // The rows of the Projects tab, drawn as the desktop's sidebar draws them
 // (public/style.css: .proj-row, .proj-drawer, .pane-sec, .pane-session). An
@@ -319,7 +319,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow(props: ComponentP
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  pressed: { backgroundColor: 'rgba(255,255,255,0.05)' },
+  pressed: { backgroundColor: chrome.list.pressed ?? 'rgba(255,255,255,0.05)' },
   dim: { opacity: 0.6 },
   section: { color: SECTION, fontSize: 11, fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase', paddingHorizontal: spacing.lg + 4, paddingTop: spacing.md, paddingBottom: spacing.xs },
   toggle: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: spacing.lg + 2, minHeight: 40, marginTop: 4 },
@@ -374,7 +374,7 @@ const styles = StyleSheet.create({
 
   session: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.sm + 2, paddingVertical: 8, borderRadius: 7, minHeight: 48 },
   sessionText: { flex: 1, minWidth: 0, gap: 3 },
-  here: { backgroundColor: 'rgba(128,136,255,0.16)', borderLeftWidth: 2, borderLeftColor: colors.accent },
+  here: { backgroundColor: chrome.list.selected ?? 'rgba(128,136,255,0.16)', borderLeftWidth: 2, borderLeftColor: colors.accent },
   sessionLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   sessionTitle: { flex: 1, color: '#c8c8dc', fontSize: 14.5 },
   unread: { color: colors.unread, fontWeight: '600' },

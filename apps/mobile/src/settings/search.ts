@@ -1,5 +1,5 @@
 import type { PromptImproverInfo } from '@/prompt-improver/model';
-import { searchWhere } from '@/shared/vendor/settings-model';
+import { isFieldShown, searchWhere } from '@/shared/vendor/settings-model';
 import { binaryText, knowledgeFields, type KnowledgeBinary, type KnowledgeConfig } from './knowledge';
 import { TEMPLATES_AFTER, fieldsFor, terminalEngineNow, type CatalogTabKey } from './model';
 import {
@@ -95,7 +95,7 @@ function computerRows({ desktop, routes, hello, offline, mobileVersion, keepAliv
 }
 
 function catalogRows(tab: CatalogTabKey, info: GlobalSettingsInfo): Row[] {
-  return fieldsFor(tab).flatMap(({ section, fields }) => fields.flatMap((field): Row[] => {
+  return fieldsFor(tab).flatMap(({ section, fields }) => fields.filter((f) => isFieldShown(f, info.values)).flatMap((field): Row[] => {
     // A switch per CLI, each with its own row.
     if (field.kind === 'harnesses') {
       return info.options.harnesses.map((h) => ({ id: `harness:${h.id}`, title: h.label, description: harnessHelp(h.id), section }));

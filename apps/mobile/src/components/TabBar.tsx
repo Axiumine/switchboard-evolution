@@ -3,10 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
-import { colors } from '@/theme';
+import { chrome } from '@/theme';
 
 const FADE = 28;
-const ACTIVE_LABEL = '#e4e4fa';
 
 /**
  * A page's tabs (the project page's, Settings'): a row that scrolls sideways when it does not fit,
@@ -81,7 +80,7 @@ export function TabBar<K extends string>({ tabs, active, onChange, meta, dots, o
               {dots?.[key] ? <View style={[styles.dot, { backgroundColor: dots[key] }]} /> : null}
               {onPopOut && popOut?.includes(key) ? (
                 <Pressable onPress={() => onPopOut(key)} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Open ${label} in a window`}>
-                  <Ionicons name="open-outline" size={13} color={colors.textFaint} />
+                  <Ionicons name="open-outline" size={13} color={chrome.pageTabs.meta} />
                 </Pressable>
               ) : null}
               {selected ? <View style={styles.underline} /> : null}
@@ -94,8 +93,8 @@ export function TabBar<K extends string>({ tabs, active, onChange, meta, dots, o
           <Svg width={FADE} height="100%">
             <Defs>
               <LinearGradient id="tab-fade" x1="0" y1="0" x2="1" y2="0">
-                <Stop offset="0" stopColor={colors.surface} stopOpacity={0} />
-                <Stop offset="1" stopColor={colors.surface} stopOpacity={1} />
+                <Stop offset="0" stopColor={chrome.pageTabs.background} stopOpacity={0} />
+                <Stop offset="1" stopColor={chrome.pageTabs.background} stopOpacity={1} />
               </LinearGradient>
             </Defs>
             <Rect x="0" y="0" width="100%" height="100%" fill="url(#tab-fade)" />
@@ -107,12 +106,12 @@ export function TabBar<K extends string>({ tabs, active, onChange, meta, dots, o
 }
 
 const styles = StyleSheet.create({
-  bar: { height: 46, backgroundColor: colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  bar: { height: 46, backgroundColor: chrome.pageTabs.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: chrome.pageTabs.border },
   tab: { height: 46, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  label: { color: colors.textDim, fontSize: 14.5, fontWeight: '600' },
-  labelActive: { color: ACTIVE_LABEL },
-  meta: { color: colors.textFaint, fontSize: 12 },
+  label: { color: chrome.pageTabs.inactive, fontSize: 14.5, fontWeight: '600' },
+  labelActive: { color: chrome.pageTabs.active },
+  meta: { color: chrome.pageTabs.meta, fontSize: 12 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  underline: { position: 'absolute', left: 10, right: 10, bottom: 0, height: 2, borderRadius: 1, backgroundColor: colors.accent },
+  underline: { position: 'absolute', left: 10, right: 10, bottom: 0, height: 2, borderRadius: 1, backgroundColor: chrome.pageTabs.underline },
   fade: { position: 'absolute', top: 0, right: 0, bottom: 0, width: FADE },
 });

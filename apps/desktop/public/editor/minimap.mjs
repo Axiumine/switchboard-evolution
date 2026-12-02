@@ -14,6 +14,7 @@ import { getStyleTags } from '@lezer/highlight';
 import { getChunks } from '@codemirror/merge';
 import { forEachDiagnostic } from '@codemirror/lint';
 import { searchState } from './find.mjs';
+import { THEME_EVENT } from './theme.mjs';
 
 const WIDTH = 80;
 const LINE_HEIGHT = 2;
@@ -33,6 +34,23 @@ const COLORS = {
   slider: 'rgba(255, 255, 255, 0.10)',
   sliderActive: 'rgba(255, 255, 255, 0.18)',
 };
+
+// An app theme's colours for the canvas, from its variables (app-theme.js); the ones above without one.
+const THEME_VARIABLES = {
+  added: '--cm-minimap-added',
+  changed: '--cm-minimap-changed',
+  deleted: '--cm-minimap-deleted',
+  match: '--cm-search-match',
+  matchActive: '--cm-search-match-selected',
+  error: '--cm-minimap-deleted',
+  warning: '--cm-minimap-warning',
+  selection: '--cm-minimap-selection',
+};
+
+function canvasColors() {
+  const style = getComputedStyle(document.documentElement);
+  return Object.fromEntries(Object.entries(THEME_VARIABLES).map(([name, variable]) => [name, style.getPropertyValue(variable).trim() || COLORS[name]]));
+}
 
 // ── Where things are: pure, so the tests can check them ────────────
 
@@ -106,7 +124,7 @@ const minimapTheme = EditorView.theme({
     zIndex: 3,
     cursor: 'default',
     backgroundColor: 'var(--cm-minimap-bg, #22232e)',
-    borderLeft: '1px solid rgba(255, 255, 255, 0.05)',
+    borderLeft: '1px solid var(--cm-border, rgba(255, 255, 255, 0.05))',
     boxSizing: 'border-box',
   },
   '.cm-minimap canvas': { display: 'block' },
@@ -114,12 +132,12 @@ const minimapTheme = EditorView.theme({
     position: 'absolute',
     left: 0,
     right: 0,
-    backgroundColor: COLORS.slider,
+    backgroundColor: `var(--cm-minimap-slider, ${COLORS.slider})`,
     opacity: 0,
     transition: 'opacity 0.15s',
   },
   '.cm-minimap:hover .cm-minimap-slider, .cm-minimap-slider.cm-minimap-dragging': { opacity: 1 },
-  '.cm-minimap-slider.cm-minimap-dragging': { backgroundColor: COLORS.sliderActive },
+  '.cm-minimap-slider.cm-minimap-dragging': { backgroundColor: `var(--cm-minimap-slider-active, ${COLORS.sliderActive})` },
   '.cm-minimap-probe': { display: 'none' },
 });
 
@@ -139,7 +157,10 @@ class MinimapView {
     // Room at once, for a scroll to the cursor that comes before the first measure.
     this.makeRoom(true);
     this.colors = new Map(); // highlight class → its colour
+    this.palette = null; // the canvas's own colours, read once per app theme
     this.layout = null;
+    this.onTheme = () => { this.colors.clear(); this.palette = null; this.schedule(); };
+    if (typeof window !== 'undefined') window.addEventListener?.(THEME_EVENT, this.onTheme);
     this.onScroll = () => this.schedule();
     view.scrollDOM.addEventListener('scroll', this.onScroll, { passive: true });
     this.dom.addEventListener('pointerdown', e => this.pointerDown(e));
@@ -227,8 +248,9 @@ class MinimapView {
     const { state } = this.view;
     const y = line => (line - 1) * LINE_HEIGHT - layout.offset;
 
+    if (!this.palette) this.palette = canvasColors();
     // The selections, under the text.
-    ctx.fillStyle = COLORS.selection;
+    ctx.fillStyle = this.palette.selection;
     for (const range of state.selection.ranges) {
       if (range.empty) continue;
       const from = state.doc.lineAt(range.from).number;
@@ -241,18 +263,18 @@ class MinimapView {
 
     for (const m of searchMarks(state)) {
       if (m.line < layout.firstDrawn || m.line > layout.lastDrawn) continue;
-      ctx.fillStyle = m.active ? COLORS.matchActive : COLORS.match;
+      ctx.fillStyle = m.active ? this.palette.matchActive : this.palette.match;
       const x = 4 + Math.min(MAX_COLUMNS - 2, m.fromCol) * CHAR_WIDTH;
       ctx.fillRect(x, y(m.line), Math.max(2, (m.toCol - m.fromCol) * CHAR_WIDTH), LINE_HEIGHT);
     }
     for (const d of diffMarks(state)) {
       if (d.toLine < layout.firstDrawn || d.fromLine > layout.lastDrawn) continue;
-      ctx.fillStyle = COLORS[d.kind];
+      ctx.fillStyle = this.palette[d.kind];
       ctx.fillRect(0, y(d.fromLine), 3, Math.max(LINE_HEIGHT, (d.toLine - d.fromLine + 1) * LINE_HEIGHT));
     }
     for (const d of diagnosticMarks(state)) {
       if (d.toLine < layout.firstDrawn || d.fromLine > layout.lastDrawn) continue;
-      ctx.fillStyle = COLORS[d.severity];
+      ctx.fillStyle = this.palette[d.severity];
       ctx.fillRect(WIDTH - 4, y(d.fromLine), 3, Math.max(LINE_HEIGHT, (d.toLine - d.fromLine + 1) * LINE_HEIGHT));
     }
 
@@ -350,6 +372,7 @@ class MinimapView {
   destroy() {
     this.view.scrollDOM.removeEventListener('scroll', this.onScroll);
     this.makeRoom(false);
+    if (typeof window !== 'undefined') window.removeEventListener?.(THEME_EVENT, this.onTheme);
     this.dom.remove();
   }
 }

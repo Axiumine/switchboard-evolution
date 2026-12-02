@@ -23,6 +23,7 @@ import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile';
 import { cypher } from '@codemirror/legacy-modes/mode/cypher';
 import { loadAddon, loadedAddon } from './addons.mjs';
 import { draculaHighlightStyle } from '@ddietr/codemirror-themes/theme/dracula';
+import { tokenClassHighlighter } from './theme.mjs';
 import { highlightCode } from '@lezer/highlight';
 import { StyleModule } from 'style-mod';
 
@@ -130,8 +131,9 @@ function getLanguageExt(filename) {
 // ── Code in the editor's colours, outside an editor ─────────────────
 // A diff drawn as text (the Pull Requests view's, gitDiffLines in
 // project-git-view.js) shows its code as the editors here do: the file's
-// language parses it and Dracula's highlight style colours it. A file of a
-// language Switchboard does not know stays plain.
+// language parses it and Dracula's highlight style colours it, or the app
+// theme when one is chosen (theme.mjs). A file of a language Switchboard does
+// not know stays plain.
 
 const highlightSupports = new Map(); // language name → its LanguageSupport, made once
 // The languages with /* */ comments: a piece of a file (a diff's hunk) that
@@ -162,7 +164,10 @@ function highlightCodeLines(code, filename) {
   const inComment = BLOCK_COMMENT_LANGUAGES.has(entry.name) && !!first && /^\s*\*/.test(first);
   const source = inComment ? `/*\n${text}` : text;
   const lines = [''];
-  highlightCode(source, support.language.parser.parse(source), draculaHighlightStyle, (piece, classes) => {
+  // The editor's classes, and the ones an app theme colours (theme.mjs).
+  const themed = tokenClassHighlighter();
+  const styles = themed ? [draculaHighlightStyle, themed] : draculaHighlightStyle;
+  highlightCode(source, support.language.parser.parse(source), styles, (piece, classes) => {
     lines[lines.length - 1] += classes ? `<span class="${classes}">${escapeCode(piece)}</span>` : escapeCode(piece);
   }, () => lines.push(''));
   if (inComment) lines.shift();

@@ -120,14 +120,15 @@ const pendingSessions = new Map(); // sessionId → { session, projectPath, fold
 // Bridge functions for settings-panel.js
 window._setVisibleSessionCount = (v) => { visibleSessionCount = v; };
 window._setSessionMaxAge = (v) => { sessionMaxAgeDays = v; };
-window._applyTerminalTheme = (themeName) => {
-  currentThemeName = themeName;
+// Another app theme (app-theme.js): the open terminals take its colours.
+window.addEventListener('app-theme-changed', () => {
   TERMINAL_THEME = getTerminalTheme();
-  for (const [, entry] of openSessions) {
+  for (const entry of [...openSessions.values(), ...taskLogViews.values()]) {
     entry.terminal.options.theme = TERMINAL_THEME;
+    entry.terminal.options.minimumContrastRatio = terminalContrast();
     entry.element.style.backgroundColor = TERMINAL_THEME.background;
   }
-};
+});
 let searchMatchIds = null; // null = no search active; Set<string> = matched session IDs
 let searchMatchProjectPaths = null; // Set<string> of project paths matched by name
 // Results left out of the current search with their X. A new query starts with none.
@@ -1606,8 +1607,9 @@ setTimeout(() => {
 // --- Init: restore settings ---
 (async () => {
   const global = await window.api.getSetting('global');
-  // The saved accent colour wins over the copy accent.js painted with.
+  // The saved app theme and accent colour win over the copies the page was painted with.
   window.AccentColor?.sync(global || {});
+  window.AppTheme?.sync(global || {});
   // The editor's choices (localStorage) meet the saved ones: the first time, they are saved.
   window.cmEditorPrefs?.sync(global || {});
   if (global) {
@@ -1620,10 +1622,6 @@ setTimeout(() => {
     if (global.sessionMaxAgeDays) {
       sessionMaxAgeDays = global.sessionMaxAgeDays;
     }
-    if (global.terminalTheme && TERMINAL_THEMES[global.terminalTheme]) {
-      currentThemeName = global.terminalTheme;
-      TERMINAL_THEME = getTerminalTheme();
-    }
   }
 })();
 
@@ -1633,8 +1631,8 @@ window.api.onGlobalSettingsChanged?.(({ settings, changed }) => {
   const touched = new Set(changed || []);
   if (touched.has('visibleSessionCount') && global.visibleSessionCount) window._setVisibleSessionCount(global.visibleSessionCount);
   if (touched.has('sessionMaxAgeDays') && global.sessionMaxAgeDays) window._setSessionMaxAge(global.sessionMaxAgeDays);
-  if (touched.has('terminalTheme') && TERMINAL_THEMES[global.terminalTheme]) window._applyTerminalTheme(global.terminalTheme);
   if (touched.has('accentColor')) window.AccentColor?.sync(global);
+  if (touched.has('appTheme')) window.AppTheme?.sync(global);
   if (touched.has('editorPrefs')) window.cmEditorPrefs?.sync(global);
   if (['visibleSessionCount', 'sessionMaxAgeDays', 'disabledHarnesses'].some(k => touched.has(k))) refreshSidebar();
 });

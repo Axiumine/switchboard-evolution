@@ -2,6 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { File, Paths } from 'expo-file-system';
 import { Image } from 'expo-image';
 import * as Sharing from 'expo-sharing';
+import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
@@ -18,7 +19,7 @@ import { create } from 'zustand';
 
 import { useWindowInsets } from '@/layout/bottomInset';
 import type { ChatImage } from '@/sessions/transcript';
-import { colors, spacing } from '@/theme';
+import { fixed, spacing } from '@/theme';
 
 const MAX_SCALE = 6;
 
@@ -115,29 +116,31 @@ export function ImageViewer() {
   return (
     <Modal visible={!!image} transparent animationType="fade" onRequestClose={close} statusBarTranslucent navigationBarTranslucent>
       <GestureHandlerRootView style={styles.screen}>
+        {/* The viewer is black in every theme. */}
+        {image ? <StatusBar style="light" /> : null}
         {/* A new image starts unzoomed. */}
         {image ? <ZoomableImage key={index} image={image} /> : null}
         <View style={[styles.top, { paddingTop: insets.top + spacing.xs }]}>
           <Pressable onPress={close} style={styles.button} accessibilityRole="button" accessibilityLabel="Close">
-            <Ionicons name="close" size={26} color="#fff" />
+            <Ionicons name="close" size={26} color={fixed.white} />
           </Pressable>
           {images.length > 1 ? <Text style={styles.count}>{index + 1} / {images.length}</Text> : null}
           {canShare && image ? (
             <Pressable onPress={() => shareImage(image)} style={styles.button} accessibilityRole="button" accessibilityLabel="Share image">
-              <Ionicons name="share-outline" size={23} color="#fff" />
+              <Ionicons name="share-outline" size={23} color={fixed.white} />
             </Pressable>
           ) : <View style={styles.button} />}
         </View>
         <View style={[styles.bottom, { paddingBottom: insets.bottom + spacing.sm }]}>
           {images.length > 1 ? (
             <Pressable onPress={() => step(-1)} disabled={index === 0} style={[styles.button, index === 0 && styles.off]} accessibilityRole="button" accessibilityLabel="Previous image">
-              <Ionicons name="chevron-back" size={24} color="#fff" />
+              <Ionicons name="chevron-back" size={24} color={fixed.white} />
             </Pressable>
           ) : null}
           <Text style={styles.caption}>Pinch to zoom · double-tap to reset</Text>
           {images.length > 1 ? (
             <Pressable onPress={() => step(1)} disabled={index === images.length - 1} style={[styles.button, index === images.length - 1 && styles.off]} accessibilityRole="button" accessibilityLabel="Next image">
-              <Ionicons name="chevron-forward" size={24} color="#fff" />
+              <Ionicons name="chevron-forward" size={24} color={fixed.white} />
             </Pressable>
           ) : null}
         </View>
@@ -147,13 +150,13 @@ export function ImageViewer() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: 'rgba(0,0,0,0.95)' },
+  screen: { flex: 1, backgroundColor: fixed.viewer },
   stage: { ...StyleSheet.absoluteFill, paddingHorizontal: spacing.md, paddingVertical: 96 },
   image: { flex: 1 },
   top: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.sm },
   bottom: { position: 'absolute', bottom: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.md, paddingHorizontal: spacing.sm },
   button: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   off: { opacity: 0.3 },
-  count: { color: colors.text, fontSize: 13 },
-  caption: { color: colors.textDim, fontSize: 13, textAlign: 'center' },
+  count: { color: fixed.viewerText, fontSize: 13 },
+  caption: { color: fixed.viewerTextDim, fontSize: 13, textAlign: 'center' },
 });

@@ -1,6 +1,7 @@
 import { ScrollView, StyleSheet, View } from 'react-native';
 import Svg, { G, Path, Rect, Text as SvgText } from 'react-native-svg';
 
+import { paint } from '@/app-theme/active';
 import { riskColor, traceLayout, type TraceLayoutNode, type TraceTree } from '@/shared/vendor/knowledge-model';
 import { colors } from '@/theme';
 import { MONO } from './parts';
@@ -45,7 +46,7 @@ export function TraceGraph({ tree, selected, onNode }: { tree: TraceTree; select
               return (
                 <G key={n.id} onPress={() => onNode(n)} accessibilityLabel={`${n.name}${n.risk ? `, ${n.risk.toLowerCase()} risk` : ''}`}>
                   <Rect x={n.x + ox} y={n.y + PAD} width={NODE_W} height={NODE_H} rx={6} fill={root ? 'rgba(128,136,255,0.2)' : '#1d1d26'} stroke={on ? colors.accent : root ? 'rgba(128,136,255,0.6)' : 'rgba(255,255,255,0.12)'} strokeWidth={on ? 2 : 1} />
-                  <Rect x={n.x + ox} y={n.y + PAD} width={3} height={NODE_H} fill={riskColor(n.risk)} />
+                  <Rect x={n.x + ox} y={n.y + PAD} width={3} height={NODE_H} fill={paint(riskColor(n.risk))} />
                   <SvgText x={n.x + ox + 10} y={n.y + PAD + NODE_H / 2 + 4} fill={root ? '#e8e8ff' : colors.text} fontSize={11.5} fontFamily={MONO} fontWeight={root ? 'bold' : 'normal'}>{name(n)}</SvgText>
                 </G>
               );

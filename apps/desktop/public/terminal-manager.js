@@ -462,6 +462,7 @@ function createTerminalEntry(session) {
     rows: terminalInitialRows(),
     fontFamily: "'SF Mono', 'Fira Code', 'Cascadia Code', Menlo, monospace",
     theme: TERMINAL_THEME,
+    minimumContrastRatio: terminalContrast(),
     cursorBlink: false,
     scrollback: 10000,
     convertEol: true,
@@ -529,13 +530,19 @@ function createTerminalEntry(session) {
   container.appendChild(searchBar);
   const searchInput = searchBar.querySelector('.terminal-search-input');
   const searchCount = searchBar.querySelector('.terminal-search-count');
-  const searchOpts = { decorations: { matchBackground: '#515C6A', activeMatchBackground: '#EAA549', matchOverviewRuler: '#515C6A', activeMatchColorOverviewRuler: '#EAA549' } };
+  // The matches' colours, in the app theme's terms when the terminal follows it.
+  const searchOpts = () => {
+    const color = value => (appTerminalTheme() ? window.AppTheme.color(value, 'backgroundColor') : value);
+    const match = color('#515C6A');
+    const active = color('#EAA549');
+    return { decorations: { matchBackground: match, activeMatchBackground: active, matchOverviewRuler: match, activeMatchColorOverviewRuler: active } };
+  };
 
   function openSearchBar() {
     searchBar.style.display = 'flex';
     searchInput.focus();
     const sel = terminal.getSelection();
-    if (sel) { searchInput.value = sel; searchAddon.findNext(sel, searchOpts); }
+    if (sel) { searchInput.value = sel; searchAddon.findNext(sel, searchOpts()); }
   }
   function closeSearchBar() {
     searchBar.style.display = 'none';
@@ -546,15 +553,15 @@ function createTerminalEntry(session) {
   }
   searchInput.addEventListener('input', () => {
     const q = searchInput.value;
-    if (q) { searchAddon.findNext(q, searchOpts); } else { searchAddon.clearDecorations(); searchCount.textContent = ''; }
+    if (q) { searchAddon.findNext(q, searchOpts()); } else { searchAddon.clearDecorations(); searchCount.textContent = ''; }
   });
   searchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { closeSearchBar(); e.preventDefault(); }
-    else if (e.key === 'Enter' && e.shiftKey) { searchAddon.findPrevious(searchInput.value, searchOpts); e.preventDefault(); }
-    else if (e.key === 'Enter') { searchAddon.findNext(searchInput.value, searchOpts); e.preventDefault(); }
+    else if (e.key === 'Enter' && e.shiftKey) { searchAddon.findPrevious(searchInput.value, searchOpts()); e.preventDefault(); }
+    else if (e.key === 'Enter') { searchAddon.findNext(searchInput.value, searchOpts()); e.preventDefault(); }
   });
-  searchBar.querySelector('.terminal-search-next').addEventListener('click', () => searchAddon.findNext(searchInput.value, searchOpts));
-  searchBar.querySelector('.terminal-search-prev').addEventListener('click', () => searchAddon.findPrevious(searchInput.value, searchOpts));
+  searchBar.querySelector('.terminal-search-next').addEventListener('click', () => searchAddon.findNext(searchInput.value, searchOpts()));
+  searchBar.querySelector('.terminal-search-prev').addEventListener('click', () => searchAddon.findPrevious(searchInput.value, searchOpts()));
   searchBar.querySelector('.terminal-search-close').addEventListener('click', closeSearchBar);
 
   const entry = { terminal, element: container, fitAddon, searchAddon, openSearchBar, closeSearchBar, session, closed: false };

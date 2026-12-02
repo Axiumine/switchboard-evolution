@@ -14,6 +14,7 @@
 // (scripts/sync-shared.mjs): no DOM, no Node.
 (function (root) {
   const SessionConfig = typeof module !== 'undefined' && module.exports ? require('./session-config') : root.SessionConfig;
+  const AppThemes = typeof module !== 'undefined' && module.exports ? require('./app-themes') : root.AppThemes;
 
   // The tabs of the desktop's Settings; the phone has one more at the start:
   // the settings of the app on the phone itself.
@@ -26,16 +27,14 @@
   ];
   const PHONE_TABS = [{ key: 'computer', label: 'Computer' }, ...DESKTOP_TABS];
 
-  // The terminal themes of terminal-themes.js (its keys and labels).
-  const TERMINAL_THEME_CHOICES = [
-    { value: 'switchboard', label: 'Switchboard' },
-    { value: 'ghostty', label: 'Ghostty' },
-    { value: 'tokyoNight', label: 'Tokyo Night' },
-    { value: 'catppuccinMocha', label: 'Catppuccin Mocha' },
-    { value: 'dracula', label: 'Dracula' },
-    { value: 'nord', label: 'Nord' },
-    { value: 'solarizedDark', label: 'Solarized Dark' },
+  // The themes of the whole app (app-themes.js): the app's own look, then the
+  // built-in ones and the community ones.
+  const APP_THEME_CHOICES = [
+    { value: AppThemes.DEFAULT_THEME_ID, label: AppThemes.DEFAULT_THEME_NAME },
+    ...['builtin', 'community'].flatMap(category => AppThemes.listAppThemes()
+      .filter(t => t.category === category).map(t => ({ value: t.id, label: t.name }))),
   ];
+
 
   // The accent colours of accent.js.
   const ACCENT_DEFAULT = '#8088ff';
@@ -103,10 +102,11 @@
       help: 'Passed as --model; blank uses codex\'s default', default: '', folder: true, maxLength: 120 },
     { key: 'preLaunchCmd', tab: 'agents', section: 'Session Launch', kind: 'text', label: 'Pre-launch Command',
       help: 'Prepended to the claude command (e.g. "aws-vault exec profile --")', default: '', folder: true, maxLength: 2000 },
-    { key: 'terminalTheme', tab: 'application', section: 'Application', kind: 'choice', label: 'Terminal Theme',
-      help: 'Color theme for terminal sessions', default: 'switchboard', folder: false, choices: TERMINAL_THEME_CHOICES },
+    { key: 'appTheme', tab: 'application', section: 'Application', kind: 'choice', label: 'Theme',
+      help: 'Color theme of the whole app, terminals included, on this computer and on the phone: the app\'s own look, or a theme', default: AppThemes.DEFAULT_THEME_ID, folder: false, choices: APP_THEME_CHOICES },
+    // `onlyTheme`: shown only with that theme (isFieldShown).
     { key: 'accentColor', tab: 'application', section: 'Application', kind: 'color', label: 'Accent Color',
-      help: 'The color of buttons, selections, active tabs and highlights across the app, in every window. It changes as you pick it.', default: null, folder: false },
+      help: 'The color of buttons, selections, active tabs and highlights across the app, in every window. It changes as you pick it. Only the Switchboard theme takes it: the others have their own.', default: null, folder: false, onlyTheme: AppThemes.DEFAULT_THEME_ID },
     // The choices are 'auto' and the profiles of the computer (ctx.shellProfileIds).
     { key: 'shellProfile', tab: 'application', section: 'Application', kind: 'choice', label: 'Shell Profile',
       help: 'Shell used for terminal and Claude sessions. Changes take effect for new sessions only.', default: 'auto', folder: false, choices: [{ value: 'auto', label: 'Auto (detect)' }] },
@@ -224,8 +224,34 @@
     }
     out.editorPrefs = prefs;
     out.accentColor = normalizeAccent(out.accentColor);
+    if (!AppThemes.getAppTheme(out.appTheme)) out.appTheme = AppThemes.DEFAULT_THEME_ID;
     out.terminalEngine = saved.terminalEngine === 'inside' ? 'inside' : 'hc';
     return out;
+  }
+
+  /** Whether a setting is on the page, with `values` the settings as they are ({ appTheme }). */
+  function isFieldShown(field, values) {
+    if (!field.onlyTheme) return true;
+    const id = values && values.appTheme;
+    return (AppThemes.getAppTheme(id) ? id : AppThemes.DEFAULT_THEME_ID) === field.onlyTheme;
+  }
+
+  // The choices of the former Terminal Theme setting, as themes of the whole app.
+  const TERMINAL_THEME_SUCCESSORS = {
+    ghostty: 'ghostty', tokyoNight: 'tokyo-night', catppuccinMocha: 'catppuccin-mocha',
+    dracula: 'dracula', nord: 'nord', solarizedDark: 'solarized-dark',
+  };
+
+  /**
+   * The saved global settings with a Terminal Theme chosen before the Theme
+   * setting covered terminals made that setting's value; null when there is
+   * nothing to move (no such choice, or a theme saved already).
+   */
+  function migrateTheme(stored) {
+    if (!isObject(stored) || stored.appTheme !== undefined) return null;
+    const old = stored.terminalTheme;
+    if (typeof old !== 'string' || !Object.prototype.hasOwnProperty.call(TERMINAL_THEME_SUCCESSORS, old)) return null;
+    return { ...stored, appTheme: TERMINAL_THEME_SUCCESSORS[old] };
   }
 
   const sameValue = (a, b) => {
@@ -331,8 +357,8 @@
     return count === 1 ? '1 setting found' : `${count} settings found`;
   }
 
-  const api = { DESKTOP_TABS, PHONE_TABS, FIELDS, EDITOR_PREFS, TERMINAL_THEME_CHOICES, ACCENT_DEFAULT, ACCENT_PRESETS,
-    KNOWLEDGE_CONFIG_FIELDS, KNOWLEDGE_SOURCE_LABELS, validateGlobalPatch, validateFolderPatch, effectiveGlobalValues, changedPatch, editorPrefsSync,
+  const api = { DESKTOP_TABS, PHONE_TABS, FIELDS, EDITOR_PREFS, APP_THEME_CHOICES, ACCENT_DEFAULT, ACCENT_PRESETS,
+    KNOWLEDGE_CONFIG_FIELDS, KNOWLEDGE_SOURCE_LABELS, validateGlobalPatch, validateFolderPatch, effectiveGlobalValues, isFieldShown, migrateTheme, changedPatch, editorPrefsSync,
     SEARCH_GROUPS, searchSettings, searchParts, searchWhere, searchStatus };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SettingsModel = api;
