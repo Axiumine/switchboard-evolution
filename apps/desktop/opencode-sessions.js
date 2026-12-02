@@ -14,6 +14,7 @@ const isObject = value => typeof value === 'object' && value !== null && !Array.
 
 const BAD_MODEL = 'The model must be "provider/model".';
 const BAD_EFFORT = 'The effort must be a name.';
+const EFFORT_ALONE = 'The effort needs its model, as "provider/model".';
 
 /** `{ providerID, id }` from "provider/model", or null. A model's own id may have slashes too. */
 function modelOf(name) {
@@ -26,25 +27,29 @@ function modelOf(name) {
 function createOpencodeSessions({ service }) {
   /**
    * Create a new session under `id`, in `directory`, with its model and effort
-   * (`variant`) when they are given: one POST, never repeated. Resolves
-   * { ok: true } when the answer is that session, with those values.
+   * (`variant`, which OpenCode keeps in the model) when they are given: one
+   * POST, never repeated. OpenCode answers with the session in `data`. Resolves
+   * { ok: true } when that is the session asked for, with those values.
    */
   async function create({ id, directory, model, variant, signal }) {
     if (!SESSION_ID.test(String(id))) return { ok: false, error: 'not an OpenCode session id' };
+    const isGiven = value => value !== undefined && value !== null && value !== '';
     const body = { id, location: { directory } };
-    if (model !== undefined && model !== null && model !== '') {
+    if (isGiven(model)) {
       body.model = modelOf(model);
       if (!body.model) return { ok: false, error: BAD_MODEL };
     }
-    if (variant !== undefined && variant !== null && variant !== '') {
+    if (isGiven(variant)) {
       if (typeof variant !== 'string') return { ok: false, error: BAD_EFFORT };
-      body.variant = variant;
+      if (!body.model) return { ok: false, error: EFFORT_ALONE };
+      body.model.variant = variant;
     }
     const { status, body: answer } = await service.request('POST', '/api/session', { directory, body, signal });
     if (status !== 200) return { ok: false, error: `the service answered ${status} to the creation` };
-    const isAsked = isObject(answer) && answer.id === id
-      && (!body.model || (answer.model?.providerID === body.model.providerID && answer.model?.id === body.model.id))
-      && (!variant || answer.variant === variant);
+    const session = answer?.data;
+    const isAsked = isObject(session) && session.id === id
+      && (!body.model || (session.model?.providerID === body.model.providerID && session.model?.id === body.model.id))
+      && (!body.model?.variant || session.model?.variant === body.model.variant);
     return isAsked ? { ok: true } : { ok: false, error: 'the service created another session than the one asked for' };
   }
 

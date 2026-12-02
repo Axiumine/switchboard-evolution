@@ -3327,6 +3327,7 @@ const opencodeTools = createOpencodeTools({
   settingsFor: folder => effectiveSettings(folder),
   sessions: activeSessions,
   emit,
+  texts: { has: id => !!getMeta(id)?.opencodeText, set: (id, written) => dbModule.setOpencodeText(id, written) },
   log,
 });
 addSink((channel, args) => {

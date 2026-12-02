@@ -11,10 +11,11 @@
 // A connection is lost when the service restarts or reloads the folder. The
 // app then tries again, every 100 ms for 30 s and then less and less often,
 // reading the registration again each time. Only a connection that served
-// (the tools were listed on it) counts as a recovery: one that opens and then
-// closes, as when the service cannot attach the tools (1011), keeps backing
-// off. A call whose connection closes, or which OpenCode cancels, stops
-// waiting, and its result is never sent anywhere.
+// (the tools were listed on it) and then closed for another reason than a
+// failed attach (1011) counts as a recovery: one that opens and closes, or
+// whose attach fails even after the tools were listed, keeps backing off. A
+// call whose connection closes, or which OpenCode cancels, stops waiting, and
+// its result is never sent anywhere.
 
 const { cancelledRequest } = require('./session-control-mcp');
 
@@ -42,11 +43,9 @@ function socketOptions(headers) {
   return { headers, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: HANDSHAKE_TIME_LIMIT_MS, followRedirects: false };
 }
 
-/** Does GET /api/mcp list a server with this name? The answer is a map by name, or a list. */
-function hasServer(listed, name) {
-  if (Array.isArray(listed)) return listed.some(item => item === name || item?.name === name);
-  if (!isObject(listed)) return false;
-  return Object.hasOwn(listed, name) || ('servers' in listed && hasServer(listed.servers, name));
+/** Does GET /api/mcp's answer list a configured server with this name? OpenCode lists them in `data`. */
+function hasServer(answer, name) {
+  return isObject(answer) && Array.isArray(answer.data) && answer.data.some(server => server?.name === name);
 }
 
 /**
@@ -124,7 +123,7 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     } catch {
       return retry(entry);
     }
-    const link = { socket, calls: new Map(), isOpen: false };
+    const link = { socket, calls: new Map(), isOpen: false, hasServed: false };
     entry.link = link;
     entry.name = serverName;
     socket.on('open', () => {
@@ -149,18 +148,15 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     entry.link = null;
     entry.isReady = false;
     if (isGone(entry)) return;
+    const isFailedAttach = code === 1011;
+    if (link.hasServed && !isFailedAttach) {
+      entry.lostAt = null;
+      entry.delay = 0;
+    }
     // The service could not attach the tools to the folder: no reason to hurry, and said once until it changes.
-    if (code === 1011 && entry.lastClose !== 1011) log.warn(`[opencode] the service could not attach Switchboard's tools in ${entry.folder}`);
+    if (isFailedAttach && entry.lastClose !== 1011) log.warn(`[opencode] the service could not attach Switchboard's tools in ${entry.folder}`);
     entry.lastClose = code;
-    retry(entry, { slow: code === 1011 });
-  }
-
-  /** The connection has served: a later loss starts the tries afresh. */
-  function served(entry, link) {
-    if (entry.link !== link) return;
-    entry.lostAt = null;
-    entry.delay = 0;
-    entry.lastClose = null;
+    retry(entry, { slow: isFailedAttach });
   }
 
   // --- Messages ---
@@ -208,7 +204,7 @@ function createOpencodeMcpHost({ service, handleRpc, callerOf, name, WebSocket, 
     if (!reply || controller.signal.aborted) return;
     send(link, reply);
     if (message.method === 'tools/list' && reply.result) {
-      served(entry, link);
+      link.hasServed = true;
       toolsListed(entry, link);
     }
   }

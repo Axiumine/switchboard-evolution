@@ -48,14 +48,15 @@ function loopbackOrigin(text) {
 }
 
 /**
- * Does a process with this pid run as this user? `kill(pid, 0)` sends nothing.
+ * Does a process with this pid run as this user? `kill(pid, 0)` sends nothing
+ * (`kill` is process.kill unless a test says otherwise).
  * ESRCH: there is none. EPERM: there is one, of another user, so it is not
  * this user's service either.
  */
-function processAlive(pid) {
+function processAlive(pid, kill = process.kill) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
-    process.kill(pid, 0);
+    kill(pid, 0);
     return true;
   } catch {
     return false;

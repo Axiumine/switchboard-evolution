@@ -44,7 +44,8 @@ function fakeTimers() {
 /** A session as open-terminal keeps it. */
 const liveSession = (projectPath = APP, extra = {}) => ({ projectPath, runtime: 'opencode', exited: false, pty: { relabel(labels) { this.labels = { ...this.labels, ...labels }; } }, ...extra });
 
-function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', folders = {}, discovered = () => true } = {}) {
+/** `texts` has the OpenCode ids whose text the app wrote, as the database keeps them (db.js opencodeText). */
+function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', folders = {}, discovered = () => true, texts = new Set() } = {}) {
   const dataDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-tools-')));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const events = [];
@@ -59,6 +60,7 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
   const isReady = new Map(); // folder → a promise ready() resolves with, else true at once
   const tools = createOpencodeTools({
     dataDir, home: HOME, env: {}, platform, timers, log,
+    texts: { has: id => texts.has(id), set: (id, written) => (written ? texts.add(id) : texts.delete(id)) },
     harness: () => ({
       parentSessionId: id => ({ ses_child: 'ses_a' }[id] ?? null),
       sessionFolder: id => folders[id] ?? APP,
@@ -99,7 +101,7 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
       return entry.done;
     },
   });
-  return { tools, dataDir, events, record, hosts, services, sessions, prepared, log, timers, isReady };
+  return { tools, dataDir, events, record, hosts, services, sessions, prepared, log, timers, isReady, texts };
 }
 
 /** What open-terminal does for an OpenCode session: plan, start, then register it. */
@@ -284,7 +286,7 @@ test('below 2.4.1, or without the route, no folder is connected after a failed p
 
 test('a session resumed with the tools off has the text of an earlier start taken away, once its service is there', async (t) => {
   let isUp = false;
-  const made = makeTools(t, { settings: { [APP]: false }, discovered: () => isUp });
+  const made = makeTools(t, { settings: { [APP]: false }, discovered: () => isUp, texts: new Set(['ses_old']) });
   launch(made, { key: 'ses_old', launchId: 'ses_old', isNew: false });
   await made.timers.advance(1000);
   assert.deepEqual(made.record, [], 'not before the service is found');
@@ -293,12 +295,13 @@ test('a session resumed with the tools off has the text of an earlier start take
   assert.deepEqual(made.record, [['DELETE', '/api/experimental/session/ses_old/instructions/entries/switchboard', APP, null]]);
   await made.timers.advance(60_000);
   assert.equal(made.record.length, 1, 'once');
+  assert.deepEqual([...made.texts], [], 'its record goes with it');
   // A new session has none to take away, and a service that never comes is not asked for ever.
   const fresh = makeTools(t, { settings: { [APP]: false } });
   launch(fresh, { key: 'temp', launchId: 'ses_fresh', isNew: true });
   await fresh.timers.advance(60_000);
   assert.deepEqual(fresh.record, []);
-  const never = makeTools(t, { settings: { [APP]: false }, discovered: () => false });
+  const never = makeTools(t, { settings: { [APP]: false }, discovered: () => false, texts: new Set(['ses_n']) });
   launch(never, { key: 'ses_n', launchId: 'ses_n', isNew: false });
   await never.timers.advance(60_000);
   const calls = never.services[0].discoveries;
@@ -306,9 +309,30 @@ test('a session resumed with the tools off has the text of an earlier start take
   assert.equal(never.services[0].discoveries, calls, 'it gave up');
 });
 
+test('a session resumed with the tools off and no record of a text contacts nothing: no service, no registration', async (t) => {
+  // It never had the tools; and it had them in an earlier start, but its text was never written.
+  for (const texts of [new Set(), new Set(['ses_other'])]) {
+    const made = makeTools(t, { settings: { [APP]: false }, texts });
+    launch(made, { key: 'ses_old', launchId: 'ses_old', isNew: false });
+    const kept = liveSession(APP);
+    made.sessions.set('ses_kept', kept);
+    made.tools.adopted('ses_kept', kept, { opencodeState: '/Users/demo/state' });
+    await made.timers.advance(60_000);
+    assert.deepEqual([made.services.length, made.hosts.length, made.record], [0, 0, []]);
+  }
+  // Picked up again with the tools off, with a record: its text is taken away.
+  const recorded = makeTools(t, { settings: { [APP]: false }, texts: new Set(['ses_kept']) });
+  const kept = liveSession(APP);
+  recorded.sessions.set('ses_kept', kept);
+  recorded.tools.adopted('ses_kept', kept, { opencodeState: '/Users/demo/state' });
+  await recorded.timers.advance(1000);
+  assert.deepEqual(recorded.record, [['DELETE', '/api/experimental/session/ses_kept/instructions/entries/switchboard', APP, null]]);
+  assert.equal(recorded.services[0].stateHome, '/Users/demo/state');
+});
+
 // --- The end ---
 
-test('at its end a session lets its folder go, is forgotten, and its launch folder is removed', async (t) => {
+test('at its end a session lets its folder go, its launch folder is removed, and its calls are told that it is not open', async (t) => {
   const made = makeTools(t);
   const { session, plan } = launch(made);
   const link = made.prepared[0].deps.connect('/Users/demo/.local/state');
@@ -320,7 +344,9 @@ test('at its end a session lets its folder go, is forgotten, and its launch fold
   assert.equal(fs.existsSync(plan.launchFolder), false);
   assert.equal(session.opencode, null);
   made.sessions.delete('temp-1');
-  assert.deepEqual(made.hosts[0].callerOf({ 'ai.opencode/sessionID': 'ses_new' }, APP).ok, false);
+  // OpenCode still has the session, and may still make its calls: it is not open in Switchboard any more.
+  assert.deepEqual(made.hosts[0].callerOf({ 'ai.opencode/sessionID': 'ses_new' }, APP),
+    { ok: false, error: 'This session is not open in Switchboard. Open it there to use these tools.' });
   made.tools.exited(session); // twice does nothing
 });
 
@@ -386,7 +412,10 @@ test('turned off: the instructions are taken away and the folder let go; turned 
   const settings = {};
   const made = makeTools(t, { settings });
   const { session } = launch(made, { key: 'ses_a', launchId: 'ses_a', isNew: false });
-  made.prepared[0].deps.connect('/Users/demo/.local/state').attach(APP);
+  const link = made.prepared[0].deps.connect('/Users/demo/.local/state');
+  link.attach(APP);
+  await link.sessions.setInstructions('ses_a', APP, link.instructions(APP));
+  assert.deepEqual([...made.texts], ['ses_a'], 'the text is recorded once it is written');
   made.record.length = 0;
   made.tools.settingsChanged();
   assert.deepEqual(made.record, [], 'nothing changed');
@@ -394,6 +423,7 @@ test('turned off: the instructions are taken away and the folder let go; turned 
   made.tools.settingsChanged();
   await settle();
   assert.deepEqual(made.record, [['DELETE', '/api/experimental/session/ses_a/instructions/entries/switchboard', APP, null], ['release', APP]]);
+  assert.deepEqual([...made.texts], [], 'and forgotten once it is taken away');
   assert.equal(session.opencode.tools, false);
   made.record.length = 0;
   settings[APP] = true;

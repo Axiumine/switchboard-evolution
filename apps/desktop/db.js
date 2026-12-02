@@ -325,6 +325,10 @@ db.exec(`
   if (!cols.has('squadId')) db.exec('ALTER TABLE session_meta ADD COLUMN squadId TEXT');
   if (!cols.has('squadName')) db.exec('ALTER TABLE session_meta ADD COLUMN squadName TEXT');
   if (!cols.has('controlTokenHash')) db.exec('ALTER TABLE session_meta ADD COLUMN controlTokenHash TEXT');
+  // 1 while an OpenCode session has Switchboard's instructions in OpenCode
+  // (opencode-tools.js): only such a session is asked to drop them when it is
+  // resumed with the tools off. Keyed by OpenCode's own id.
+  if (!cols.has('opencodeText')) db.exec('ALTER TABLE session_meta ADD COLUMN opencodeText INTEGER');
 }
 {
   // Sessions pinned before tints existed, or by an older Switchboard sharing
@@ -590,6 +594,11 @@ const stmts = {
     ON CONFLICT(sessionId) DO UPDATE SET controlTokenHash = excluded.controlTokenHash
   `),
   tokenHashOwner: db.prepare('SELECT sessionId FROM session_meta WHERE controlTokenHash = ?'),
+  opencodeTextSet: db.prepare(`
+    INSERT INTO session_meta (sessionId, opencodeText) VALUES (?, 1)
+    ON CONFLICT(sessionId) DO UPDATE SET opencodeText = 1
+  `),
+  opencodeTextClear: db.prepare('UPDATE session_meta SET opencodeText = NULL WHERE sessionId = ?'),
   tokenHashClear: db.prepare('UPDATE session_meta SET controlTokenHash = NULL WHERE controlTokenHash = ?'),
   tokenHashClearAll: db.prepare('UPDATE session_meta SET controlTokenHash = NULL WHERE controlTokenHash IS NOT NULL'),
   launchMove: db.prepare(`
@@ -1101,6 +1110,12 @@ function clearControlTokenHashes() {
   stmts.tokenHashClearAll.run();
 }
 
+/** Whether an OpenCode session has Switchboard's instructions (opencode-tools.js). Only this column is written. */
+function setOpencodeText(sessionId, written) {
+  if (written) stmts.opencodeTextSet.run(sessionId);
+  else stmts.opencodeTextClear.run(sessionId);
+}
+
 // A session whose id changes (codex learns its real id late; claude forks or
 // accepts a plan) keeps who launched it, its squad and its token, and the
 // sessions it launched keep pointing at it. The values move, never copy, so a
@@ -1176,6 +1191,7 @@ module.exports = {
   recordScheduleRun, rekeyScheduleSession,
   setSessionAssignment, copySessionAssignment, moveSessionAssignment,
   setSessionLaunch, setControlTokenHash, sessionIdForTokenHash, clearControlTokenHash, clearControlTokenHashes, rekeySessionLaunch, countLaunchedBy, squadMembers,
+  setOpencodeText,
   insertPlanLink, listPlanLinks, rekeyPlanLinks,
   closeDb,
   DATA_DIR,

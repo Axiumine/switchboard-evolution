@@ -259,7 +259,11 @@ test("processAlive: this process is; one that ended is not; another user's (EPER
   assert.equal(service.processAlive(child.pid), false, 'ended');
   assert.equal(service.processAlive(-1), false, 'not a pid');
   assert.equal(service.processAlive(0), false, 'not a pid');
-  if (process.getuid?.() !== 0) assert.equal(service.processAlive(1), false, "pid 1 is root's: EPERM");
+  // What kill(pid, 0) answers, whoever runs the tests (pid 1 may be theirs, in a container).
+  const answering = code => () => { throw Object.assign(new Error(code), { code }); };
+  assert.equal(service.processAlive(process.pid, answering('EPERM')), false, "another user's process");
+  assert.equal(service.processAlive(process.pid, answering('ESRCH')), false, 'none');
+  assert.equal(service.processAlive(process.pid, () => true), true);
 });
 
 // --- 2. The route and the version ---

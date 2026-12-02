@@ -32,12 +32,17 @@ function fakeOpencode(dir) {
 const fs = require('fs');
 const args = process.argv.slice(2);
 const log = entry => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ ...entry, at: Date.now() }) + '\\n');
+// As OpenCode 2.4.1 and 2.4.3 do with FORCE_COLOR, even into a pipe (FAKE_ALWAYS_COLOR: whatever the environment says).
+const colour = !!process.env.FAKE_ALWAYS_COLOR || (!!process.env.FORCE_COLOR && process.env.FORCE_COLOR !== '0' && !process.env.NO_COLOR);
+const bold = text => (colour ? '\\x1b[1m' + text + '\\x1b[0m' : text);
 if (args[0] === '--version') {
+  const version = process.env.FAKE_VERSION ?? '2.4.1';
   if (process.env.FAKE_VERSION_HANGS) setInterval(() => {}, 1000);
-  else { fs.writeSync(1, (process.env.FAKE_VERSION ?? '2.4.1') + '\\n'); process.exit(0); }
+  else { fs.writeSync(1, (colour ? bold('opencode') + ' \\x1b[2mv\\x1b[0m' + bold(version) : version) + '\\n'); process.exit(0); }
 } else if (args[0] === 'service') {
-  log({ service: args.slice(1), mark: process.env.MARK ?? null, stdin: (() => { try { return fs.readFileSync(0, 'utf8'); } catch { return 'closed'; } })() });
-  if (args[1] === 'get') fs.writeSync(1, (process.env.FAKE_DISABLED ?? 'false') + '\\n');
+  log({ service: args.slice(1), mark: process.env.MARK ?? null, stdin: (() => { try { return fs.readFileSync(0, 'utf8'); } catch { return 'closed'; } })(),
+    colourEnv: [process.env.FORCE_COLOR ?? null, process.env.NO_COLOR ?? null] });
+  if (args[1] === 'get') fs.writeSync(1, bold(process.env.FAKE_DISABLED ?? 'false') + '\\n');
   const hangs = args[1] === 'start' ? process.env.FAKE_START_HANGS : process.env.FAKE_GET_HANGS;
   const status = args[1] === 'start' ? process.env.FAKE_START_STATUS : process.env.FAKE_GET_STATUS;
   if (hangs) setInterval(() => {}, 1000);
@@ -289,6 +294,27 @@ for (const shell of SHELLS) {
     const required = await runScript(shell, setup, { mode: 'required' });
     assert.deepEqual([required.code, required.stdout, required.stderr], [1, '', `${NOT_STARTED}\n`]);
     assert.ok(didNotWait(required), 'it did not wait for ready');
+  });
+}
+
+for (const shell of ['/bin/sh', '/bin/dash', '/bin/bash', '/bin/zsh'].filter(file => fs.existsSync(file))) {
+  test(`${shell}: OpenCode's answers in colour, as with the terminal's FORCE_COLOR, are read as the plain ones`, onPosix, async (t) => {
+    // Exactly what OpenCode 2.4.1 printed, and the plain text.
+    const fake = fakeOpencode(tempDir(t));
+    const printed = spawnSync(fake, ['--version'], { env: { ...process.env, FORCE_COLOR: '3', NO_COLOR: '' }, encoding: 'utf8' }).stdout;
+    assert.equal(printed, '\x1b[1mopencode\x1b[0m \x1b[2mv\x1b[0m\x1b[1m2.4.1\x1b[0m\n');
+    for (const env of [{ FORCE_COLOR: '3' }, { FAKE_ALWAYS_COLOR: '1' }, {}]) {
+      const setup = setUp(t, { env });
+      fs.writeFileSync(path.join(setup.folder, 'ready'), '');
+      const result = await runScript(shell, setup);
+      const what = `${shell}, ${JSON.stringify(env)}`;
+      assert.equal(result.code, 0, what);
+      assert.equal(fs.readFileSync(path.join(setup.folder, 'state'), 'utf8').split('\n')[1], 'recent', what);
+      assert.deepEqual(setup.log().filter(entry => entry.service).map(entry => entry.service), [['get', 'disabled'], ['start']], what);
+      // The service gets the session's own environment, colour included, as when the TUI starts it.
+      assert.deepEqual(setup.log().find(entry => entry.service?.[0] === 'start').colourEnv, [env.FORCE_COLOR ?? null, null], what);
+      assert.deepEqual(setup.log().at(-1).tui, ['--session', 'ses_a'], what);
+    }
   });
 }
 
@@ -608,7 +634,8 @@ test('once the session has ended, nothing is created for it', async () => {
 });
 
 test('a state file that is not a folder and a word is not used', async () => {
-  for (const text of ['relative/state\nrecent\n', '\nrecent\n', `/Users/demo/\0x\nrecent\n`, `/${'x'.repeat(5000)}\nrecent\n`, '/Users/demo/state\nmaybe\n']) {
+  for (const text of ['relative/state\nrecent\n', '\nrecent\n', `/Users/demo/\0x\nrecent\n`, `/${'x'.repeat(5000)}\nrecent\n`, '/Users/demo/state\nmaybe\n',
+    '/Users/demo/state\nconstructor\n', '/Users/demo/state\ntoString\n', '/Users/demo/state\n__proto__\n', '/Users/demo/state\nhasOwnProperty\n']) {
     const timers = fakeTimers();
     const run = prepare({ files: { [STATE]: text }, timers });
     await timers.advance(60_000);

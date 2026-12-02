@@ -13,7 +13,11 @@
 //   folders       the real folders whose connection may carry its calls: one, or
 //                 the old and the new one while it moves
 //   tools         whether it has the tools now (they can be turned on and off)
-//   hasText       whether its instructions are written
+//   hasText       whether its instructions are written in this start
+// The database also records which sessions have the app's instructions
+// (`texts`, db.js opencodeText), over restarts: only those are ever asked to
+// drop them. The service is never contacted for a session that has no record
+// and no tools.
 // A session whose folder has the tools off gets nothing new: it starts and runs
 // as it always did.
 
@@ -61,10 +65,12 @@ function instructionsFor(name) {
  *   settingsFor(folder)   effectiveSettings
  *   sessions              the app's activeSessions
  *   emit                  broadcast.js's, for the one message about the version
+ *   texts                 { has(openCodeId), set(openCodeId, written) }: which sessions have the
+ *                         app's instructions in OpenCode (db.js opencodeText)
  */
 function createOpencodeTools({
   dataDir, home, env = process.env, platform = process.platform, harness, handleRpc, checkCaller, settingsFor, sessions, emit,
-  log, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
+  texts, log, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
   makeService = createOpencodeService, makeHost = createOpencodeMcpHost, prepare = prepareOpencodeLaunch,
 }) {
   const name = serverName(dataDir, home);
@@ -142,11 +148,32 @@ function createOpencodeTools({
     own.folders = [];
   }
 
+  /** Does the database say that this session has the app's instructions? An error says no. */
+  function hasRecordedText(openCodeId) {
+    try { return !!texts.has(openCodeId); } catch (err) {
+      log.error('[opencode] could not read which sessions have the instructions', err);
+      return false;
+    }
+  }
+
+  function recordText(openCodeId, written) {
+    try { texts.set(openCodeId, written); } catch (err) {
+      log.error('[opencode] could not record which sessions have the instructions', err);
+    }
+  }
+
+  /** Write the session's instructions, or take them away with null, and record which. */
+  async function setText(link, openCodeId, folder, text) {
+    const result = await link.sessions.setInstructions(openCodeId, folder, text);
+    if (result.ok) recordText(openCodeId, text !== null);
+    return result;
+  }
+
   async function writeText(own, text) {
     const link = linkFor(own.stateHome);
     const folder = own.folders.at(-1);
     if (!folder) return;
-    const written = await link.sessions.setInstructions(own.openCodeId, folder, text);
+    const written = await setText(link, own.openCodeId, folder, text);
     if (text !== null) own.hasText = written.ok;
     if (!written.ok) log.info(`[opencode] the instructions of ${own.openCodeId} were not ${text === null ? 'taken away' : 'written'}: ${written.error}`);
   }
@@ -172,8 +199,9 @@ function createOpencodeTools({
   }
 
   /**
-   * A session resumed with the tools off: the text of an earlier start, with
-   * them, must not tell it that it has them. Its service may only be starting.
+   * A session resumed, or picked up again, with the tools off, which the
+   * database says got the app's instructions in an earlier start: they must not
+   * tell it that it has the tools. Its service may only be starting.
    */
   async function takeAwayOldText(session, own) {
     const link = linkFor(own.stateHome);
@@ -181,7 +209,7 @@ function createOpencodeTools({
     for (let waited = 0; folder && waited < TAKE_AWAY_FOR_MS; waited += TAKE_AWAY_EVERY_MS) {
       if (session.opencode !== own || own.tools || isClosed) return;
       if ((await link.service.discover()).ok) {
-        const removed = await link.sessions.setInstructions(own.openCodeId, folder, null);
+        const removed = await setText(link, own.openCodeId, folder, null);
         if (!removed.ok) log.info(`[opencode] the instructions of ${own.openCodeId} were not taken away: ${removed.error}`);
         return;
       }
@@ -198,7 +226,7 @@ function createOpencodeTools({
     own.tools = false;
     own.hasText = false;
     if (!own.folders.length) return;
-    writeText(own, null);
+    if (hasRecordedText(own.openCodeId)) writeText(own, null);
     letGo(own);
   }
 
@@ -253,8 +281,8 @@ function createOpencodeTools({
       service: link.service,
       sessions: {
         create: input => link.sessions.create(input),
-        async setInstructions(...args) {
-          const written = await link.sessions.setInstructions(...args);
+        async setInstructions(openCodeId, folder, text) {
+          const written = await setText(link, openCodeId, folder, text);
           own.hasText = written.ok;
           return written;
         },
@@ -275,7 +303,7 @@ function createOpencodeTools({
     const own = makeOwn(key, decided.openCodeId, { launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools });
     session.opencode = own;
     if (decided.tools) giveTools(own);
-    else if (!decided.isNew && decided.canHaveTools) takeAwayOldText(session, own);
+    else if (!decided.isNew && decided.canHaveTools && hasRecordedText(decided.openCodeId)) takeAwayOldText(session, own);
     if (!decided.script) {
       if (decided.tools) attachLater(session, own);
       return null;
@@ -305,11 +333,9 @@ function createOpencodeTools({
     if (own.canHaveTools && settingsFor(session.projectPath).agentSessions) {
       giveTools(own);
       attachLater(session, own);
-    } else if (labels.opencodeState) {
+    } else if (hasRecordedText(own.openCodeId)) {
       // It had them when the app quit: its text must not say that it still has.
-      own.folders = [realOrNull(session.projectPath)].filter(Boolean);
-      writeText(own, null);
-      own.folders = [];
+      takeAwayOldText(session, own);
     }
   }
 
@@ -320,8 +346,7 @@ function createOpencodeTools({
     session.opencode = null;
     own.ended.abort();
     letGo(own);
-    const isOpenElsewhere = liveSessions().some(other => other.opencode.openCodeId === own.openCodeId);
-    if (!isOpenElsewhere) caller.forget(own.key);
+    // Its id stays known: OpenCode may still make its calls, which are told that it is not open.
     removeLaunchFolder(own.launchFolder);
   }
 

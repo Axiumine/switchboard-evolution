@@ -77,6 +77,20 @@ const SCRIPT = [
   '  return "$sb_status"',
   '}',
   '',
+  "# $1 without colour codes (ESC [ ... m): OpenCode prints them when the terminal's",
+  '# FORCE_COLOR says so, even into a pipe.',
+  'sb_plain() {',
+  '  sb_text=$1',
+  "  sb_esc=$(printf '\\033')",
+  '  while :; do',
+  '    case $sb_text in',
+  '      *"${sb_esc}["*m*) sb_rest=${sb_text#*"${sb_esc}["}; sb_text=${sb_text%%"${sb_esc}["*}${sb_rest#*m} ;;',
+  '      *) break ;;',
+  '    esac',
+  '  done',
+  "  printf '%s' \"$sb_text\"",
+  '}',
+  '',
   '# What `opencode --version` printed, $1, by its last word: 0 for 2.4.1 or',
   '# newer, 1 for an older version, 2 for what is not a version.',
   'sb_version_of() {',
@@ -101,12 +115,14 @@ const SCRIPT = [
   '',
   'sb_kind=unknown',
   'if [ -d "$sb_launch" ]; then',
-  '  sb_version_of "$(sb_within 3 "$1" --version)"',
+  '  # What is read is asked for without colour, and its codes are taken away anyway.',
+  '  # Not the start of the service: it keeps the environment of the session.',
+  '  sb_version_of "$(sb_plain "$(sb_within 3 env NO_COLOR=1 FORCE_COLOR=0 "$1" --version)")"',
   '  case $? in',
   '    0)',
   '      sb_kind=unstarted',
   '      # Only when OpenCode says, without an error, that the user has not turned it off.',
-  '      if sb_disabled=$(sb_within 3 "$1" service get disabled) && [ "$sb_disabled" = false ]; then',
+  '      if sb_disabled=$(sb_within 3 env NO_COLOR=1 FORCE_COLOR=0 "$1" service get disabled) && [ "$(sb_plain "$sb_disabled")" = false ]; then',
   '        sb_within 5 "$1" service start >/dev/null',
   '        sb_kind=recent',
   '      fi',
@@ -256,7 +272,7 @@ const NOT_WAITING = {
 function parseState(text) {
   if (typeof text !== 'string' || text.length > MAX_STATE_BYTES) return null;
   const [stateHome, kind] = text.split('\n');
-  if (!path.isAbsolute(stateHome) || stateHome.includes('\0') || !(kind === 'recent' || kind === 'old' || kind in NOT_WAITING)) return null;
+  if (!path.isAbsolute(stateHome) || stateHome.includes('\0') || !(kind === 'recent' || kind === 'old' || Object.hasOwn(NOT_WAITING, kind))) return null;
   return { stateHome, kind };
 }
 

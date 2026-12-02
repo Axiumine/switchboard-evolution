@@ -34,8 +34,9 @@ const refused = error => ({ ok: false, error });
  *   enabledFor(projectPath) whether Switchboard's tools are on in that folder
  * Returns:
  *   track(openCodeId, launchKey)  at the launch, and again when a session is picked up
- *   rekey(fromKey, toKey)         the session's key changed (session-detected)
- *   forget(launchKey)             it ended
+ *   rekey(fromKey, toKey)         the session's key changed (session-detected). An id
+ *                                 stays known after its session ends: its calls are then
+ *                                 told that it is not open
  *   callerOf(meta, folder)        { ok: true, callerId } or { ok: false, error } for a call
  *                                 with this _meta, through the connection of this real folder
  */
@@ -78,9 +79,6 @@ function createOpencodeCaller({ parentOf, folderOf, liveSession, enabledFor }) {
     track(openCodeId, launchKey) { launches.set(openCodeId, launchKey); },
     rekey(fromKey, toKey) {
       for (const [id, key] of launches) if (key === fromKey) launches.set(id, toKey);
-    },
-    forget(launchKey) {
-      for (const [id, key] of launches) if (key === launchKey) launches.delete(id);
     },
     callerOf,
   };

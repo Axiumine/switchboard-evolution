@@ -135,6 +135,6 @@ test('a call before the re-key is recognised, and one after it too', () => {
   delete open['temp-key'];
   caller.rekey('temp-key', 'ses_chosen');
   assert.deepEqual(caller.callerOf(meta('ses_chosen'), APP), { ok: true, callerId: 'ses_chosen' });
-  caller.forget('ses_chosen');
-  assert.deepEqual(caller.callerOf(meta('ses_chosen'), APP), { ok: false, error: NOT_OURS }, 'forgotten when it ends');
+  delete open.ses_chosen;
+  assert.deepEqual(caller.callerOf(meta('ses_chosen'), APP), { ok: false, error: NOT_OPEN }, 'when it has ended');
 });

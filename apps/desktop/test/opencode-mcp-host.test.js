@@ -79,7 +79,11 @@ function fakeService({ support = 'yes', configured = {} } = {}) {
     async supportsClientMcp() { return service.support; },
     async request(method, path, { directory } = {}) {
       service.queries.push([method, path, directory]);
-      if (method === 'GET' && path === '/api/mcp') return { status: 200, body: Object.fromEntries((service.configured[directory] ?? []).map(name => [name, { status: 'connected' }])) };
+      // As OpenCode 2.4.1 and 2.4.3 answer: the configured servers in `data` (a client-mcp one is never listed).
+      if (method === 'GET' && path === '/api/mcp') {
+        const data = (service.configured[directory] ?? []).map(name => ({ name, status: { status: 'connected' }, integrationID: `mcp_${name}` }));
+        return { status: 200, body: { location: { directory }, data } };
+      }
       return { status: 404, body: null };
     },
     socket(path, params) {
@@ -415,6 +419,8 @@ test('1011 after the connection opened backs off over time, up to 5 s, and is lo
     onCreate(socket) {
       socket.accept();
       if (behaviour === 'attach fails') socket.drop(1011);
+      // Whether OpenCode lists the tools before it fails an attach is not known (the trial never saw a 1011).
+      else if (behaviour === 'lists, then attach fails') { socket.receive(request(1, 'tools/list')); setImmediate(() => socket.drop(1011)); }
       else socket.receive(request(1, 'tools/list'));
     },
   });
@@ -424,18 +430,23 @@ test('1011 after the connection opened backs off over time, up to 5 s, and is lo
   assert.ok(times.length <= 20, `${times.length} connections in 60 s`);
   const said = () => made.log.lines.filter(line => /could not attach/.test(line)).length;
   assert.equal(said(), 1);
-  // A connection that serves (its tools were listed) starts the count again.
+  // A connection that listed the tools and then failed its attach is no recovery either.
+  behaviour = 'lists, then attach fails';
+  const listing = gapsOf(await attemptsOver(made, 30_000));
+  assert.ok(listing.length >= 4 && listing.every(gap => gap === 5000), `gaps ${listing}`);
+  assert.equal(said(), 1);
+  // One that served and then closed for another reason is: the count starts again, and a new 1011 is said again.
   behaviour = 'serves';
   await made.timers.advance(5000);
   const serving = made.WebSocket.made.at(-1);
   assert.equal(serving.sent[0]?.id, 1, 'it answered tools/list');
   behaviour = 'attach fails';
-  serving.drop(1011);
+  serving.drop(1012);
   await settle();
-  assert.equal(said(), 2, 'said again: it had changed');
   const droppedAt = made.timers.now();
   const again = await attemptsOver(made, 2000);
-  assert.deepEqual([again[0] - droppedAt, ...gapsOf(again)], [200, 400, 800]);
+  assert.deepEqual([again[0] - droppedAt, ...gapsOf(again)], [100, 200, 400, 800]);
+  assert.equal(said(), 2, 'said again: it had changed');
 });
 
 test('a connection that opens but never serves is not a recovery: 100 ms for 30 s, then slower', async () => {

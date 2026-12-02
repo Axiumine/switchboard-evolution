@@ -378,7 +378,7 @@ test('projects tables and session_meta columns are added to an older database', 
     const state = inspectDb(dir);
     for (const t of PROJECT_TABLES) assert.ok(state.tables.includes(t), `${t} table created`);
     assert.ok(state.metaCols.includes('projectId') && state.metaCols.includes('trackId'));
-    for (const col of ['launchedBy', 'squadId', 'squadName', 'controlTokenHash']) assert.ok(state.metaCols.includes(col), `${col} added to an older session_meta`);
+    for (const col of ['launchedBy', 'squadId', 'squadName', 'controlTokenHash', 'opencodeText']) assert.ok(state.metaCols.includes(col), `${col} added to an older session_meta`);
     assert.ok(state.projectCols.includes('defaultCwd'), 'defaultCwd added to an existing projects table');
 
     const after = JSON.parse(runInElectronNode(`
@@ -881,5 +881,32 @@ test('the rows of get-projects carry who launched a session and its squad name, 
       db.closeDb();
     `, dir);
     assert.equal(result.status, 0, result.stderr || result.stdout);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// opencode-tools.js: which OpenCode sessions got Switchboard's text, so that
+// only those are asked to drop it when they are resumed with the tools off.
+test("an OpenCode session's text is recorded on its own row, without touching the rest", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchboard-db-opencode-text-'));
+  try {
+    const out = runInElectronNode(`
+      const db = require(${JSON.stringify(path.join(APP_DIR, 'db.js'))});
+      db.setName('ses_named', 'Mine');
+      db.setSessionAssignment('ses_named', 'p1', null);
+      db.setOpencodeText('ses_named', true);
+      db.setOpencodeText('ses_new', true);
+      const written = [db.getMeta('ses_named'), db.getMeta('ses_new')];
+      db.setOpencodeText('ses_new', false);
+      db.setOpencodeText('ses_none', false);
+      console.log(JSON.stringify({ written, cleared: db.getMeta('ses_new'), none: db.getMeta('ses_none') }));
+    `, dir);
+    assert.equal(out.status, 0, out.stderr);
+    const { written, cleared, none } = JSON.parse(out.stdout.trim().split('\n').pop());
+    assert.deepEqual([written[0].opencodeText, written[0].name, written[0].projectId], [1, 'Mine', 'p1']);
+    assert.equal(written[1].opencodeText, 1, 'a session without a row gets one');
+    assert.equal(cleared.opencodeText, null);
+    assert.equal(none, null, 'clearing makes no row');
+    const state = inspectDb(dir);
+    assert.ok(state.metaCols.includes('opencodeText'), 'a new database has the column');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

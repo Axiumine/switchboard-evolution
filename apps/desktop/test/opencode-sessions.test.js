@@ -17,7 +17,17 @@ function fakeService(answer = () => ({ status: 200, body: null })) {
   };
 }
 
-const echoed = (method, path, { body }) => ({ status: 200, body: { id: body?.id, location: body?.location, model: body?.model, variant: body?.variant } });
+// As OpenCode 2.4.1 and 2.4.3 answer (the trial's logs): the session inside `data`, the effort inside its model, and
+// "default" for an effort that was not asked for, or that was put anywhere else.
+const echoed = (method, path, { body }) => ({
+  status: 200,
+  body: {
+    data: {
+      id: body?.id, projectID: '98323f3e', cost: 0, location: body?.location,
+      ...(body?.model && { model: { id: body.model.id, providerID: body.model.providerID, variant: body.model.variant ?? 'default' } }),
+    },
+  },
+});
 
 test('a new session is created with one POST, with its id and folder, and the answer is checked', async () => {
   const service = fakeService(echoed);
@@ -29,23 +39,32 @@ test('a new session is created with one POST, with its id and folder, and the an
   }]);
 });
 
-test('the model and its effort go in the same POST; the model is split at its first slash only', async () => {
+test('the model and its effort go in the same POST, the effort inside the model; the model is split at its first slash only', async () => {
   const service = fakeService(echoed);
   const sessions = createOpencodeSessions({ service });
   assert.deepEqual(await sessions.create({ id: 'ses_a', directory: '/Users/demo/app', model: 'openrouter/meta/llama-3', variant: 'high' }), { ok: true });
-  assert.equal(service.requests.length, 1);
-  assert.deepEqual(service.requests[0].body, {
-    id: 'ses_a', location: { directory: '/Users/demo/app' }, model: { providerID: 'openrouter', id: 'meta/llama-3' }, variant: 'high',
-  });
+  assert.deepEqual(await sessions.create({ id: 'ses_b', directory: '/Users/demo/app', model: 'p/m' }), { ok: true });
+  assert.deepEqual(service.requests.map(request => request.body), [
+    { id: 'ses_a', location: { directory: '/Users/demo/app' }, model: { providerID: 'openrouter', id: 'meta/llama-3', variant: 'high' } },
+    { id: 'ses_b', location: { directory: '/Users/demo/app' }, model: { providerID: 'p', id: 'm' } },
+  ]);
+});
+
+test('an effort without its model is a clear error, and nothing is sent', async () => {
+  const service = fakeService(echoed);
+  const result = await createOpencodeSessions({ service }).create({ id: 'ses_a', directory: '/Users/demo/app', variant: 'high' });
+  assert.deepEqual(result, { ok: false, error: 'The effort needs its model, as "provider/model".' });
+  assert.deepEqual(service.requests, []);
 });
 
 test('a creation that fails, or whose answer is not the session asked for, is a failure', async () => {
   const cases = {
     'another status': () => ({ status: 500, body: null }),
     'no service': () => ({ status: 0, body: null }),
-    'another id': () => ({ status: 200, body: { id: 'ses_other' } }),
-    'another model': (_m, _p, { body }) => ({ status: 200, body: { id: body.id, model: { providerID: 'x', id: 'y' }, variant: body.variant } }),
-    'another effort': (_m, _p, { body }) => ({ status: 200, body: { id: body.id, model: body.model, variant: 'low' } }),
+    'another id': () => ({ status: 200, body: { data: { id: 'ses_other' } } }),
+    'another model': (_m, _p, { body }) => ({ status: 200, body: { data: { id: body.id, model: { providerID: 'x', id: 'y', variant: body.model.variant } } } }),
+    'the effort it gives when it ignores the one asked for': (_m, _p, { body }) => ({ status: 200, body: { data: { id: body.id, model: { ...body.model, variant: 'default' } } } }),
+    'the session not inside data': (_m, _p, { body }) => ({ status: 200, body: { id: body.id, model: body.model } }),
     'no body': () => ({ status: 200, body: null }),
   };
   for (const [name, answer] of Object.entries(cases)) {

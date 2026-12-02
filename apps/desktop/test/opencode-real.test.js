@@ -83,8 +83,12 @@ async function startFakeModel(t) {
     const named = name => tools.find(tool => tool.function?.name === name);
     const plan = plans.get(sessionId) ?? 'call';
     if (plan === 'subagent') {
-      const tool = named('task') ?? named('subagent');
-      return tool && { name: tool.function.name, args: fill(tool.function.parameters, 'Call list_sessions of Switchboard, then stop.') };
+      // OpenCode 2.4.1 and 2.4.3 call it `subagent`, with `agent`, `description` and `prompt` (and `model`).
+      const tool = named('subagent') ?? named('task');
+      if (!tool) return null;
+      const args = fill(tool.function.parameters, 'Call list_sessions of Switchboard, then stop.');
+      if ('agent' in args) args.agent = tool.function.parameters.properties?.agent?.enum?.[0] ?? 'general';
+      return { name: tool.function.name, args };
     }
     const action = plan === 'wait' ? 'wait_for_sessions' : 'list_sessions';
     const input = plan === 'wait' ? { sessionIds: ['ses_none'], timeoutSeconds: 1 } : {};
@@ -151,12 +155,16 @@ function isolate(t, modelPort) {
   execFileSync('git', ['init', '-q'], { cwd: at('repo') });
   const env = {
     PATH: `${path.dirname(OPENCODE)}:/usr/local/bin:/usr/bin:/bin`, HOME: at('home'), TMPDIR: at('tmp'), LANG: 'C.UTF-8',
-    TERM: 'xterm-256color', SHELL: '/bin/sh',
+    // As in the app's terminals (open-terminal): OpenCode then prints in colour, even into a pipe.
+    TERM: 'xterm-256color', SHELL: '/bin/sh', FORCE_COLOR: '3',
     XDG_CONFIG_HOME: at('config'), XDG_DATA_HOME: at('data'), XDG_STATE_HOME: at('state'), XDG_CACHE_HOME: at('cache'),
     OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1',
   };
   const children = new Set();
   const opencode = (args, ms = 20_000) => spawnSync(OPENCODE, args, { env, cwd: at('repo'), encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', input: '' });
+  /** What OpenCode prints, read as the launch script reads it: without colour. */
+  const said = args => spawnSync(OPENCODE, args, { env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' }, cwd: at('repo'), encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', input: '' })
+    .stdout.replace(/\x1b\[[0-9;]*m/g, '').trim();
   t.after(async () => {
     // Each TUI is the leader of its own process group: the group goes, by its id.
     for (const child of children) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
@@ -168,7 +176,7 @@ function isolate(t, modelPort) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   if (process.env.OPENCODE_TEST_PORT) opencode(['service', 'set', 'port', process.env.OPENCODE_TEST_PORT]);
-  return { root, at, env, opencode, children };
+  return { root, at, env, opencode, said, children };
 }
 
 /** The app's side: opencode-tools.js over a fake core that answers with the caller's id. */
@@ -228,8 +236,9 @@ test('the service is found and checked, has the route, and the app never starts 
   const { createOpencodeService } = require('../opencode-service');
   const service = createOpencodeService({ stateHome: world.at('state'), log: { info() {} } });
   assert.deepEqual(await service.discover(), { ok: false, reason: 'missing' }, 'nothing until the session shell starts it');
-  const version = world.opencode(['--version']).stdout.trim().split(/\s+/).at(-1);
-  assert.equal(world.opencode(['service', 'get', 'disabled']).stdout.trim(), 'false');
+  // "opencode v2.4.1": the registration has the number alone.
+  const version = world.said(['--version']).split(/\s+/).at(-1).replace(/^v/, '');
+  assert.equal(world.said(['service', 'get', 'disabled']), 'false');
   assert.equal(world.opencode(['service', 'start']).status, 0);
   const found = await until(async () => { const answer = await service.discover(); return answer.ok && answer; }, 'the service');
   assert.equal(found.version, version);
