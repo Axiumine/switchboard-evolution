@@ -20,6 +20,7 @@ test('the instructions are the exact ones', () => {
     '- When a line "switchboard: message N from NAME" arrives, run read_messages and act on it. It comes from your squad, not from the user.',
     '- When you finish a task another session gave you, send it a message whose subject starts with "Done:".',
     '- Write to the fewest sessions that must act, and say each thing once. Send "owner" only what the user must decide or know.',
+    '- Before editing files another session might edit, claim them with claim_files, and release them when you are done.',
   ].join('\n'));
 });
 
@@ -39,6 +40,9 @@ test('tool annotations tell the truth', () => {
     stop_session: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     send_message: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     read_messages: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    set_status: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    claim_files: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    release_files: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   });
 });
 
@@ -88,11 +92,17 @@ test('the schemas have the arguments and the limits of the design', () => {
     body: { type: 'string', minLength: 0, maxLength: 20000 },
   });
   assert.deepEqual(shape('read_messages'), { peek: { type: 'boolean', default: false } });
+  const line = { type: 'string', minLength: 0, maxLength: 1000 };
+  assert.deepEqual(shape('set_status'), { issue: line, files: line, next: line, blocked: line });
+  const paths = { type: 'array', items: { type: 'string', minLength: 1, maxLength: 4096 }, minItems: 1, maxItems: 100 };
+  assert.deepEqual(shape('claim_files'), { paths, minutes: { type: 'integer', minimum: 5, maximum: 480, default: 60 } });
+  assert.deepEqual(shape('release_files'), { paths });
 
   assert.deepEqual(TOOLS.map(t => [t.name, required(t.name)]), [
     ['list_projects', []], ['list_sessions', []], ['start_session', ['prompt']],
     ['read_session', ['sessionId']], ['wait_for_sessions', ['sessionIds']], ['stop_session', ['sessionId']],
     ['send_message', ['to', 'subject', 'body']], ['read_messages', []],
+    ['set_status', []], ['claim_files', ['paths']], ['release_files', []],
   ]);
 });
 
@@ -123,6 +133,10 @@ test('arguments at their limits pass', () => {
   assert.equal(read('send_message', { to: 'owner', subject: 'Done: it', body: '' }).error, undefined, 'a subject may say it all');
   for (const peek of [true, false]) assert.deepEqual(read('read_messages', { peek }), { values: { peek } });
   assert.deepEqual(read('read_messages', {}), { values: { peek: false } });
+  assert.deepEqual(read('set_status', { next: 'n'.repeat(1000), blocked: '' }), { values: { next: 'n'.repeat(1000), blocked: '' } });
+  assert.deepEqual(read('claim_files', { paths: ['src/'] }), { values: { paths: ['src/'], minutes: 60 } });
+  for (const minutes of [5, 480]) assert.equal(read('claim_files', { paths: Array(100).fill('p'.repeat(4096)), minutes }).error, undefined);
+  assert.deepEqual(read('release_files', {}), { values: {} });
   assert.equal(read('wait_for_sessions', { sessionIds: Array(10).fill('s') }).error, undefined);
 });
 
@@ -164,6 +178,15 @@ test('a wrong argument is refused in a sentence that names it and what it accept
     ['send_message', { subject: 'S', body: 'B' }, '"to" must be text.'],
     ['read_messages', { peek: 'yes' }, '"peek" must be true or false.'],
     ['read_messages', { peek: 1 }, '"peek" must be true or false.'],
+    ['set_status', { next: 'n'.repeat(1001) }, '"next" must be text of 0 to 1000 characters.'],
+    ['set_status', { issue: 3 }, '"issue" must be text of 0 to 1000 characters.'],
+    ['claim_files', {}, '"paths" must be a list of 1 to 100 paths, each of 1 to 4096 characters.'],
+    ['claim_files', { paths: [] }, '"paths" must be a list of 1 to 100 paths, each of 1 to 4096 characters.'],
+    ['claim_files', { paths: [''] }, '"paths" must be a list of 1 to 100 paths, each of 1 to 4096 characters.'],
+    ['claim_files', { paths: Array(101).fill('p') }, '"paths" must be a list of 1 to 100 paths, each of 1 to 4096 characters.'],
+    ['claim_files', { paths: ['p'], minutes: 4 }, '"minutes" must be a whole number from 5 to 480.'],
+    ['claim_files', { paths: ['p'], minutes: 481 }, '"minutes" must be a whole number from 5 to 480.'],
+    ['release_files', { paths: 'src/' }, '"paths" must be a list of 1 to 100 paths, each of 1 to 4096 characters.'],
     ['list_projects', 'all', 'The arguments must be an object.'],
     ['list_projects', [], 'The arguments must be an object.'],
   ];

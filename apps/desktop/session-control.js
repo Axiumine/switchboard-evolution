@@ -1,14 +1,15 @@
 // What a running session may do to others through Switchboard's tools
 // (session-control-tools.js): start sessions, list and read them, wait for
-// them, stop them, and message its squad. The ids, states and waits of live
+// them, stop them, and message its squad and share what each one does and the
+// files it edits. The ids, states and waits of live
 // sessions are in session-control-live.js; the squad's files in
 // squad-store.js, and the lines that wake a session for a message in
 // squad-delivery.js.
 //
 // A squad is a first session and the sessions started from it, at any level.
 // The first one gets its squad, and the name "lead", when its first launch
-// succeeds or when it first sends a message; each session it or the others
-// start gets a name of its own.
+// succeeds or when it first writes to its squad (a message, its status, a
+// claim); each session it or the others start gets a name of its own.
 //
 // Agents choose the CLI, the model and the effort of a session they start,
 // never its permissions: every other option comes from its folder's settings,
@@ -145,7 +146,8 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *   newId()                 a new squad id
  *   log                     { error }
  *   setTimer, clearTimer    setTimeout and clearTimeout, unless a test says otherwise
- *   squads                  createSquadStore (squad-store.js): the squads' messages
+ *   squads                  createSquadStore (squad-store.js): the squads' messages,
+ *                           what their members do and the files they claim
  *   wake(id, line)          gives a running session the line of a message for it (squad-delivery.js)
  *   hasTools(id)            whether a running session has Switchboard's tools now, so
  *                           that it can read its messages
@@ -432,7 +434,13 @@ function createSessionControl({
     }
     const squadId = db.getMeta(caller.id)?.squadId;
     const ids = squadId ? db.squadMembers(squadId).map(member => member.sessionId) : [caller.id];
-    return ids.map(rowOf).map(row => listed(row, placeOf(row.sessionId, row.projectPath).project));
+    const held = squadId ? squads.claims(squadId) : [];
+    // In the squad, what each one does and the files it holds (design 9).
+    return ids.map(rowOf).map(row => ({
+      ...listed(row, placeOf(row.sessionId, row.projectPath).project),
+      status: squadId && row.squadName ? squads.statusOf(squadId, row.squadName) : null,
+      claims: held.filter(claim => claim.by === row.squadName).map(({ path: claimed, until }) => ({ path: claimed, until })),
+    }));
   }
 
   /**
@@ -553,8 +561,8 @@ function createSessionControl({
     return squads.writeStory(squadId, members);
   }
 
-  /** The story follows each message; the message is sent even if the story cannot be written. */
-  function storyAfterMessage(squadId) {
+  /** The story follows each change; the change is made even if the story cannot be written. */
+  function storyAfterChange(squadId) {
     try {
       writeStory(squadId);
     } catch (err) {
@@ -568,13 +576,44 @@ function createSessionControl({
     const { number } = squads.post({ squadId, from: name, to: address, subject, body });
     for (const member of wakes) wake(member.sessionId, wakeLine(number, name));
     if (address === OWNER) emit('terminal-notification', caller.id, `Message for you: ${subject}`, 'attention');
-    storyAfterMessage(squadId);
+    storyAfterChange(squadId);
     return { number };
   }
 
   function readMessages(caller, { peek }) {
     const { squadId, squadName } = db.getMeta(caller.id) ?? {};
     return squadId ? squads.unread(squadId, squadName, { peek }) : [];
+  }
+
+  // --- Status and claimed files (design 9) ---
+
+  function setStatus(caller, fields) {
+    const { squadId, name } = ownSquad(caller.id);
+    const status = squads.setStatus(squadId, name, fields);
+    storyAfterChange(squadId);
+    return status;
+  }
+
+  /** The folder a caller's paths are from: the one it runs in. */
+  function callerFolder(caller) {
+    return runningSession(caller.id)?.projectPath || refuse(NOT_OPEN);
+  }
+
+  function claimFiles(caller, { paths, minutes }) {
+    const folder = callerFolder(caller);
+    const { squadId, name } = ownSquad(caller.id);
+    const result = squads.claim(squadId, name, folder, paths, minutes);
+    storyAfterChange(squadId);
+    return result;
+  }
+
+  function releaseFiles(caller, { paths }) {
+    const folder = callerFolder(caller);
+    const { squadId, squadName } = db.getMeta(caller.id) ?? {};
+    if (!squadId) return { released: 0 };
+    const released = squads.release(squadId, squadName, paths ?? null, folder);
+    if (released) storyAfterChange(squadId);
+    return { released };
   }
 
   /** "Squad messages" in a session's menu (main.js get-squad-story). */
@@ -598,6 +637,9 @@ function createSessionControl({
     stop_session: stopOne,
     send_message: sendMessage,
     read_messages: readMessages,
+    set_status: setStatus,
+    claim_files: claimFiles,
+    release_files: releaseFiles,
   };
 
   async function call(callerId, name, args, context) {

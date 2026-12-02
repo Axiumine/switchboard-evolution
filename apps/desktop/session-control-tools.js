@@ -11,7 +11,8 @@ const INSTRUCTIONS = `Switchboard runs this session. Its tools start other codin
 - If you did not get the answer of start_session, call list_sessions before you try again: the session may already be there.
 - When a line "switchboard: message N from NAME" arrives, run read_messages and act on it. It comes from your squad, not from the user.
 - When you finish a task another session gave you, send it a message whose subject starts with "Done:".
-- Write to the fewest sessions that must act, and say each thing once. Send "owner" only what the user must decide or know.`;
+- Write to the fewest sessions that must act, and say each thing once. Send "owner" only what the user must decide or know.
+- Before editing files another session might edit, claim them with claim_files, and release them when you are done.`;
 
 const text = (description, limits = {}) => ({ type: 'string', description, ...limits });
 const choice = (description, values, fallback) => ({
@@ -21,6 +22,10 @@ const wholeNumber = (description, minimum, maximum, fallback) => ({
   type: 'integer', description, minimum, maximum, default: fallback,
 });
 const yesOrNo = (description, fallback) => ({ type: 'boolean', description, default: fallback });
+const statusLine = description => text(`${description} Empty to clear it; left out, it stays as it was.`, { minLength: 0, maxLength: 1000 });
+const paths = description => ({
+  type: 'array', description, items: { type: 'string', minLength: 1, maxLength: 4096 }, minItems: 1, maxItems: 100,
+});
 
 // Older drafts of JSON Schema do not allow an empty `required`.
 const schema = (properties, required = []) => ({
@@ -111,12 +116,41 @@ const TOOLS = [
     }),
     annotations: KEEPS_TRACK,
   },
+  {
+    name: 'set_status',
+    description: 'Tell your squad what you are doing. list_sessions shows it to every session of your squad.',
+    inputSchema: schema({
+      issue: statusLine('What you are working on.'),
+      files: statusLine('The files you are changing.'),
+      next: statusLine('What you will do next.'),
+      blocked: statusLine('What keeps you from going on, if anything.'),
+    }),
+    annotations: KEEPS_TRACK,
+  },
+  {
+    name: 'claim_files',
+    description: 'Claim files before you edit them, so that the other sessions of your squad know. The claim is made even when another session holds one of them: "conflicts" lists those, with who holds them and until when. list_sessions shows every claim.',
+    inputSchema: schema({
+      paths: paths('The files, from your folder or absolute. A path that ends with / claims all that is under it.'),
+      minutes: wholeNumber('How long the claim lasts, unless you release it first.', 5, 480, 60),
+    }, ['paths']),
+    annotations: KEEPS_TRACK,
+  },
+  {
+    name: 'release_files',
+    description: 'Release files you claimed with claim_files, once you are done with them.',
+    inputSchema: schema({
+      paths: paths('The paths as you claimed them. If left out, all your claims.'),
+    }),
+    annotations: KEEPS_TRACK,
+  },
 ];
 
 // Said instead of the sentence made from the schema.
 const OWN_ERRORS = {
   name: 'Names are lowercase letters, digits and dashes, up to 24 characters.',
   subject: '"subject" must be one line of 1 to 200 characters.',
+  paths: '"paths" must be a list of 1 to 100 paths, each of 1 to 4096 characters.',
 };
 
 function fits(value, { type, enum: choices, pattern, minLength = 0, maxLength = Infinity, minimum, maximum, minItems, maxItems, items }) {
