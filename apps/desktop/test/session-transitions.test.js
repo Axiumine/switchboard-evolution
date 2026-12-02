@@ -783,7 +783,8 @@ function startApp(root, db = null) {
     // Without Switchboard's tools: session-tools.test.js has them, and opencode-tools.test.js OpenCode's.
     ...require(path.join(root, 'session-mcp-config')), CLIS_WITH_TOOLS: new Set(), giveTools: () => null, endTools() {}, endSessionTools() {},
     opencodeTools: { plan: () => ({ tools: false, script: null }), started: () => null, discard() {}, adopted() {} },
-    ...require(path.join(root, 'launched-settings')),
+    // Nothing saved: the command guard is off, as by default (session-tools.test.js has it on).
+    ...require(path.join(root, 'launched-settings')), effectiveSettings: () => ({}),
     startMcpServer: async () => ({ port: 1 }), closeMcpServer() {}, rekeyMcpServer() {},
     createTerminalActivity: () => ({}), startTerminalActivitySweep() {},
     sessionWindows: { takeOwnership() {}, reattach() {} },

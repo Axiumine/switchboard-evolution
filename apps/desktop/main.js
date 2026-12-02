@@ -28,7 +28,7 @@ const { createControlTokens } = require('./session-control-tokens');
 const { createMcpHttpServer, createRpcHandler } = require('./session-control-mcp');
 const { createOpencodeTools } = require('./opencode-tools');
 const { isTokenVar, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken } = require('./session-mcp-config');
-const { launchedClaudeSettings } = require('./launched-settings');
+const { launchedClaudeSettings, guardHooks, writeGuardRules, followGuardRules } = require('./launched-settings');
 const { createSessionNotices } = require('./session-notices');
 const { createSessionAlerts } = require('./session-alerts');
 const { createLookingCheck, createDesktopNotifications } = require('./desktop-notifications');
@@ -1939,6 +1939,7 @@ const settingsPatcher = createSettingsPatcher({
   setSetting: (key, value) => {
     setSetting(key, value);
     opencodeTools.settingsChanged();
+    if (key === 'global') guardRulesChanged();
   },
   harnessIds: launchableHarnessIds,
   launchableHarnessIds,
@@ -2032,6 +2033,10 @@ const SETTING_DEFAULTS = {
   agentSessionsMaxChildren: 6,
   agentSessionsMaxDepth: 2,
   agentSessionsMaxRunning: 10,
+  // The command guard of the Claude sessions they start (agent-guard.js): off,
+  // and its rules empty for the built-in list.
+  agentSessionsGuard: false,
+  agentSessionsForbid: '',
   // Codex equivalents of the permission settings above. Kept separate because
   // the vocabularies do not map: codex has no permission modes, and Claude has
   // no sandbox policy. An empty value means "leave it to codex's own config".
@@ -4149,13 +4154,37 @@ function launchedSessionError(sessionOptions) {
   return null;
 }
 
+/** Where the command guard's rules are: the hook of each session it checks reads them at every command. */
+function guardRulesFile() {
+  return path.join(sessionMcpDir(), 'forbid.txt');
+}
+
 /**
  * The --settings of a Claude session that another one asked for: only the
- * app's own hooks (launched-settings.js), and none yet. null for any other.
+ * app's own hooks (launched-settings.js), the command guard's while it is on,
+ * with its rules written first. null for any other, or with the guard off.
  */
-function launchedSessionSettings(harnessId, sessionOptions) {
+function launchedSessionSettings(harnessId, sessionOptions, projectPath) {
   if (!sessionOptions?.launch || harnessId !== 'claude') return null;
-  return launchedClaudeSettings();
+  const { agentSessionsGuard, agentSessionsForbid } = effectiveSettings(projectPath);
+  if (!agentSessionsGuard) return launchedClaudeSettings();
+  const file = guardRulesFile();
+  try {
+    writeGuardRules(file, agentSessionsForbid);
+  } catch (err) {
+    // The hook then reads the rules written before, or holds every command without any.
+    log.error('[session-control] could not write the command rules', err);
+  }
+  return launchedClaudeSettings(guardHooks(file));
+}
+
+/** A change of the rules reaches the sessions the guard already checks. */
+function guardRulesChanged() {
+  try {
+    followGuardRules(guardRulesFile(), effectiveSettings(null).agentSessionsForbid);
+  } catch (err) {
+    log.error('[session-control] could not write the command rules', err);
+  }
 }
 
 /**
@@ -4472,7 +4501,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       // spliced into the command line as shell syntax. Only this code gives
       // --settings: no option of a window, a phone or a schedule can.
       const launchInput = { sessionId: launchId, isNew: startFresh, options: given ? { ...sessionOptions, ...given.options } : sessionOptions };
-      const launchedSettings = launchedSessionSettings(harness.id, sessionOptions);
+      const launchedSettings = launchedSessionSettings(harness.id, sessionOptions, projectPath);
       if (launchedSettings) launchInput.settings = launchedSettings;
       const cliArgs = harness.buildLaunchArgs(launchInput);
 

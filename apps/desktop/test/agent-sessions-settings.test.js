@@ -1,8 +1,9 @@
-// The four settings of "Sessions started by sessions": their catalog entries
+// The settings of "Sessions started by sessions": their catalog entries
 // (limits, defaults, words), the values the main process runs with (the real
 // SETTING_DEFAULTS and resolveEffectiveSettings, a folder over the global
 // one, saved by the real patcher) and the panel's controls on the global page
-// and on a folder's page.
+// and on a folder's page. The last two are the command guard's (R86): off by
+// default, for the whole app.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -30,13 +31,59 @@ const WORDS = {
   agentSessionsMaxRunning: { label: LIMITS.agentSessionsMaxRunning.label, help: 'Across all projects. Sessions you start yourself do not count.' },
 };
 
+// The command guard (agent-guard.js): its switch and its rules.
+const GUARD_KEYS = ['agentSessionsGuard', 'agentSessionsForbid'];
+const GUARD_WORDS = {
+  agentSessionsGuard: {
+    label: 'Hold dangerous commands in Claude sessions started by sessions',
+    help: 'Checks Claude sessions only. Codex and OpenCode sessions started by sessions are not checked.',
+  },
+  agentSessionsForbid: {
+    label: 'Commands to hold (one regular expression per line; empty for the built-in list)',
+    help: 'Start an exception with !, a comment with #.',
+  },
+};
+
 const field = key => M.FIELDS.find(f => f.key === key);
 
-test('the catalog has the four settings, in the Agents tab and in this order, after Session Launch', () => {
+test('the catalog has the six settings, in the Agents tab and in this order, after Session Launch', () => {
   const agents = M.FIELDS.filter(f => f.tab === 'agents');
-  assert.deepEqual(agents.slice(-4).map(f => f.key), KEYS);
-  assert.deepEqual(agents.slice(-4).map(f => f.section), Array(4).fill(SECTION));
-  assert.deepEqual(M.FIELDS.filter(f => KEYS.includes(f.key)).map(f => f.key), KEYS);
+  const all = [...KEYS, ...GUARD_KEYS];
+  assert.deepEqual(agents.slice(-6).map(f => f.key), all);
+  assert.deepEqual(agents.slice(-6).map(f => f.section), Array(6).fill(SECTION));
+  assert.deepEqual(M.FIELDS.filter(f => all.includes(f.key)).map(f => f.key), all);
+});
+
+test('the guard: its words, off by default, and its rules empty, up to 8000 characters, for the whole app', () => {
+  for (const key of GUARD_KEYS) {
+    assert.equal(field(key).label, GUARD_WORDS[key].label, key);
+    assert.equal(field(key).help, GUARD_WORDS[key].help, key);
+    assert.equal(field(key).folder, false, key);
+  }
+  assert.deepEqual([field('agentSessionsGuard').kind, field('agentSessionsGuard').default], ['bool', false]);
+  const rules = field('agentSessionsForbid');
+  assert.deepEqual([rules.kind, rules.default, rules.maxLength, rules.multiline], ['text', '', 8000, true]);
+  for (const key of GUARD_KEYS) {
+    for (const value of [key === 'agentSessionsGuard' ? true : 'git +stash', null]) {
+      assert.deepEqual(M.validateFolderPatch({ [key]: value }), { ok: false, error: `Unsupported setting: ${key}` }, `${key} ${value}`);
+    }
+  }
+});
+
+test('the guard takes a switch, and its rules one expression per line, trimmed, up to 8000 characters', () => {
+  for (const ok of [true, false]) assert.deepEqual(M.validateGlobalPatch({ agentSessionsGuard: ok }), { ok: true, patch: { agentSessionsGuard: ok } });
+  for (const bad of ['true', 1, null, '']) assert.equal(M.validateGlobalPatch({ agentSessionsGuard: bad }).ok, false, String(bad));
+  const text = '# Mine\r\n!git +stash +list\ngit +stash\n\tgit +clean';
+  assert.deepEqual(M.validateGlobalPatch({ agentSessionsForbid: `\n ${text} \n` }), { ok: true, patch: { agentSessionsForbid: text } });
+  assert.deepEqual(M.validateGlobalPatch({ agentSessionsForbid: '' }), { ok: true, patch: { agentSessionsForbid: '' } });
+  const long = 'x'.repeat(7998) + '\n';
+  assert.deepEqual(M.validateGlobalPatch({ agentSessionsForbid: long + 'y' }), { ok: true, patch: { agentSessionsForbid: long + 'y' } });
+  assert.deepEqual(M.validateGlobalPatch({ agentSessionsForbid: long + 'yz' }),
+    { ok: false, error: `${GUARD_WORDS.agentSessionsForbid.label} is too long (at most 8000 characters)` });
+  for (const bad of ['git\u0000x', 'a\u001bb', 3, null]) assert.equal(M.validateGlobalPatch({ agentSessionsForbid: bad }).ok, false, JSON.stringify(bad));
+  // The other text settings stay on one line.
+  assert.deepEqual(M.validateGlobalPatch({ preLaunchCmd: 'a\nb' }), { ok: false, error: 'Pre-launch Command must be a single line' });
+  assert.deepEqual(M.validateFolderPatch({ worktreeName: 'a\rb' }), { ok: false, error: 'Worktree Name must be a single line' });
 });
 
 test('the labels and the help texts are the exact ones', () => {
@@ -111,11 +158,20 @@ const defaultsStart = main.indexOf('const SETTING_DEFAULTS = {');
 const SETTING_DEFAULTS = defaultsStart < 0 ? null
   : vm.runInNewContext('(' + main.slice(defaultsStart + 'const SETTING_DEFAULTS = '.length, main.indexOf('\n};', defaultsStart) + 2) + ')');
 
-test('SETTING_DEFAULTS has the four settings with the catalog\'s defaults', () => {
+test('SETTING_DEFAULTS has the six settings with the catalog\'s defaults', () => {
   assert.ok(SETTING_DEFAULTS, 'main.js has SETTING_DEFAULTS');
   assert.equal(SETTING_DEFAULTS.agentSessions, true);
   for (const [key, { default: d }] of Object.entries(LIMITS)) assert.equal(SETTING_DEFAULTS[key], d, key);
-  for (const key of KEYS) assert.equal(SETTING_DEFAULTS[key], field(key).default, key);
+  assert.equal(SETTING_DEFAULTS.agentSessionsGuard, false);
+  assert.equal(SETTING_DEFAULTS.agentSessionsForbid, '');
+  for (const key of [...KEYS, ...GUARD_KEYS]) assert.equal(SETTING_DEFAULTS[key], field(key).default, key);
+});
+
+test('the guard is off and its rules are empty until saved; the saved values win', () => {
+  assert.deepEqual(GUARD_KEYS.map(k => resolveEffectiveSettings(SETTING_DEFAULTS, {}, {})[k]), [false, '']);
+  assert.deepEqual(GUARD_KEYS.map(k => M.effectiveGlobalValues({}, SETTING_DEFAULTS)[k]), [false, '']);
+  const saved = { agentSessionsGuard: true, agentSessionsForbid: 'git +stash' };
+  assert.deepEqual(GUARD_KEYS.map(k => resolveEffectiveSettings(SETTING_DEFAULTS, saved, {})[k]), [true, 'git +stash']);
 });
 
 test('nothing saved: the defaults; the saved global values win; the catalog agrees', () => {
@@ -195,10 +251,14 @@ function drawAgents(isProject) {
   const end = panel.indexOf('`;\n', start) + 1;
   assert.ok(start > 0 && end > start, 'the panel has agentsSections');
   const source = panel.slice(start + 'const agentsSections = '.length, end);
-  const values = { agentSessionsValue: true, agentSessionsMaxChildrenValue: 6, agentSessionsMaxDepthValue: 2, agentSessionsMaxRunningValue: 10 };
+  const values = {
+    agentSessionsValue: true, agentSessionsMaxChildrenValue: 6, agentSessionsMaxDepthValue: 2, agentSessionsMaxRunningValue: 10,
+    agentSessionsGuardValue: false, agentSessionsForbidValue: 'git +stash\n<b>&',
+  };
   const stubs = {
     isProject, harnessFields: '', useGlobalCheckbox: name => (isProject ? `<label class="settings-use-global"><input class="use-global-cb" data-field="${name}"></label>` : ''),
-    fieldDisabled: () => '', escapeHtml: s => String(s),
+    // As the panel's own (utils.js): what textContent gives as HTML.
+    fieldDisabled: () => '', escapeHtml: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
     PERMISSION_MODES: [{ value: null, label: 'Default' }], CODEX_SANDBOX_MODES: [], CODEX_APPROVAL_POLICIES: [],
     permModeValue: null, codexSandboxValue: '', codexApprovalValue: '', codexModelValue: '', worktreeValue: false, worktreeNameValue: '',
     chromeValue: false, preLaunchValue: '', addDirsValue: '', ...values,
@@ -234,6 +294,38 @@ test('a folder\'s page draws agentSessions with "Use global default" and none of
     assert.ok(!html.includes(WORDS[key].help), `${key}: help is not on the folder page`);
   }
   assert.ok(!/sv-agent-sessions-max/.test(html), 'no control of a limit');
+});
+
+test('the global page draws the guard\'s switch and a box of rules, last, with the catalog\'s words; a folder\'s page neither', () => {
+  const html = drawAgents(false);
+  const guard = html.indexOf('id="sv-agent-sessions-guard"');
+  const rules = html.indexOf('id="sv-agent-sessions-forbid"');
+  assert.ok(guard > html.indexOf('id="sv-agent-sessions-max-running"'), 'after the limits');
+  assert.ok(rules > guard);
+  assert.match(html, /<input type="checkbox" id="sv-agent-sessions-guard" >/, 'a switch, off');
+  assert.match(html, /<textarea [^>]*id="sv-agent-sessions-forbid"[^>]*maxlength="8000"[^>]*>git \+stash\n&lt;b&gt;&amp;<\/textarea>/, 'the saved rules, as text');
+  for (const key of GUARD_KEYS) {
+    assert.ok(html.includes(`>${GUARD_WORDS[key].label}<`), `${key}: label`);
+    assert.ok(html.includes(`>${GUARD_WORDS[key].help}<`), `${key}: help`);
+  }
+  const folder = drawAgents(true);
+  assert.ok(!/sv-agent-sessions-guard|sv-agent-sessions-forbid/.test(folder), 'no control of the guard on a folder\'s page');
+  for (const key of GUARD_KEYS) assert.ok(!folder.includes(GUARD_WORDS[key].label), key);
+});
+
+test('the panel saves the box of rules when it is left, and leaves it alone while it is typed in', () => {
+  const ids = vm.runInNewContext('(' + panel.slice(panel.indexOf('const CONTROL_IDS = ') + 'const CONTROL_IDS = '.length, panel.indexOf('\n  };', panel.indexOf('const CONTROL_IDS = ')) + 4) + ')');
+  assert.deepEqual([ids.agentSessionsGuard, ids.agentSessionsForbid], ['sv-agent-sessions-guard', 'sv-agent-sessions-forbid']);
+  const start = panel.indexOf('const FALLBACKS = ');
+  const fallbacks = vm.runInNewContext('(' + panel.slice(start + 'const FALLBACKS = '.length, panel.indexOf('\n  };', start) + 4) + ')');
+  assert.deepEqual(GUARD_KEYS.map(k => fallbacks[k]), [false, '']);
+  const at = panel.indexOf('const isTyping = ');
+  const document = { activeElement: null };
+  const isTyping = vm.runInNewContext(panel.slice(at + 'const isTyping = '.length, panel.indexOf(';\n', at)), { document });
+  const box = { type: 'textarea' };
+  assert.equal(isTyping(box), false);
+  document.activeElement = box;
+  assert.equal(isTyping(box), true, 'a box being typed in');
 });
 
 test('the panel knows each control and the fallback of agentSessions and of the limits', () => {

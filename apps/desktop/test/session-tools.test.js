@@ -785,7 +785,8 @@ inApp('nothing can run between reading the setting and the start of the process,
   const launches = {
     claude: [() => app.open('claude'), all],
     codex: [() => app.open('codex', { runtime: 'codex' }), all],
-    'a child': [() => start('claude'), all],
+    // An agent's Claude start also reads whether the command guard is on, just before its arguments.
+    'a child': [() => start('claude'), ['open', 'check', 'settings', 'url', 'token', 'file', 'settings', 'arguments', 'command', 'start']],
     'a Codex child': [() => start('codex'), all],
     // Its tools come from the app after the start (opencode-tools.js): only the setting is read here.
     opencode: [() => app.open('opencode', { runtime: 'opencode' }), without('url', 'token', 'file')],
@@ -2329,6 +2330,68 @@ inApp("only an agent's start can have the app's --settings: not the window, the 
   assert.deepEqual(app.errors, []);
 });
 
+inApp("with the command guard on, a Claude session that another one starts gets its hook in --settings and nothing else; Codex and OpenCode get none", async (world) => {
+  const { db, fs, path, mcpDir, spawnSync } = world;
+  const room = { agentSessionsMaxChildren: 10 }; // for the eight starts of one lead
+  db.setSetting('global', room);
+  const app = await world.start();
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  // Each start without what is new in every start: ids, tokens and their variables, hashes.
+  const same = value => JSON.stringify(value)
+    .replace(/SWITCHBOARD_MCP_TOKEN_[0-9a-f]{32}/g, '<token variable>')
+    .replace(/switchboard_[0-9a-f]{32}/g, 'switchboard_<id>') // Codex's tag: its session's id without dashes
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')
+    .replace(/ses_[0-9A-Za-z]{26}/g, '<OpenCode id>')
+    .replace(/(?<![\w-])[\w-]{43}(?![\w-])/g, '<token>')
+    .replace(/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/g, '<hash>');
+  const start = async (cli) => {
+    const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli });
+    assert.equal(child.error, undefined, cli);
+    const { file, cwd, env, labels } = app.started.at(-1);
+    const { launch: _theirs, ...options } = app.inputs.at(-1).options; // which session started it
+    return { input: { ...app.inputs.at(-1), options }, cli: world.runCli(app.started.at(-1)).args, file, cwd, env, labels };
+  };
+
+  // Off, as by default: the starts that the guard leaves as they are.
+  const off = {};
+  for (const cli of ['claude', 'codex', 'opencode']) off[cli] = await start(cli);
+  assert.deepEqual(world.files().filter(name => !name.endsWith('.json')), [], 'no rules file while the guard is off');
+
+  db.setSetting('global', { ...room, agentSessionsGuard: true, agentSessionsForbid: 'example +command' });
+  const claude = await start('claude');
+  const rules = path.join(mcpDir, 'forbid.txt');
+  assert.equal(fs.readFileSync(rules, 'utf8'), 'example +command', 'the rules of the setting');
+  const settings = JSON.parse(claude.cli[claude.cli.indexOf('--settings') + 1]);
+  assert.deepEqual(settings, { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{
+    type: 'command',
+    command: `ELECTRON_RUN_AS_NODE=1 "${process.execPath}" "${path.join(process.cwd(), 'agent-guard.js')}" "${rules}"`,
+  }] }] } });
+  assert.deepEqual(claude.input.settings, settings);
+  // Apart from it, the same start as with the guard off.
+  const { settings: _hook, ...input } = claude.input;
+  const args = claude.cli.filter((_arg, i) => i !== claude.cli.indexOf('--settings') && i !== claude.cli.indexOf('--settings') + 1);
+  assert.equal(same({ ...claude, input, cli: args }), same(off.claude));
+  // Its hook, as Claude runs it: the app's own program as Node, the rules of the file.
+  const ask = command => spawnSync('/bin/sh', ['-c', settings.hooks.PreToolUse[0].hooks[0].command], {
+    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL',
+  });
+  const held = ask('example command');
+  assert.equal(held.status, 0, held.stderr);
+  assert.equal(JSON.parse(held.stdout).hookSpecificOutput.permissionDecisionReason, 'Switchboard holds this command in sessions started by sessions: example +command');
+  assert.deepEqual([ask('git status').stdout, ask('git status').status], ['', 0]);
+
+  for (const cli of ['codex', 'opencode']) {
+    const started = await start(cli);
+    assert.equal(Object.hasOwn(started.input, 'settings'), false, cli);
+    assert.equal(same(started), same(off[cli]), `${cli}: no hook, nothing else`);
+  }
+  // Empty rules: the built-in list.
+  db.setSetting('global', { ...room, agentSessionsGuard: true, agentSessionsForbid: '' });
+  await start('claude');
+  assert.equal(fs.readFileSync(rules, 'utf8'), require(path.join(process.cwd(), 'agent-forbid.js')).DEFAULT_RULES);
+  assert.deepEqual(app.errors, []);
+});
+
 // --- OpenCode: the tools come from the app, after a start through the launch script (opencode-tools.js) ---
 
 inApp('an OpenCode session with the tools starts through its launch script, and OpenCode gets what it got before', async (world) => {
@@ -2497,6 +2560,43 @@ inApp('an OpenCode session that herdr-core kept is tracked again at the next sta
   await again.exit('oc-kept');
   assert.equal(kept.opencode, null);
   assert.deepEqual(again.errors, []);
+});
+
+plainTest('a change of the rules saved by the panel or a phone reaches the sessions the guard already checks', (t) => {
+  const main = fs.readFileSync(path.join(DESKTOP, 'main.js'), 'utf8');
+  const between = (from, to) => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-follow-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Map();
+  const errors = [];
+  const context = require('node:vm').createContext({
+    path, require: name => require(name.startsWith('./') ? path.join(DESKTOP, name) : name),
+    ...require(path.join(DESKTOP, 'settings-patch')), ...require(path.join(DESKTOP, 'launched-settings')), ...require(path.join(DESKTOP, 'resolve-effective-settings')),
+    getSetting: key => store.get(key), setSetting: (key, value) => store.set(key, value),
+    opencodeTools: { settingsChanged() {} }, launchableHarnessIds: () => ['claude'], getShellProfiles: () => [],
+    harnessSetChanged() {}, lspManager: { stopAll() {} }, webContents: { getAllWebContents: () => [] }, emit() {},
+    log: { error: (...args) => errors.push(args.join(' ')) }, sessionMcpDir: () => dir,
+  });
+  require('node:vm').runInContext([
+    between('const SETTING_DEFAULTS = {', '// --- Harness enablement ---'),
+    between('function effectiveSettings(', "ipcMain.handle('get-effective-settings'"),
+    between('const settingsPatcher = createSettingsPatcher({', "ipcMain.handle('patch-setting'"),
+    between('/** Where the command guard', '/**\n * A start that failed after its process had started'),
+  ].join('\n'), context);
+  const patch = value => require('node:vm').runInContext(`settingsPatcher.patch('global', ${JSON.stringify(value)})`, context);
+  const rules = path.join(dir, 'forbid.txt');
+
+  return (async () => {
+    await patch({ agentSessionsForbid: 'git +stash' });
+    assert.deepEqual(fs.readdirSync(dir), [], 'no guarded session yet: nothing is written');
+    fs.writeFileSync(rules, 'git +stash');
+    await patch({ agentSessionsForbid: 'git +clean' });
+    assert.equal(fs.readFileSync(rules, 'utf8'), 'git +clean');
+    await patch({ agentSessionsGuard: false });
+    await patch({ agentSessionsForbid: '' });
+    assert.equal(fs.readFileSync(rules, 'utf8'), require(path.join(DESKTOP, 'agent-forbid')).DEFAULT_RULES, 'empty: the built-in list');
+    assert.deepEqual(errors, []);
+  })();
 });
 
 plainTest('every way a setting is saved, and every change OpenCode records, reaches the OpenCode sessions', () => {

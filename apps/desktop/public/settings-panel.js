@@ -50,6 +50,8 @@
     agentSessionsMaxChildren: 'sv-agent-sessions-max-children',
     agentSessionsMaxDepth: 'sv-agent-sessions-max-depth',
     agentSessionsMaxRunning: 'sv-agent-sessions-max-running',
+    agentSessionsGuard: 'sv-agent-sessions-guard',
+    agentSessionsForbid: 'sv-agent-sessions-forbid',
   };
 
   // What a field shows when neither the settings nor the app's defaults have a value.
@@ -59,6 +61,7 @@
     visibleSessionCount: 10, sessionMaxAgeDays: 3, navBackDepth: 20, appTheme: 'switchboard', uiFont: 'default', codeFont: 'default', mcpEmulation: true, shellProfile: 'auto',
     desktopNotifications: true,
     agentSessions: true, agentSessionsMaxChildren: 6, agentSessionsMaxDepth: 2, agentSessionsMaxRunning: 10,
+    agentSessionsGuard: false, agentSessionsForbid: '',
   };
 
   // The page on screen follows settings changed elsewhere (a phone, another
@@ -156,7 +159,7 @@
 
   const showsValue = (key, value) => JSON.stringify(readControl(key)) === JSON.stringify(value ?? null);
   // A field being typed in is not overwritten by a change made elsewhere.
-  const isTyping = el => !!el && el === document.activeElement && (el.type === 'text' || el.type === 'number');
+  const isTyping = el => !!el && el === document.activeElement && (el.type === 'text' || el.type === 'number' || el.type === 'textarea');
 
   // At least one CLI has to stay on, or the sidebar has nothing to show and
   // the "+" menu nothing to offer. The last one still switched on is locked
@@ -381,6 +384,8 @@
     const agentSessionsMaxChildrenValue = fieldValue('agentSessionsMaxChildren');
     const agentSessionsMaxDepthValue = fieldValue('agentSessionsMaxDepth');
     const agentSessionsMaxRunningValue = fieldValue('agentSessionsMaxRunning');
+    const agentSessionsGuardValue = fieldValue('agentSessionsGuard');
+    const agentSessionsForbidValue = fieldValue('agentSessionsForbid');
     // Global-only: where new projects get their folder (projects.js). Empty
     // means the default, ~/Switchboard.
     const projectsRootValue = (!isProject && typeof current.projectsRoot === 'string') ? current.projectsRoot : '';
@@ -579,6 +584,26 @@
           </div>
           <div class="settings-field-control">
             <input type="number" class="settings-input settings-input-compact" id="sv-agent-sessions-max-running" min="1" max="50" value="${agentSessionsMaxRunningValue}">
+          </div>
+        </div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <span class="settings-label">Hold dangerous commands in Claude sessions started by sessions</span>
+            <div class="settings-description">Checks Claude sessions only. Codex and OpenCode sessions started by sessions are not checked.</div>
+          </div>
+          <div class="settings-field-control">
+            <label class="settings-toggle"><input type="checkbox" id="sv-agent-sessions-guard" ${agentSessionsGuardValue ? 'checked' : ''}><span class="settings-toggle-slider"></span></label>
+          </div>
+        </div>
+
+        <div class="settings-field settings-field-wide">
+          <div class="settings-field-info">
+            <span class="settings-label">Commands to hold (one regular expression per line; empty for the built-in list)</span>
+            <div class="settings-description">Start an exception with !, a comment with #.</div>
+          </div>
+          <div class="settings-field-control">
+            <textarea class="settings-input sv-rules" id="sv-agent-sessions-forbid" rows="6" maxlength="8000" spellcheck="false">${escapeHtml(agentSessionsForbidValue)}</textarea>
           </div>
         </div>`}
       </div>`;

@@ -31,6 +31,8 @@ const info: GlobalSettingsInfo = {
     agentSessionsMaxChildren: 6,
     agentSessionsMaxDepth: 2,
     agentSessionsMaxRunning: 10,
+    agentSessionsGuard: false,
+    agentSessionsForbid: '',
     editorPrefs: { minimap: true, stickyScroll: true, whitespace: false, vim: false },
     languageServers: true,
   },
@@ -87,7 +89,7 @@ describe('fieldsFor', () => {
 });
 
 describe('sessions started by sessions', () => {
-  it('Agents ends with the section: a switch, then three whole numbers with the desktop\'s limits', () => {
+  it('Agents ends with the section: a switch, three whole numbers with the desktop\'s limits, then the command guard', () => {
     const section = fieldsFor('agents').at(-1);
     expect(section?.section).toBe('Sessions started by sessions');
     expect(section?.fields.map((f) => [f.key, f.kind, f.label, f.min, f.max])).toEqual([
@@ -95,7 +97,21 @@ describe('sessions started by sessions', () => {
       ['agentSessionsMaxChildren', 'int', 'Most sessions one session can start', 1, 20],
       ['agentSessionsMaxDepth', 'int', 'Most levels of sessions started by sessions', 1, 5],
       ['agentSessionsMaxRunning', 'int', 'Most sessions started by sessions running at once', 1, 50],
+      ['agentSessionsGuard', 'bool', 'Hold dangerous commands in Claude sessions started by sessions', undefined, undefined],
+      ['agentSessionsForbid', 'text', 'Commands to hold (one regular expression per line; empty for the built-in list)', undefined, undefined],
     ]);
+    expect(field('agentSessionsGuard').help).toBe('Checks Claude sessions only. Codex and OpenCode sessions started by sessions are not checked.');
+    expect([field('agentSessionsForbid').multiline, field('agentSessionsForbid').maxLength]).toEqual([true, 8000]);
+  });
+
+  it('the guard is saved as on or off, and its rules as typed, one expression per line', () => {
+    expect(parseFieldInput(field('agentSessionsGuard'), true, info)).toEqual({ ok: true, patch: { agentSessionsGuard: true } });
+    expect(parseFieldInput(field('agentSessionsGuard'), false, info)).toEqual({ ok: true, patch: null });
+    expect(fieldText(field('agentSessionsForbid'), info)).toBe('');
+    expect(parseFieldInput(field('agentSessionsForbid'), ' git +stash\n!git +stash +list\n', info)).toEqual({ ok: true, patch: { agentSessionsForbid: 'git +stash\n!git +stash +list' } });
+    expect(parseFieldInput(field('agentSessionsForbid'), 'x'.repeat(8001), info)).toEqual({
+      ok: false, error: 'Commands to hold (one regular expression per line; empty for the built-in list) is too long (at most 8000 characters)',
+    });
   });
 
   it('the switch and the limits are read from the computer\'s values', () => {

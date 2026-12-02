@@ -23,6 +23,8 @@ export interface SettingField {
   min?: number;
   max?: number;
   maxLength?: number;
+  /** A text of several lines (the guard's rules); the others are one line. */
+  multiline?: boolean;
   /** For shellProfile these are only 'auto': the rest come from the computer. */
   choices?: FieldChoice[];
   /** Shown only with this app theme. */

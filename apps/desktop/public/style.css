@@ -4103,6 +4103,9 @@ button.cm-status-item:disabled { cursor: default; }
   width: 100%;
 }
 
+/* The command guard's rules: one regular expression per line. */
+.settings-input.sv-rules { resize: vertical; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 12px; line-height: 1.5; }
+
 /* --- Buttons --- */
 .settings-btn-row {
   display: flex;

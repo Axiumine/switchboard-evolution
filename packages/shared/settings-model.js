@@ -124,6 +124,11 @@
       help: 'With 1, a session started by another session cannot start more.', default: 2, folder: false, min: 1, max: 5 },
     { key: 'agentSessionsMaxRunning', tab: 'agents', section: 'Sessions started by sessions', kind: 'int', label: 'Most sessions started by sessions running at once',
       help: 'Across all projects. Sessions you start yourself do not count.', default: 10, folder: false, min: 1, max: 50 },
+    // The command guard (agent-guard.js), off unless turned on: Claude only.
+    { key: 'agentSessionsGuard', tab: 'agents', section: 'Sessions started by sessions', kind: 'bool', label: 'Hold dangerous commands in Claude sessions started by sessions',
+      help: 'Checks Claude sessions only. Codex and OpenCode sessions started by sessions are not checked.', default: false, folder: false },
+    { key: 'agentSessionsForbid', tab: 'agents', section: 'Sessions started by sessions', kind: 'text', multiline: true, label: 'Commands to hold (one regular expression per line; empty for the built-in list)',
+      help: 'Start an exception with !, a comment with #.', default: '', folder: false, maxLength: 8000 },
     { key: 'appTheme', tab: 'application', section: 'Application', kind: 'choice', label: 'Theme',
       help: 'Color theme of the whole app, terminals included, on this computer and on the phone: the app\'s own look, or a theme', default: AppThemes.DEFAULT_THEME_ID, folder: false, choices: APP_THEME_CHOICES },
     // `onlyTheme`: shown only with that theme (isFieldShown).
@@ -178,7 +183,7 @@
         if (typeof value !== 'string') return fail(`${field.label} must be text`);
         const text = value.trim();
         if (CONTROL.test(text)) return fail(`${field.label} contains unsafe characters`);
-        if (/[\r\n]/.test(text)) return fail(`${field.label} must be a single line`);
+        if (!field.multiline && /[\r\n]/.test(text)) return fail(`${field.label} must be a single line`);
         if (text.length > field.maxLength) return fail(`${field.label} is too long (at most ${field.maxLength} characters)`);
         if (field.kind === 'path' && text !== '' && !FULL_PATH.test(text)) return fail(`${field.label} must be a full path, like ~/Code`);
         return { value: text };
