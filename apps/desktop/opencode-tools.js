@@ -6,7 +6,8 @@
 // (rekey), their moves (checkMoves), the settings (settingsChanged), the code
 // graph turned off (graphOff), the Stop of a session (stop) and stop_session on
 // one whose terminal has closed (stopEnded), what a session does for the waits
-// (state) and the quit (close). The parts are in
+// (state), the wake of a squad's message (hasTools, prompt, findPrompt) and the
+// quit (close). The parts are in
 // opencode-service.js, opencode-mcp-host.js, opencode-caller.js,
 // opencode-sessions.js, opencode-launch.js and opencode-graph.js.
 //
@@ -467,6 +468,28 @@ function createOpencodeTools({
       .then(now => (now === 'unknown' ? withoutService(link, now) : now));
   }
 
+  // --- The wake of a squad's message (design 8; squad-delivery.js) ---
+
+  /** Can the session read its squad's messages: does it have the tools now? */
+  function hasTools(id) {
+    const own = sessionWith(id)?.opencode;
+    return !!own && own.tools && own.canHaveTools && !own.isTooOld;
+  }
+
+  /** Send the wake line through the session's service: 'sent', 'failed' or 'unknown' (opencode-sessions.js). */
+  async function prompt(id, text, messageId) {
+    const session = sessionWith(id);
+    if (!hasTools(id) || !asksService(session.opencode)) return 'failed';
+    return linkFor(session.opencode.stateHome).sessions.prompt(session.opencode.openCodeId, folderOf(session), text, messageId);
+  }
+
+  /** Whether a wake sent earlier is there: 'found', 'missing' or 'unknown'. */
+  async function findPrompt(id, messageId) {
+    const session = sessionWith(id);
+    if (!hasTools(id) || !asksService(session.opencode)) return 'unknown';
+    return linkFor(session.opencode.stateHome).sessions.findPrompt(session.opencode.openCodeId, folderOf(session), messageId);
+  }
+
   /** Another open session of the app has this OpenCode id: one started with start_session, never stopped with another. */
   const isOtherOpen = (id, session) => [...sessions.values()].some(other => other !== session && isOpen(other) && other.opencode?.openCodeId === id);
 
@@ -657,6 +680,7 @@ function createOpencodeTools({
 
   return {
     checkChoice, plan, command, discard, started, adopted, exited, rekey, settingsChanged, checkMoves, removeOldLaunches, graphOff, close, state, stop, stopEnded,
+    hasTools, prompt, findPrompt,
   };
 }
 

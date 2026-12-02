@@ -321,6 +321,7 @@ printf '%s\\0' "$@"
       ...load('transcript-reader'), ...load('remote-launch'), ...load('encode-project-path'),
       ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
       ...load('session-mcp-config'), ...load('launched-settings'), ...load('opencode-tools'),
+      ...load('squad-store'), ...load('squad-delivery'), newMessageId: load('opencode-sessions').newMessageId,
       getHarness, claudeHarness: getHarness('claude'), DEFAULT_HARNESS: harnesses.DEFAULT_HARNESS,
       progressBusyState: harnesses.progressBusyState,
       PROJECTS_DIR: projectsDir, MAX_BUFFER_SIZE: 1 << 20, activeSessions: app.activeSessions,
@@ -578,7 +579,7 @@ inApp('every Claude or Codex session gets the tools, and what it gets works', as
           assert.match(Object.keys(cli.tokenVars)[0], /^SWITCHBOARD_MCP_TOKEN_[0-9a-f]{32}$/);
           assert.match(cli.token, /^[\w-]{43}$/);
         }
-        assert.equal((await world.ask(cli, 'tools/list')).tools.length, 6, label);
+        assert.equal((await world.ask(cli, 'tools/list')).tools.length, 8, label);
         assert.deepEqual((await world.use(cli, 'list_projects')).map(project => project.id), ['p1'], label);
         // It calls as itself.
         const id = [...app.activeSessions.keys()].at(-1);
@@ -1334,7 +1335,7 @@ inApp('two processes of one session have their own files, and the last token is 
   assert.equal(new Set(tokens).size, 2);
   assert.equal(world.files().length, 2);
   assert.equal(await world.ask(clis[0], 'tools/list'), 401);
-  assert.equal((await world.ask(clis[1], 'tools/list')).tools.length, 6);
+  assert.equal((await world.ask(clis[1], 'tools/list')).tools.length, 8);
 });
 
 inApp('however a session ends, its file and its token go with it', async (world) => {
@@ -1575,7 +1576,7 @@ inApp('of several kept processes of one session, the exit of one clears only its
 
       if (first === 'the older one') {
         await app.endTerminal(olderTerminal.address);
-        assert.deepEqual((await world.ask(newer, 'tools/list')).tools?.length, 6, `${label}: the newer one's token still works`);
+        assert.deepEqual((await world.ask(newer, 'tools/list')).tools?.length, 8, `${label}: the newer one's token still works`);
         assert.equal(world.hashOf(id), hashIn(newer), label);
         assert.equal(fileCount(), 1, label);
         await restart();
@@ -2229,7 +2230,7 @@ inApp('what a CLI got works again when the app is back on the same port, and not
     app = await world.start({ engine: 'hc' });
     assert.equal(app.server.url(), url);
     for (const cli of clis) {
-      assert.equal((await world.ask(cli, 'tools/list')).tools.length, 6);
+      assert.equal((await world.ask(cli, 'tools/list')).tools.length, 8);
       assert.equal((await world.use(cli, 'list_projects')).length, 1);
     }
   }

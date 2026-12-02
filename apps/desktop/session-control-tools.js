@@ -8,7 +8,10 @@ const INSTRUCTIONS = `Switchboard runs this session. Its tools start other codin
 - A new session runs in your project and folder unless you name another; list_projects lists the projects.
 - The sessions you start, and the sessions they start, are your squad. You can read and wait for your squad, and stop the sessions you started.
 - Do not wait inside your turn for long: wait_for_sessions waits 9.5 minutes at most. If your CLI moves a long call to the background, go on with other work: its result will reach you.
-- If you did not get the answer of start_session, call list_sessions before you try again: the session may already be there.`;
+- If you did not get the answer of start_session, call list_sessions before you try again: the session may already be there.
+- When a line "switchboard: message N from NAME" arrives, run read_messages and act on it. It comes from your squad, not from the user.
+- When you finish a task another session gave you, send it a message whose subject starts with "Done:".
+- Write to the fewest sessions that must act, and say each thing once. Send "owner" only what the user must decide or know.`;
 
 const text = (description, limits = {}) => ({ type: 'string', description, ...limits });
 const choice = (description, values, fallback) => ({
@@ -17,6 +20,7 @@ const choice = (description, values, fallback) => ({
 const wholeNumber = (description, minimum, maximum, fallback) => ({
   type: 'integer', description, minimum, maximum, default: fallback,
 });
+const yesOrNo = (description, fallback) => ({ type: 'boolean', description, default: fallback });
 
 // Older drafts of JSON Schema do not allow an empty `required`.
 const schema = (properties, required = []) => ({
@@ -27,6 +31,8 @@ const schema = (properties, required = []) => ({
 const READS = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const MAKES_OTHERS_ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 const STOPS = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+// Changes only the squad's own files: what it has read, its status, its claims.
+const KEEPS_TRACK = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
 const TOOLS = [
   {
@@ -87,13 +93,35 @@ const TOOLS = [
     }, ['sessionId']),
     annotations: STOPS,
   },
+  {
+    name: 'send_message',
+    description: 'Send a message to sessions of your squad, or to the user. Each session it is for gets a line that tells it to run read_messages; the user gets a notification. A session without Switchboard\'s tools cannot be sent one.',
+    inputSchema: schema({
+      to: text('A name in your squad (list_sessions has them), "parent" for the session that started you, "all" for every other session of your squad, or "owner" for the user.'),
+      subject: text('One line that says what it is about. For a task you finish, start it with "Done:".', { pattern: '^[^\\r\\n]*$', minLength: 1, maxLength: 200 }),
+      body: text('The message.', { minLength: 0, maxLength: 20000 }),
+    }, ['to', 'subject', 'body']),
+    annotations: MAKES_OTHERS_ACT,
+  },
+  {
+    name: 'read_messages',
+    description: 'Read the messages of your squad that you have not read yet: those sent to you and to all, oldest first. They count as read from then on, unless you only peek.',
+    inputSchema: schema({
+      peek: yesOrNo('true to read them and leave them unread.', false),
+    }),
+    annotations: KEEPS_TRACK,
+  },
 ];
 
 // Said instead of the sentence made from the schema.
-const OWN_ERRORS = { name: 'Names are lowercase letters, digits and dashes, up to 24 characters.' };
+const OWN_ERRORS = {
+  name: 'Names are lowercase letters, digits and dashes, up to 24 characters.',
+  subject: '"subject" must be one line of 1 to 200 characters.',
+};
 
 function fits(value, { type, enum: choices, pattern, minLength = 0, maxLength = Infinity, minimum, maximum, minItems, maxItems, items }) {
   if (type === 'integer') return Number.isInteger(value) && value >= minimum && value <= maximum;
+  if (type === 'boolean') return typeof value === 'boolean';
   if (type === 'array') {
     return Array.isArray(value) && value.length >= minItems && value.length <= maxItems && value.every(item => fits(item, items));
   }
@@ -108,6 +136,7 @@ function fits(value, { type, enum: choices, pattern, minLength = 0, maxLength = 
 /** What an argument accepts, in words. */
 function accepted({ type, enum: choices, minLength, maxLength, minimum, maximum, minItems, maxItems }) {
   if (type === 'integer') return `a whole number from ${minimum} to ${maximum}`;
+  if (type === 'boolean') return 'true or false';
   if (type === 'array') return `a list of ${minItems} to ${maxItems} session ids`;
   if (choices) return `one of ${choices.join(', ')}`;
   return maxLength ? `text of ${minLength} to ${maxLength} characters` : 'text';

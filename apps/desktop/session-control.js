@@ -1,11 +1,14 @@
 // What a running session may do to others through Switchboard's tools
 // (session-control-tools.js): start sessions, list and read them, wait for
-// them and stop them. The ids, states and waits of live sessions are in
-// session-control-live.js.
+// them, stop them, and message its squad. The ids, states and waits of live
+// sessions are in session-control-live.js; the squad's files in
+// squad-store.js, and the lines that wake a session for a message in
+// squad-delivery.js.
 //
 // A squad is a first session and the sessions started from it, at any level.
 // The first one gets its squad, and the name "lead", when its first launch
-// succeeds; each session it or the others start gets a name of its own.
+// succeeds or when it first sends a message; each session it or the others
+// start gets a name of its own.
 //
 // Agents choose the CLI, the model and the effort of a session they start,
 // never its permissions: every other option comes from its folder's settings,
@@ -18,6 +21,12 @@ const { TOOLS, readArguments } = require('./session-control-tools');
 const { createLiveSessions } = require('./session-control-live');
 
 const LEAD = 'lead';
+// Where a message goes besides a name: every other session of the squad, the
+// user, the session that started the sender. No session may be called so.
+const ALL = 'all';
+const OWNER = 'owner';
+const PARENT = 'parent';
+const RESERVED_NAMES = [LEAD, ALL, OWNER, PARENT];
 const DEFAULT_CLI = 'claude';
 const CLI_NAMES = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' };
 const MAX_PROJECT_SESSIONS = 50;
@@ -26,6 +35,7 @@ const NOT_OPEN = 'This session is not open in Switchboard. Open it there to use 
 const TOOLS_OFF = "Switchboard's tools are turned off for this folder.";
 const TURNED_OFF = 'Starting sessions is turned off for this folder.';
 const NOT_IN_SQUAD = 'That session is not in your squad.';
+const NO_TOOLS = "That session does not have Switchboard's tools, so it cannot read messages.";
 const NOT_YOURS_TO_STOP = 'You can only stop sessions you started, or that they started.';
 const STOP_NOT_CONFIRMED = 'Switchboard could not confirm that this session stopped.';
 const CANCELLED = 'The call was cancelled.';
@@ -135,6 +145,11 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *   newId()                 a new squad id
  *   log                     { error }
  *   setTimer, clearTimer    setTimeout and clearTimeout, unless a test says otherwise
+ *   squads                  createSquadStore (squad-store.js): the squads' messages
+ *   wake(id, line)          gives a running session the line of a message for it (squad-delivery.js)
+ *   hasTools(id)            whether a running session has Switchboard's tools now, so
+ *                           that it can read its messages
+ *   emit                    broadcast.js's: a message to the user is a notification
  *
  * Returns:
  *   call(callerId, tool, args, { signal })  resolves { ok: true, value } or
@@ -146,10 +161,12 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *   tools()                 the tools, as an MCP server lists them
  *   onLiveEvent(channel, args)  must get every event of broadcast.js (addSink), from
  *                           the start of the app
+ *   squadStory(id)          the story.md of a session's squad, written now: { file },
+ *                           or { error }
  */
 function createSessionControl({
   launcher, db, projects, liveState, liveStates, readTail, stopSession, agentState, stopEnded = () => null, settingsFor, isCliEnabled, newId, log,
-  setTimer, clearTimer,
+  setTimer, clearTimer, squads, wake, hasTools, emit,
 }) {
   const live = createLiveSessions({ liveState, agentState, setTimer, clearTimer });
 
@@ -307,7 +324,7 @@ function createSessionControl({
   /** The new session's name in its squad. `squadId` is null before there is one. */
   function chooseName(wanted, cli, squadId) {
     const members = squadId ? db.squadMembers(squadId) : [];
-    const taken = new Set([LEAD, ...members.map(member => member.squadName)]);
+    const taken = new Set([...RESERVED_NAMES, ...members.map(member => member.squadName)]);
     if (wanted !== undefined) {
       if (taken.has(wanted)) refuse(`The name "${wanted}" is already used in this squad.`);
       return wanted;
@@ -498,6 +515,80 @@ function createSessionControl({
     }
   }
 
+  // --- Messages (design 8) ---
+
+  const wakeLine = (number, from) => `switchboard: message ${String(number).padStart(4, '0')} from ${from}. Run the read_messages tool.`;
+
+  /**
+   * Where a message from the caller to `to` goes: { to, wakes }, the address it
+   * is stored under and the sessions to wake. Refused when it can reach no one.
+   */
+  function addressed(callerId, to) {
+    if (to === OWNER) return { to, wakes: [] };
+    const { squadId, launchedBy } = db.getMeta(callerId) ?? {};
+    const members = squadId ? db.squadMembers(squadId) : [];
+    if (to === ALL) return { to, wakes: members.filter(member => member.sessionId !== callerId && hasTools(member.sessionId)) };
+    const name = to === PARENT ? members.find(member => member.sessionId === launchedBy)?.squadName : to;
+    const member = name && members.find(one => one.squadName === name);
+    if (!member) refuse(NOT_IN_SQUAD);
+    if (!hasTools(member.sessionId)) refuse(NO_TOOLS);
+    return { to: member.squadName, wakes: [member] };
+  }
+
+  /** The caller's squad and name. A session alone is the lead of a squad of its own from now on. */
+  function ownSquad(callerId) {
+    const meta = db.getMeta(callerId);
+    if (meta?.squadId) return { squadId: meta.squadId, name: meta.squadName };
+    const squadId = newId();
+    db.setSessionLaunch(callerId, { launchedBy: meta?.launchedBy || null, squadId, squadName: LEAD });
+    return { squadId, name: LEAD };
+  }
+
+  /** story.md of a squad, with its members as list_sessions sees them now. */
+  function writeStory(squadId) {
+    const members = db.squadMembers(squadId).map(({ sessionId, squadName }) => {
+      const row = rowOf(sessionId);
+      return { name: squadName, cli: row.runtime, project: placeOf(sessionId, row.projectPath).project?.name ?? null, state: live.stateOf(sessionId) };
+    });
+    return squads.writeStory(squadId, members);
+  }
+
+  /** The story follows each message; the message is sent even if the story cannot be written. */
+  function storyAfterMessage(squadId) {
+    try {
+      writeStory(squadId);
+    } catch (err) {
+      log.error("[session-control] could not write a squad's story", err);
+    }
+  }
+
+  function sendMessage(caller, { to, subject, body }) {
+    const { to: address, wakes } = addressed(caller.id, to);
+    const { squadId, name } = ownSquad(caller.id);
+    const { number } = squads.post({ squadId, from: name, to: address, subject, body });
+    for (const member of wakes) wake(member.sessionId, wakeLine(number, name));
+    if (address === OWNER) emit('terminal-notification', caller.id, `Message for you: ${subject}`, 'attention');
+    storyAfterMessage(squadId);
+    return { number };
+  }
+
+  function readMessages(caller, { peek }) {
+    const { squadId, squadName } = db.getMeta(caller.id) ?? {};
+    return squadId ? squads.unread(squadId, squadName, { peek }) : [];
+  }
+
+  /** "Squad messages" in a session's menu (main.js get-squad-story). */
+  function squadStory(sessionId) {
+    const squadId = db.getMeta(sessionId)?.squadId;
+    if (!squadId) return { error: 'This session is not in a squad.' };
+    try {
+      return { file: writeStory(squadId) };
+    } catch (err) {
+      log.error("[session-control] could not write a squad's story", err);
+      return { error: "Switchboard could not write the squad's messages." };
+    }
+  }
+
   const run = {
     list_projects: listProjects,
     list_sessions: listSessions,
@@ -505,6 +596,8 @@ function createSessionControl({
     read_session: readSession,
     wait_for_sessions: waitForSessions,
     stop_session: stopOne,
+    send_message: sendMessage,
+    read_messages: readMessages,
   };
 
   async function call(callerId, name, args, context) {
@@ -526,7 +619,7 @@ function createSessionControl({
     }
   }
 
-  return { call, checkCaller, tools: () => TOOLS, onLiveEvent: live.onEvent };
+  return { call, checkCaller, tools: () => TOOLS, onLiveEvent: live.onEvent, squadStory };
 }
 
 // --- The last messages of a conversation ---

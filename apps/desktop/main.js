@@ -27,6 +27,9 @@ const { createSessionControl, lastMessages, STOP_NOT_CONFIRMED } = require('./se
 const { createControlTokens } = require('./session-control-tokens');
 const { createMcpHttpServer, createRpcHandler } = require('./session-control-mcp');
 const { createOpencodeTools } = require('./opencode-tools');
+const { newMessageId } = require('./opencode-sessions');
+const { createSquadStore } = require('./squad-store');
+const { createSquadDelivery } = require('./squad-delivery');
 const { isTokenVar, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken } = require('./session-mcp-config');
 const { launchedClaudeSettings, guardHooks, writeGuardRules, followGuardRules } = require('./launched-settings');
 const { createSessionNotices } = require('./session-notices');
@@ -3312,6 +3315,52 @@ async function readLastMessages(sessionId, count) {
   return { messages: lastMessages(readViewerEntriesSince(harness, row, 0).entries, count, harness.id) };
 }
 
+/** A live session as session-states.js shows it, by its current id, or null. */
+function liveStateOf(id) {
+  return sessionStates(activeSessions).find(session => session.sessionId === id) || null;
+}
+
+/** Can a running session read its squad's messages: does it have Switchboard's tools now? */
+function sessionHasTools(id) {
+  const state = liveStateOf(id);
+  if (!state || state.exited || state.type !== 'cli' || !effectiveSettings(state.projectPath).agentSessions) return false;
+  // Claude's and Codex's token stops working when the session ends, or the server moves to another port.
+  return state.runtime === 'opencode' ? opencodeTools.hasTools(id) : !!dbModule.getMeta(id)?.controlTokenHash;
+}
+
+/** What squad-delivery.js needs to know of a session, by its current id. */
+function deliveryState(id) {
+  const state = liveStateOf(id);
+  if (!state || state.exited || state.type !== 'cli') return { live: false };
+  return {
+    live: true, busy: state.busy || state.subagents, attention: state.attention, exited: false,
+    channel: state.runtime === 'opencode' ? 'api' : 'terminal',
+  };
+}
+
+/** Type into the terminal of a running session, by its current id. */
+function typeIntoSession(id, data) {
+  for (const [key, session] of activeSessions) {
+    if (!session.exited && (session.realSessionId || key) === id) {
+      session.pty.write(data);
+      return;
+    }
+  }
+}
+
+// The squads' messages (squad-store.js) and the lines that wake a session to
+// read them (squad-delivery.js): typed into Claude's and Codex's terminal,
+// sent to OpenCode through its service (opencode-tools.js), never typed there.
+const squadStore = createSquadStore({ dir: path.join(dbModule.DATA_DIR, 'squads') });
+const squadDelivery = createSquadDelivery({
+  stateOf: deliveryState,
+  write: typeIntoSession,
+  confirmIdle: async id => (await opencodeTools.state(id)) === 'idle',
+  sendPrompt: (id, line, messageId) => opencodeTools.prompt(id, line, messageId),
+  findPrompt: (id, messageId) => opencodeTools.findPrompt(id, messageId),
+  newMessageId,
+});
+
 const sessionControl = createSessionControl({
   launcher: sessionLauncher,
   db: dbModule,
@@ -3325,7 +3374,7 @@ const sessionControl = createSessionControl({
     hasSessions: folderHasSessions,
   },
   liveStates: () => sessionStates(activeSessions),
-  liveState: id => sessionStates(activeSessions).find(session => session.sessionId === id) || null,
+  liveState: liveStateOf,
   readTail: readLastMessages,
   stopSession: async id => getHandler('stop-session').fn(null, id),
   // What OpenCode's service says a session does, for the waits, and the stop there of
@@ -3336,8 +3385,23 @@ const sessionControl = createSessionControl({
   isCliEnabled: cli => !disabledHarnessIds().has(cli),
   newId: () => require('crypto').randomUUID(),
   log,
+  squads: squadStore,
+  wake: (id, line) => squadDelivery.enqueue(id, line),
+  hasTools: sessionHasTools,
+  emit,
 });
 addSink((channel, args) => sessionControl.onLiveEvent(channel, args));
+
+// What may change whether a session can take a wake line now, and its new ids.
+const DELIVERY_EVENTS = new Set(['cli-busy-state', 'cli-subagent-state', 'terminal-notification', 'process-exited']);
+addSink((channel, [id, newId] = []) => {
+  if (channel === 'session-detected' || channel === 'session-forked') {
+    squadDelivery.rekey(id, newId);
+    squadDelivery.onStateChange(newId);
+  } else if (DELIVERY_EVENTS.has(channel)) {
+    squadDelivery.onStateChange(id);
+  }
+});
 
 const sessionControlTokens = createControlTokens({ db: dbModule });
 const sessionControlServer = createMcpHttpServer({
@@ -4682,8 +4746,13 @@ ipcMain.on('terminal-input', (_event, sessionId, data) => {
   const session = activeSessions.get(sessionId);
   if (session && !session.exited) {
     session.pty.write(data);
+    // What the user types may hold a squad's wake line (squad-delivery.js).
+    squadDelivery.onUserInput(session.realSessionId || sessionId, data);
   }
 });
+
+// "Squad messages" in a session's menu: its squad's story.md, written now.
+ipcMain.handle('get-squad-story', (_event, sessionId) => sessionControl.squadStory(typeof sessionId === 'string' ? sessionId : ''));
 
 // --- IPC: terminal-resize (fire-and-forget) ---
 ipcMain.on('terminal-resize', (_event, sessionId, cols, rows) => {

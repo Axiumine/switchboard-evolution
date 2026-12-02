@@ -1,12 +1,12 @@
 // Sessions that other sessions started (session-control.js). A row carries
 // `launchedBy`, the id of the session that started it, and `squadName`, its
 // name in their squad. From them: the chip of a row, the menu items that open
-// the session on the other end, and the groups of "Launched by" in the
-// overview and the drawers. A session whose launcher is not listed counts as
-// started by none.
+// the session on the other end or the squad's messages, and the groups of
+// "Launched by" in the overview and the drawers. A session whose launcher is
+// not listed counts as started by none.
 //
 // Depends on globals: sessionMap (app.js); cleanDisplayName, escapeHtml,
-// escapeAttr (utils.js).
+// escapeAttr (utils.js); openFileInWindow (files-view.js).
 
 const LAUNCH_TITLE_MAX = 40;
 
@@ -66,7 +66,14 @@ function launchChipHtml(session, index) {
   return chip ? `<span class="pane-tag pane-tag--launch" title="${escapeAttr(chip.title)}">${escapeHtml(chip.text)}</span>` : '';
 }
 
-/** A session menu's items: open the session that launched it, and those it launched. */
+/** The squad's story.md, written now, in a window of its own. */
+async function openSquadMessages(session) {
+  const { file, error } = await window.api.getSquadStory(session.sessionId);
+  if (file) openFileInWindow(file);
+  else alert(error);
+}
+
+/** A session menu's items: open the session that launched it, those it launched, and its squad's messages. */
 function launchMenuItems(session, index, openSession) {
   const items = [];
   const parent = index.parentOf(session.sessionId);
@@ -78,6 +85,8 @@ function launchMenuItems(session, index, openSession) {
       submenu: children.map(child => ({ label: launchTitle(child), hint: child.squadName || '', onClick: () => openSession(child) })),
     });
   }
+  // Only a session of a squad has a name in it.
+  if (session.squadName) items.push({ label: 'Squad messages', onClick: () => openSquadMessages(session) });
   return items;
 }
 

@@ -4,7 +4,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createOpencodeSessions, INSTRUCTIONS_ENTRY } = require('../opencode-sessions');
+const { createOpencodeSessions, INSTRUCTIONS_ENTRY, newMessageId } = require('../opencode-sessions');
 
 function fakeService(answer = () => ({ status: 200, body: null })) {
   const requests = [];
@@ -489,4 +489,61 @@ test("a wrong model's sentence names the provider asked for first, then the user
   const result = await createOpencodeSessions({ service, timers: fakeTimers() }).choose({ id: 'ses_new', directory: FOLDER, isNew: true, model: 'acme/nope', waitMs: 0 });
   const names = [...own.map(m => `acme/${m.id}`), 'fake/fake', 'fake/fake2', ...free.map(m => `opencode/${m.id}`)].slice(0, 20);
   assert.equal(result.refusal, `OpenCode has no model named "acme/nope" for this folder. Available: ${names.join(', ')}.`);
+});
+
+// --- The wake line of a squad's message (design 8, parity report 6.3) ---
+
+test('a wake is a message sent with its own id, to the session\'s route, which names no folder', async () => {
+  const service = fakeService(() => ({ status: 200, body: { data: { id: 'msg_a', type: 'user', payload: { text: 'Wake' }, delivery: 'steer' } } }));
+  const sessions = createOpencodeSessions({ service });
+  assert.equal(await sessions.prompt('ses_a', '/Users/demo/app', 'Wake', 'msg_a'), 'sent');
+  assert.deepEqual(service.requests, [{ method: 'POST', path: '/api/session/ses_a/prompt', body: { id: 'msg_a', text: 'Wake' } }]);
+});
+
+test('a wake that the service refuses failed; one whose answer did not come, or was an error of the service, is unknown', async () => {
+  for (const [status, expected] of [[204, 'sent'], [400, 'failed'], [404, 'failed'], [409, 'failed'], [0, 'unknown'], [500, 'unknown'], [503, 'unknown']]) {
+    const sessions = createOpencodeSessions({ service: fakeService(() => ({ status, body: null })) });
+    assert.equal(await sessions.prompt('ses_a', '/Users/demo/app', 'Wake', 'msg_a'), expected, String(status));
+  }
+});
+
+test('a wake is looked for in the inbox, then among the messages: found, missing, or unknown when the service cannot say', async () => {
+  const look = async (inbox, message) => {
+    const service = fakeService((method, path) => (path.endsWith('/inbox') ? inbox : message));
+    const result = await createOpencodeSessions({ service }).findPrompt('ses_a', '/Users/demo/app', 'msg_a');
+    return [result, service.requests.map(request => `${request.method} ${request.path}`)];
+  };
+  const inbox = items => ({ status: 200, body: { data: items } });
+  const both = ['GET /api/session/ses_a/inbox', 'GET /api/session/ses_a/message/msg_a'];
+  assert.deepEqual(await look(inbox([{ id: 'msg_b' }, { id: 'msg_a' }]), null), ['found', both.slice(0, 1)], 'still waiting to be read');
+  assert.deepEqual(await look(inbox([]), { status: 200, body: { data: { id: 'msg_a' } } }), ['found', both], 'delivered');
+  assert.deepEqual(await look(inbox([{ id: 'msg_b' }]), { status: 404, body: null }), ['missing', both]);
+  for (const [inboxAnswer, messageAnswer] of [
+    [{ status: 0, body: null }, { status: 404, body: null }],
+    [{ status: 404, body: null }, { status: 404, body: null }],
+    [{ status: 200, body: { data: 'x' } }, { status: 404, body: null }],
+    [inbox([]), { status: 0, body: null }],
+    [inbox([]), { status: 500, body: null }],
+  ]) {
+    assert.equal((await look(inboxAnswer, messageAnswer))[0], 'unknown', JSON.stringify([inboxAnswer, messageAnswer]));
+  }
+});
+
+test('an id that is not OpenCode\'s is never put in a path or a request', async () => {
+  const service = fakeService();
+  const sessions = createOpencodeSessions({ service });
+  for (const [id, messageId] of [['../x', 'msg_a'], ['ses_a', '../x'], ['ses_a', 'msg_a/b'], ['ses_a', ''], ['ses_a', 'ses_b']]) {
+    assert.equal(await sessions.prompt(id, '/Users/demo/app', 'Wake', messageId), 'failed', `${id} ${messageId}`);
+    assert.equal(await sessions.findPrompt(id, '/Users/demo/app', messageId), 'unknown', `${id} ${messageId}`);
+  }
+  assert.deepEqual(service.requests, []);
+});
+
+test("a wake's id has OpenCode's own form, so that it comes after the session's messages so far", () => {
+  const ids = [newMessageId(1_796_215_992_109), newMessageId(1_796_215_992_109), newMessageId(1_796_215_992_110)];
+  for (const id of ids) assert.match(id, /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+  // OpenCode's: the time times 4096 plus a count within the millisecond, its last 48 bits, in hexadecimal.
+  assert.equal(ids[0].slice(4, 16), ((1_796_215_992_109n * 4096n + 1n) % (1n << 48n)).toString(16).padStart(12, '0'));
+  assert.deepEqual([...ids].sort(), ids, 'in the order they were made');
+  assert.equal(new Set(ids).size, 3);
 });

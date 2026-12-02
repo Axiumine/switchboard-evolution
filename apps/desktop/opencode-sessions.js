@@ -1,7 +1,8 @@
 // What Switchboard asks OpenCode's shared service about a session
 // (opencode-service.js): it creates a new one, puts or takes away the
 // instructions for Switchboard's tools, checks and sets its model and effort,
-// tells what it does, and stops it with its subagents (design 5c).
+// tells what it does, stops it with its subagents (design 5c), and sends it the
+// line that wakes it for a squad's message (design 8).
 //
 // The instructions of the MCP connection never reach the model (client-mcp
 // report, point 6). An entry of the session's own instructions does, from its
@@ -22,8 +23,11 @@
 // one's parents: OpenCode keeps every subagent ever made, and a session's
 // history can hold hundreds of them.
 
+const crypto = require('crypto');
+
 const INSTRUCTIONS_ENTRY = 'switchboard';
 const SESSION_ID = /^ses_[0-9A-Za-z]{1,64}$/;
+const MESSAGE_ID = /^msg_[0-9A-Za-z]{1,64}$/;
 
 const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -57,6 +61,23 @@ const STATE_TIME_LIMIT_MS = 10_000;
 const MAX_RUNNING = 200;
 const MAX_DEPTH = 20;
 const NOT_CHECKED = 'not checked';
+
+// A message id as OpenCode makes one: 12 hexadecimal digits of the time (its
+// milliseconds times 4096, plus a count within the millisecond, the last 48
+// bits), then 14 random letters and digits. OpenCode keeps a session's
+// messages in the order of their ids: one made now comes after the others.
+const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+let idTime = 0;
+let idCount = 0;
+function newMessageId(now = Date.now()) {
+  if (now !== idTime) {
+    idTime = now;
+    idCount = 0;
+  }
+  idCount += 1;
+  const time = ((BigInt(now) * 0x1000n + BigInt(idCount)) % (1n << 48n)).toString(16).padStart(12, '0');
+  return `msg_${time}${[...crypto.randomBytes(14)].map(byte => BASE62[byte % 62]).join('')}`;
+}
 
 /** What the service did not answer, or not in a form to trust, while the subagents are looked for. */
 class Unreadable extends Error {}
@@ -368,7 +389,37 @@ function createOpencodeSessions({ service, timers = { setTimeout, clearTimeout, 
     return true;
   }
 
-  return { create, setInstructions, models, choose, setModel, state, stop };
+  // --- The wake of a squad's message (design 8) ---
+
+  /**
+   * Send `text` to the session as a message of the user's, under `messageId`:
+   * 'sent' once OpenCode has it, 'failed' when it refused it, 'unknown' when
+   * its answer did not come. OpenCode keeps one message per id: the same id
+   * may be sent again. Like the other routes of a session, it names no folder.
+   */
+  async function prompt(id, _directory, text, messageId) {
+    if (!SESSION_ID.test(String(id)) || !MESSAGE_ID.test(String(messageId))) return 'failed';
+    const { status } = await service.request('POST', `/api/session/${id}/prompt`, { body: { id: messageId, text } });
+    if (isDone(status)) return 'sent';
+    return status === 0 || status >= 500 ? 'unknown' : 'failed';
+  }
+
+  /**
+   * Is the message with this id in the session: 'found' in its inbox (not read
+   * by the agent yet) or among its messages, 'missing', or 'unknown' when the
+   * service does not say. The inbox comes first: a message leaves it for the list.
+   */
+  async function findPrompt(id, _directory, messageId) {
+    if (!SESSION_ID.test(String(id)) || !MESSAGE_ID.test(String(messageId))) return 'unknown';
+    const inbox = await service.request('GET', `/api/session/${id}/inbox`);
+    const waiting = inbox.status === 200 && Array.isArray(inbox.body?.data) ? inbox.body.data : null;
+    if (waiting?.some(item => isObject(item) && item.id === messageId)) return 'found';
+    const { status } = await service.request('GET', `/api/session/${id}/message/${messageId}`);
+    if (status === 200) return 'found';
+    return status === 404 && waiting ? 'missing' : 'unknown';
+  }
+
+  return { create, setInstructions, models, choose, setModel, state, stop, prompt, findPrompt };
 }
 
-module.exports = { createOpencodeSessions, INSTRUCTIONS_ENTRY, SESSION_ID, NOT_CHECKED };
+module.exports = { createOpencodeSessions, newMessageId, INSTRUCTIONS_ENTRY, SESSION_ID, NOT_CHECKED };

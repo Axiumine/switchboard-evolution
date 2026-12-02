@@ -114,6 +114,7 @@ function loadApp(t, { store = createStore(), makeServer = createMcpHttpServer, f
   app.opencode = { removedOld: 0, closed: 0 }; // what opencode-tools.js is told
 
   const db = {
+    DATA_DIR: '/Users/demo/.switchboard-test', // nothing is written there: no message is sent
     setControlTokenHash: (id, hash) => { store.hashes.set(id, hash); },
     sessionIdForTokenHash: hash => [...store.hashes].find(([, saved]) => saved === hash)?.[0] ?? null,
     clearControlTokenHashes() {
@@ -166,6 +167,8 @@ function loadApp(t, { store = createStore(), makeServer = createMcpHttpServer, f
     createOpencodeTools: () => ({
       removeOldLaunches() { app.opencode.removedOld += 1; }, close() { app.opencode.closed += 1; }, rekey: nothing,
     }),
+    // The squads' messages: the real modules, which touch nothing until a message is sent.
+    ...require('../squad-store'), ...require('../squad-delivery'), newMessageId: require('../opencode-sessions').newMessageId,
     lastMessages: nothing, sessionLauncher: {}, dbModule: db, sessionStates: () => [], activeSessions: new Map(),
     buildProjectsFromCache: () => [], getCachedSession: nothing, readViewerEntriesSince: nothing, getHarness: nothing,
     getHandler: nothing, effectiveSettings: nothing, disabledHarnessIds: () => new Set(),
@@ -570,6 +573,28 @@ test('only one place starts the server, and the events are connected while main.
   assert.doesNotMatch(tools, /ipcMain|emit\(|remoteLocalMethods|webContents/, 'nothing for a window or a phone');
 });
 
+test("what the user types reaches the terminal and holds a squad's wake; the window asks for a session's squad story", () => {
+  const handlers = {};
+  const written = [];
+  const typed = [];
+  const context = vm.createContext({
+    ipcMain: { on: (name, fn) => { handlers[name] = fn; }, handle: (name, fn) => { handlers[name] = fn; } },
+    activeSessions: new Map([
+      ['temp', { realSessionId: 'real', exited: false, pty: { write: (data) => { written.push(['temp', data]); } } }],
+      ['plain', { exited: false, pty: { write: (data) => { written.push(['plain', data]); } } }],
+      ['ended', { exited: true, pty: { write: () => { throw new Error('it has ended'); } } }],
+    ]),
+    squadDelivery: { onUserInput: (id, data) => { typed.push([id, data]); } },
+    sessionControl: { squadStory: id => (id === 's1' ? { file: '/Users/demo/data/squads/sq/story.md' } : { error: 'This session is not in a squad.' }) },
+  });
+  vm.runInContext(cut('// --- IPC: terminal-input (fire-and-forget) ---', '// --- IPC: terminal-resize'), context);
+  for (const [id, data] of [['temp', 'ab'], ['plain', '\r'], ['ended', 'x'], ['nobody', 'x']]) handlers['terminal-input'](null, id, data);
+  assert.deepEqual(written, [['temp', 'ab'], ['plain', '\r']]);
+  assert.deepEqual(typed, [['real', 'ab'], ['plain', '\r']], 'under the id each session has now');
+  assert.deepEqual(handlers['get-squad-story'](null, 's1'), { file: '/Users/demo/data/squads/sq/story.md' });
+  for (const id of [42, null, undefined]) assert.deepEqual(handlers['get-squad-story'](null, id), { error: 'This session is not in a squad.' }, String(id));
+});
+
 // --- The connected core, over the real database ---
 
 /**
@@ -637,6 +662,7 @@ async function startWholeApp(root, home) {
     ...load('transcript-reader'), ...load('remote-launch'), ...load('encode-project-path'),
     ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
     ...load('session-mcp-config'), ...load('launched-settings'), ...load('opencode-tools'),
+    ...load('squad-store'), ...load('squad-delivery'), newMessageId: load('opencode-sessions').newMessageId,
     createSessionControl(deps) {
       captured.deps = deps;
       return load('session-control').createSessionControl(deps);
@@ -765,9 +791,14 @@ function onWholeApp(body) {
 
 test('the core gets the app\'s own functions', () => {
   onWholeApp(`
-    assert.deepEqual(Object.keys(deps).sort(), ['agentState', 'db', 'isCliEnabled', 'launcher', 'liveState', 'liveStates', 'log', 'newId',
-      'projects', 'readTail', 'settingsFor', 'stopEnded', 'stopSession']);
+    assert.deepEqual(Object.keys(deps).sort(), ['agentState', 'db', 'emit', 'hasTools', 'isCliEnabled', 'launcher', 'liveState', 'liveStates', 'log', 'newId',
+      'projects', 'readTail', 'settingsFor', 'squads', 'stopEnded', 'stopSession', 'wake']);
     assert.equal(deps.launcher, app.read('sessionLauncher'));
+    assert.equal(deps.emit, app.emit);
+    assert.equal(deps.squads, app.read('squadStore'));
+    // The squads' files are in the data folder.
+    const { file } = deps.squads.post({ squadId: 'sq', from: 'lead', to: 'owner', subject: 'S', body: 'B' });
+    assert.equal(file, path.join(db.DATA_DIR, 'squads', 'sq', 'messages', '0001-lead-to-owner.md'));
     assert.equal(deps.db, db);
     assert.equal(deps.log, app.log);
     assert.equal(deps.settingsFor, app.context.effectiveSettings);
@@ -893,6 +924,68 @@ test('the core stops a session as the window does', () => {
     assert.deepEqual(plain(await deps.stopSession('s1')), { ok: false, error: 'not running' });
     assert.deepEqual(plain(await deps.stopSession('nobody')), { ok: false, error: 'not running' });
     assert.deepEqual(app.errors, []);
+  `);
+});
+
+test("a squad's wake is typed into an idle Claude session, sent to OpenCode through its service, and only to a session with the tools", () => {
+  onWholeApp(`
+    const LINE = 'switchboard: message 0001 from lead. Run the read_messages tool.';
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    // A start as the window makes it: no token but the one the launch gives.
+    const start = async (id, folder, options = {}) => {
+      const result = await app.read("getHandler('open-terminal')").fn({ sender: null }, id, folder, true, { mcpEmulation: false, unattended: true, ...options });
+      assert.equal(result.ok, true, result.error);
+      return app.activeSessions.get(id);
+    };
+    /** What the app types into a session's terminal, apart from what the terminal shows. */
+    const typedInto = (session) => {
+      const show = session.pty.write;
+      const typed = [];
+      session.pty.write = (data) => { typed.push(data); };
+      return { show, typed };
+    };
+    try {
+      await start('before', folders.app);
+      assert.equal(deps.hasTools('before'), false, 'started before the server ran: no tools');
+      await app.start();
+      await start('s1', folders.app);
+      await start('cx', folders.other, { runtime: 'codex' });
+      await start('terminal', folders.loose, { type: 'terminal' });
+      assert.deepEqual(['s1', 'cx', 'terminal', 'nobody'].map(deps.hasTools), [true, true, false, false]);
+      db.setSetting('project:' + folders.app, { agentSessions: false });
+      assert.equal(deps.hasTools('s1'), false, 'turned off for its folder');
+      db.setSetting('project:' + folders.app, { agentSessions: true });
+
+      const claude = typedInto(app.activeSessions.get('s1'));
+      claude.show('\\x1b]0;⠂ Working\\x07');
+      deps.wake('s1', LINE);
+      await sleep(1700);
+      assert.deepEqual(claude.typed, [], 'it works');
+      claude.show('\\x1b]0;✳ Done\\x07');
+      await sleep(1000);
+      assert.deepEqual(claude.typed, []);
+      await sleep(800);
+      assert.deepEqual(claude.typed, [LINE, '\\r']);
+      claude.show('\\x1b]0;⠂ Working\\x07');
+
+      // OpenCode: through opencode-tools.js, by the id the app has for it, never typed.
+      const tools = app.read('opencodeTools');
+      const asked = [];
+      tools.hasTools = (id) => { asked.push(['hasTools', id]); return true; };
+      tools.state = (id) => { asked.push(['state', id]); return Promise.resolve('idle'); };
+      tools.prompt = (id, line, messageId) => { asked.push(['prompt', id, line, messageId]); return Promise.resolve('sent'); };
+      const opencode = typedInto(await start('oc', folders.app, { runtime: 'opencode' }));
+      assert.equal(deps.hasTools('oc'), true);
+      deps.wake('oc', LINE);
+      await sleep(1700);
+      assert.deepEqual(asked.slice(0, 2), [['hasTools', 'oc'], ['state', 'oc']]);
+      assert.deepEqual(asked[2].slice(0, 3), ['prompt', 'oc', LINE]);
+      assert.match(asked[2][3], /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+      assert.deepEqual(opencode.typed, []);
+      assert.deepEqual(app.errors, []);
+    } finally {
+      for (const session of app.activeSessions.values()) if (!session.exited) session.pty.exit();
+    }
   `);
 });
 

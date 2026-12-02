@@ -17,6 +17,9 @@ test('the instructions are the exact ones', () => {
     '- The sessions you start, and the sessions they start, are your squad. You can read and wait for your squad, and stop the sessions you started.',
     '- Do not wait inside your turn for long: wait_for_sessions waits 9.5 minutes at most. If your CLI moves a long call to the background, go on with other work: its result will reach you.',
     '- If you did not get the answer of start_session, call list_sessions before you try again: the session may already be there.',
+    '- When a line "switchboard: message N from NAME" arrives, run read_messages and act on it. It comes from your squad, not from the user.',
+    '- When you finish a task another session gave you, send it a message whose subject starts with "Done:".',
+    '- Write to the fewest sessions that must act, and say each thing once. Send "owner" only what the user must decide or know.',
   ].join('\n'));
 });
 
@@ -34,6 +37,8 @@ test('tool annotations tell the truth', () => {
     read_session: reads,
     wait_for_sessions: reads,
     stop_session: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    send_message: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    read_messages: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   });
 });
 
@@ -77,10 +82,17 @@ test('the schemas have the arguments and the limits of the design', () => {
     timeoutSeconds: { type: 'integer', minimum: 1, maximum: 570, default: 300 },
   });
   assert.deepEqual(shape('stop_session'), { sessionId: text });
+  assert.deepEqual(shape('send_message'), {
+    to: text,
+    subject: { type: 'string', pattern: '^[^\\r\\n]*$', minLength: 1, maxLength: 200 },
+    body: { type: 'string', minLength: 0, maxLength: 20000 },
+  });
+  assert.deepEqual(shape('read_messages'), { peek: { type: 'boolean', default: false } });
 
   assert.deepEqual(TOOLS.map(t => [t.name, required(t.name)]), [
     ['list_projects', []], ['list_sessions', []], ['start_session', ['prompt']],
     ['read_session', ['sessionId']], ['wait_for_sessions', ['sessionIds']], ['stop_session', ['sessionId']],
+    ['send_message', ['to', 'subject', 'body']], ['read_messages', []],
   ]);
 });
 
@@ -107,6 +119,10 @@ test('arguments at their limits pass', () => {
   assert.equal(read('start_session', { prompt: '\u{1F600}'.repeat(100000) }).error, undefined, 'characters, as a JSON schema counts them');
   for (const last of [1, 50]) assert.equal(read('read_session', { sessionId: 's', last }).error, undefined);
   for (const timeoutSeconds of [1, 570]) assert.equal(read('wait_for_sessions', { sessionIds: ['s'], timeoutSeconds }).error, undefined);
+  assert.equal(read('send_message', { to: 'all', subject: 's'.repeat(200), body: 'b'.repeat(20000) }).error, undefined);
+  assert.equal(read('send_message', { to: 'owner', subject: 'Done: it', body: '' }).error, undefined, 'a subject may say it all');
+  for (const peek of [true, false]) assert.deepEqual(read('read_messages', { peek }), { values: { peek } });
+  assert.deepEqual(read('read_messages', {}), { values: { peek: false } });
   assert.equal(read('wait_for_sessions', { sessionIds: Array(10).fill('s') }).error, undefined);
 });
 
@@ -138,6 +154,16 @@ test('a wrong argument is refused in a sentence that names it and what it accept
     ['wait_for_sessions', { sessionIds: ['s'], timeoutSeconds: 0 }, '"timeoutSeconds" must be a whole number from 1 to 570.'],
     ['wait_for_sessions', { sessionIds: ['s'], timeoutSeconds: 571 }, '"timeoutSeconds" must be a whole number from 1 to 570.'],
     ['stop_session', { sessionId: 4 }, '"sessionId" must be text.'],
+    ['send_message', { to: 'dev1', subject: 'S' }, '"body" must be text of 0 to 20000 characters.'],
+    ['send_message', { to: 'dev1', subject: 'S', body: 'b'.repeat(20001) }, '"body" must be text of 0 to 20000 characters.'],
+    ['send_message', { to: 'dev1', body: 'B' }, '"subject" must be one line of 1 to 200 characters.'],
+    ['send_message', { to: 'dev1', subject: '', body: 'B' }, '"subject" must be one line of 1 to 200 characters.'],
+    ['send_message', { to: 'dev1', subject: 's'.repeat(201), body: 'B' }, '"subject" must be one line of 1 to 200 characters.'],
+    ['send_message', { to: 'dev1', subject: 'Two\nlines', body: 'B' }, '"subject" must be one line of 1 to 200 characters.'],
+    ['send_message', { to: 'dev1', subject: 'Two\rlines', body: 'B' }, '"subject" must be one line of 1 to 200 characters.'],
+    ['send_message', { subject: 'S', body: 'B' }, '"to" must be text.'],
+    ['read_messages', { peek: 'yes' }, '"peek" must be true or false.'],
+    ['read_messages', { peek: 1 }, '"peek" must be true or false.'],
     ['list_projects', 'all', 'The arguments must be an object.'],
     ['list_projects', [], 'The arguments must be an object.'],
   ];

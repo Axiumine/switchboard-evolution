@@ -109,14 +109,31 @@ test('the menu of a launched session opens its launcher first; the one of a laun
   assert.equal(child[0].hint, 'Fix parser');
   child[0].onClick();
   assert.deepEqual(opened, ['p']);
-  // c1 launched g as well: both.
-  assert.deepEqual(plain(child.map(item => item.label)), ['Open launching session', 'Launched sessions']);
+  // c1 launched g as well: both, then the squad's messages.
+  assert.deepEqual(plain(child.map(item => item.label)), ['Open launching session', 'Launched sessions', 'Squad messages']);
   const lead = launchMenuItems(squad()[0], index, open);
-  assert.deepEqual(plain(lead.map(item => item.label)), ['Launched sessions']);
+  assert.deepEqual(plain(lead.map(item => item.label)), ['Launched sessions', 'Squad messages']);
   assert.deepEqual(plain(lead[0].submenu.map(item => [item.label, item.hint])), [['Write the tests', 'tester'], ['Review the change', 'reviewer']]);
   lead[0].submenu[1].onClick();
   assert.deepEqual(opened, ['p', 'c2']);
   assert.deepEqual(plain(launchMenuItems(squad()[4], index, open)), []);
+});
+
+test('"Squad messages" opens the squad\'s story.md in a window of its own, for any session of a squad', async () => {
+  const context = load();
+  const asked = [];
+  const opened = [];
+  const alerts = [];
+  context.window = { api: { getSquadStory: async (id) => { asked.push(id); return id === 'g' ? { error: 'This session is not in a squad.' } : { file: '/Users/demo/data/squads/sq/story.md' }; } } };
+  context.openFileInWindow = (file) => { opened.push(file); };
+  context.alert = (text) => { alerts.push(text); };
+  const index = context.buildLaunchIndex(squad());
+  const alone = { sessionId: 'lone', name: 'Alone', squadName: 'lead' };
+  const item = context.launchMenuItems(alone, index, () => {}).find(one => one.label === 'Squad messages');
+  await item.onClick();
+  assert.deepEqual([asked, opened, alerts], [['lone'], ['/Users/demo/data/squads/sq/story.md'], []]);
+  await context.launchMenuItems(squad()[3], index, () => {}).find(one => one.label === 'Squad messages').onClick();
+  assert.deepEqual([asked, opened, alerts], [['lone', 'g'], ['/Users/demo/data/squads/sq/story.md'], ['This session is not in a squad.']]);
 });
 
 test('the groups of "Launched by": a launcher with what it launched, the sessions of a launcher that is in another group, then the others', () => {
@@ -162,11 +179,11 @@ test("the session menu (projects-view.js) has the launch items after the session
   const labels = session => plain(context.sessionMenuItems(session).map(item => item.label || (item.sep ? '—' : '')));
   const child = labels(context.sessionMap.get('c1'));
   assert.deepEqual(child.slice(child.indexOf('View messages'), child.indexOf('Move to project') + 1),
-    ['View messages', '—', 'Open launching session', 'Launched sessions', '—', 'Move to project']);
+    ['View messages', '—', 'Open launching session', 'Launched sessions', 'Squad messages', '—', 'Move to project']);
   context.sessionMenuItems(context.sessionMap.get('c1')).find(item => item.label === 'Open launching session').onClick();
   assert.deepEqual(opened, ['p'], 'it opens as a click on its row does');
   const alone = labels(context.sessionMap.get('alone'));
-  assert.ok(!alone.includes('Open launching session') && !alone.includes('Launched sessions'));
+  assert.ok(!alone.includes('Open launching session') && !alone.includes('Launched sessions') && !alone.includes('Squad messages'));
   assert.equal(alone.filter(label => label === '—').length, 2, 'no separator of its own without the items');
 });
 
@@ -220,7 +237,7 @@ test("the sidebar's ⋯ menu of a session has the launch items after its own", (
   context.bindSessionListEvents({ querySelectorAll: selector => (selector === '.session-item' ? [item] : []) });
   more.onclick({ stopPropagation() {} });
   const labels = plain(shown[0].map(entry => entry.label));
-  assert.deepEqual(labels, ['Resume with config…', 'Rename session', 'Copy session ID', 'View messages', 'Move to project…', 'Open launching session']);
-  shown[0].at(-1).onClick();
+  assert.deepEqual(labels, ['Resume with config…', 'Rename session', 'Copy session ID', 'View messages', 'Move to project…', 'Open launching session', 'Squad messages']);
+  shown[0].find(entry => entry.label === 'Open launching session').onClick();
   assert.deepEqual(opened, ['c1']);
 });

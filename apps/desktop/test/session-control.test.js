@@ -6,7 +6,7 @@
 // start is the real projects.js, and so are the options of each CLI.
 // session-control-live.test.js has the details of ids, states and waits, and
 // session-control-tools.test.js those of schemas and arguments.
-const { test } = require('node:test');
+const { after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { getEventListeners } = require('node:events');
 const fs = require('node:fs');
@@ -22,6 +22,13 @@ const codex = require('../harnesses/codex');
 const opencode = require('../harnesses/opencode');
 const { TOOLS } = require('../session-control-tools');
 const { createSessionControl, lastMessages } = require('../session-control');
+const { createSquadStore } = require('../squad-store');
+
+// The squads' files, a folder for each app, all removed at the end.
+const SQUADS = fs.mkdtempSync(path.join(os.tmpdir(), 'squad-control-'));
+after(() => fs.rmSync(SQUADS, { recursive: true, force: true }));
+let apps = 0;
+const MESSAGE_AT = Date.UTC(2026, 11, 2, 10, 0, 0);
 
 // A folder's settings: what the tools read, and every kind of option a CLI takes.
 const SETTINGS = {
@@ -81,6 +88,10 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     agentState: () => null, // what OpenCode's service says (opencode-tools.js state); none here
     stopEnded: () => null, // the stop of an ended session in OpenCode's service (opencode-tools.js stopEnded); none here
     endedStops: [],
+    squadsDir: path.join(SQUADS, String(++apps)),
+    woken: [], // the wake lines given to squad-delivery.js
+    emitted: [], // the events sent to the app (broadcast.js)
+    noTools: new Set(), // running sessions that do not have Switchboard's tools
 
     open(id, state = {}) {
       live.set(id, {
@@ -201,6 +212,10 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     log: { error: (...args) => app.errors.push(args) },
     setTimer: (fn) => { const timer = {}; timers.set(timer, fn); return timer; },
     clearTimer: (timer) => { timers.delete(timer); },
+    squads: createSquadStore({ dir: app.squadsDir, now: () => MESSAGE_AT }),
+    wake: (id, line) => { app.woken.push([id, line]); },
+    hasTools: id => !!live.get(id) && !live.get(id).exited && !app.noTools.has(id),
+    emit: (...args) => { app.emitted.push(args); },
   });
 
   // The caller of most tests: a Claude session in p1.
@@ -1607,18 +1622,129 @@ test('checkCaller: an old id leads to the session that has changed it, unless an
   assert.deepEqual(app.control.checkCaller('second'), { ok: false, error: NOT_OPEN });
 });
 
+// --- Messages (design 8) ---
+
+const NO_TOOLS = "That session does not have Switchboard's tools, so it cannot read messages.";
+const wakeLine = (number, from) => `switchboard: message ${number} from ${from}. Run the read_messages tool.`;
+const send = (app, caller, to, subject = 'Task: parser', body = 'Write the parser.') => app.call(caller, 'send_message', { to, subject, body });
+
+/** The lead (Claude), dev1 (Codex) and dev2 (OpenCode) that it started, docs that dev1 started, and one of another squad. */
+function createMessagingSquad() {
+  const app = createApp();
+  app.row('lead', { squadId: 'squad', squadName: 'lead' });
+  app.member('dev1', 'dev1', 'lead', { runtime: 'codex' });
+  app.member('dev2', 'dev2', 'lead', { runtime: 'opencode' });
+  app.member('docs', 'docs', 'dev1');
+  app.member('stranger', 'stranger', null, {}, 'another-squad');
+  return app;
+}
+
+test('send_message stores the message and wakes the session it is for with its number and sender only', async () => {
+  const app = createMessagingSquad();
+  assert.deepEqual(await send(app, 'lead', 'dev1'), { ok: true, value: { number: 1 } });
+  assert.deepEqual(app.woken, [['dev1', 'switchboard: message 0001 from lead. Run the read_messages tool.']]);
+  assert.deepEqual(app.emitted, []);
+  const message = { number: 1, from: 'lead', to: 'dev1', subject: 'Task: parser', at: '2026-12-02T10:00:00.000Z', body: 'Write the parser.' };
+  assert.deepEqual(await app.call('dev1', 'read_messages', { peek: true }), { ok: true, value: [message] });
+  assert.deepEqual(await app.call('dev1', 'read_messages'), { ok: true, value: [message] });
+  assert.deepEqual(await app.call('dev1', 'read_messages'), { ok: true, value: [] });
+  assert.deepEqual(await app.call('dev2', 'read_messages'), { ok: true, value: [] }, 'not for dev2');
+  assert.deepEqual(await app.call('docs', 'send_message', { to: 'parent', subject: 'Done: docs', body: '' }), { ok: true, value: { number: 2 } });
+  assert.deepEqual(app.woken.at(-1), ['dev1', wakeLine('0002', 'docs')], 'parent: the session that started it');
+  assert.deepEqual(app.errors, []);
+});
+
+test('a message to "owner" wakes nobody: it reaches the user as a notification of the sender', async () => {
+  const app = createMessagingSquad();
+  assert.deepEqual(await send(app, 'dev1', 'owner'), { ok: true, value: { number: 1 } });
+  assert.deepEqual(app.woken, []);
+  assert.deepEqual(app.emitted, [['terminal-notification', 'dev1', 'Message for you: Task: parser', 'attention']]);
+  const story = fs.readFileSync(app.control.squadStory('dev1').file, 'utf8');
+  assert.ok(story.includes('0001 · dev1 → owner: Task: parser') && story.includes('Write the parser.'), story);
+});
+
+test('a message to "all" wakes the squad but the sender and the sessions without the tools', async () => {
+  const app = createMessagingSquad();
+  app.member('ended', 'ended', 'lead', null);
+  app.noTools.add('dev2');
+  assert.deepEqual(await send(app, 'dev1', 'all'), { ok: true, value: { number: 1 } });
+  assert.deepEqual(app.woken, [['lead', wakeLine('0001', 'dev1')], ['docs', wakeLine('0001', 'dev1')]]);
+  for (const reader of ['lead', 'dev2', 'docs']) assert.equal((await app.call(reader, 'read_messages')).value.length, 1, reader);
+  assert.deepEqual((await app.call('dev1', 'read_messages')).value, [], 'not its own');
+});
+
+test('a name outside the squad, or "parent" for a session nobody started, is refused, and nothing is sent', async () => {
+  const app = createMessagingSquad();
+  for (const [caller, to] of [['lead', 'stranger'], ['lead', 'nobody'], ['lead', 'parent'], ['stranger', 'lead'], ['dev1', 'Lead']]) {
+    assert.deepEqual(await send(app, caller, to), { ok: false, error: NOT_IN_SQUAD }, `${caller} → ${to}`);
+  }
+  assert.deepEqual([app.woken, app.emitted], [[], []]);
+  assert.equal(fs.existsSync(path.join(app.squadsDir, 'squad', 'messages')), false);
+});
+
+test('a session of any CLI without the tools cannot be sent a message, nor one that is not running', async () => {
+  const app = createMessagingSquad();
+  app.member('ended', 'ended', 'lead', null);
+  for (const id of ['dev1', 'dev2', 'docs']) app.noTools.add(id);
+  for (const to of ['dev1', 'dev2', 'docs', 'ended']) assert.deepEqual(await send(app, 'lead', to), { ok: false, error: NO_TOOLS }, to);
+  assert.deepEqual(app.woken, []);
+  app.noTools.delete('dev2');
+  assert.equal((await send(app, 'lead', 'dev2')).ok, true);
+  assert.deepEqual((await app.call('dev2', 'read_messages')).value.map(message => message.number), [1], 'nothing was stored before');
+});
+
+test('a session alone becomes the lead of a squad of its own when it first sends a message', async () => {
+  const app = createApp();
+  assert.deepEqual(await send(app, 'lead', 'dev1'), { ok: false, error: NOT_IN_SQUAD });
+  assert.deepEqual(app.saved, [], 'no squad for a message that is not sent');
+  assert.deepEqual(await send(app, 'lead', 'owner'), { ok: true, value: { number: 1 } });
+  assert.deepEqual(app.saved, [['lead', { launchedBy: null, squadId: 'squad-1', squadName: 'lead' }]]);
+  assert.equal(fs.existsSync(path.join(app.squadsDir, 'squad-1', 'messages', '0001-lead-to-owner.md')), true);
+  assert.equal((await app.start()).name, 'claude-1', 'its squad is the one its sessions join');
+  assert.equal(app.link('new-2').squadId, 'squad-1');
+});
+
+test('read_messages of a session in no squad is empty', async () => {
+  const app = createApp();
+  assert.deepEqual(await app.call('lead', 'read_messages'), { ok: true, value: [] });
+  assert.deepEqual(app.saved, []);
+});
+
+test("the squad's story: its members as the tools see them, and its messages; none for a session in no squad", async () => {
+  const app = createMessagingSquad();
+  app.live.get('dev1').busy = true;
+  await send(app, 'lead', 'dev1');
+  const { file } = app.control.squadStory('docs');
+  assert.equal(file, path.join(app.squadsDir, 'squad', 'story.md'));
+  const story = fs.readFileSync(file, 'utf8');
+  for (const row of ['| lead | claude | App | idle |', '| dev1 | codex | App | working |', '| dev2 | opencode | App | idle |', '| docs | claude | App | idle |']) {
+    assert.ok(story.includes(row), `${row}\n${story}`);
+  }
+  assert.equal(story.includes('stranger'), false);
+  assert.ok(story.includes('0001 · lead → dev1: Task: parser'));
+  assert.deepEqual(app.control.squadStory('stranger-2'), { error: 'This session is not in a squad.' });
+});
+
+test('a new session cannot take a name that messages use: all, owner, parent', async () => {
+  const app = createApp();
+  for (const name of ['all', 'owner', 'parent']) assert.equal(await app.refused({ name }), `The name "${name}" is already used in this squad.`);
+});
+
 // --- Any call ---
 
 test('tools() are the tools of session-control-tools.js, and each one can be called', async () => {
   const app = createSquad();
   assert.equal(app.control.tools(), TOOLS);
-  const args = { start_session: { prompt: 'Do the work' }, read_session: { sessionId: 'child' }, wait_for_sessions: { sessionIds: ['child'] }, stop_session: { sessionId: 'child' } };
+  const args = {
+    start_session: { prompt: 'Do the work' }, read_session: { sessionId: 'child' }, wait_for_sessions: { sessionIds: ['child'] }, stop_session: { sessionId: 'child' },
+    send_message: { to: 'sibling', subject: 'Task: parser', body: 'Write it.' },
+  };
   for (const { name } of TOOLS) assert.equal((await app.call('lead', name, args[name])).ok, true, name);
 });
 
 test('an unknown tool and wrong arguments are refused', async () => {
   const app = createApp();
-  for (const name of ['send_message', 'constructor', '__proto__', '', undefined]) {
+  for (const name of ['delete_session', 'constructor', '__proto__', '', undefined]) {
     assert.deepEqual(await app.call('lead', name, {}), { ok: false, error: `Unknown tool: ${name}.` });
   }
   assert.deepEqual(await app.call('lead', 'read_session', { sessionId: 1 }), { ok: false, error: '"sessionId" must be text.' });

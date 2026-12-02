@@ -735,6 +735,36 @@ test("state: what a session the app uses the service for does, by the id the app
   assert.equal(missing.tools.state('temp-1'), null);
 });
 
+test("a squad's wake goes through the session's service, by the id OpenCode has for it; a session without the tools gets none", async (t) => {
+  const world = openCodeWorld();
+  const answer = (method, apiPath, options) => {
+    if (method === 'POST' && apiPath === '/api/session/ses_new/prompt') return { status: 200, body: { data: { id: options.body.id, type: 'user' } } };
+    if (apiPath === '/api/session/ses_new/inbox') return { status: 200, body: { data: [] } };
+    if (apiPath === '/api/session/ses_new/message/msg_a') return { status: 404, body: null };
+    return opencodeAnswers(world)(method, apiPath, options);
+  };
+  const made = makeTools(t, { answer });
+  const { session } = launch(made);
+  assert.equal(made.tools.hasTools('temp-1'), true);
+  assert.equal(await meanwhile(made, made.tools.prompt('temp-1', 'Wake up', 'msg_a')), 'sent');
+  assert.deepEqual(made.record.at(-1), ['POST', '/api/session/ses_new/prompt', undefined, null]);
+  assert.equal(await meanwhile(made, made.tools.findPrompt('temp-1', 'msg_a')), 'missing');
+  session.realSessionId = 'ses_new'; // re-keyed
+  assert.equal(made.tools.hasTools('ses_new'), true);
+  assert.equal(await meanwhile(made, made.tools.prompt('ses_new', 'Wake up', 'msg_a')), 'sent');
+
+  for (const off of [makeTools(t, { settings: { [APP]: false }, answer }), makeTools(t, { platform: 'win32', answer })]) {
+    launch(off);
+    assert.equal(off.tools.hasTools('temp-1'), false);
+    assert.equal(await meanwhile(off, off.tools.prompt('temp-1', 'Wake up', 'msg_a')), 'failed');
+    assert.equal(await meanwhile(off, off.tools.findPrompt('temp-1', 'msg_a')), 'unknown');
+    assert.equal(off.record.some(([method, apiPath]) => method === 'POST' && String(apiPath).endsWith('/prompt')), false, 'nothing sent');
+  }
+  assert.equal(made.tools.hasTools('nobody'), false);
+  assert.equal(await made.tools.prompt('nobody', 'Wake up', 'msg_a'), 'failed');
+  assert.equal(await made.tools.findPrompt('nobody', 'msg_a'), 'unknown');
+});
+
 test('a service that is registered and alive but does not answer as it should: the stop is not confirmed, never left to the terminal', async (t) => {
   for (const reason of ['unreachable', 'starting', 'mismatch', 'refused', 'unsafe', 'broken']) {
     const made = makeTools(t, { registered: () => true, discovered: () => false, reason, answer: opencodeAnswers(openCodeWorld()) });
