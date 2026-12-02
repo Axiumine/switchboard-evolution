@@ -46,12 +46,14 @@
  * A link of a Markdown preview never moves the window: a section is scrolled
  * to, a web address goes to the browser, a file opens in the app.
  *
- * Depends on: viewer-toolbar.js, codemirror-bundle.js, markdown-links.js
+ * Depends on: viewer-toolbar.js, codemirror-bundle.js, markdown-links.js,
+ * terminal-zoom.js (the zoom wheel)
  */
 
 // The text size of every editor and Markdown preview, as steps of one pixel
 // from their own size. One value for all of them, remembered, and followed by
-// every open editor, in this window and in the others.
+// every open editor, in this window and in the others. Changed with A− / A+, or
+// Ctrl + wheel (Cmd too on the Mac) over the text.
 const VIEWER_FONT_STEP_KEY = 'viewerFontStep';
 const VIEWER_FONT_STEP_MIN = -4;
 const VIEWER_FONT_STEP_MAX = 12;
@@ -272,6 +274,7 @@ class ViewerPanel {
 
     // Wire toolbar events
     this._wireEvents();
+    this._wireZoomWheel();
 
     this._applyFontStep(readViewerFontStep());
     this._onFontStep = (e) => this._applyFontStep(e.detail);
@@ -378,15 +381,51 @@ class ViewerPanel {
     }
   }
 
+  /** The zoom wheel over the editor or the Markdown preview is A− / A+. */
+  _wireZoomWheel() {
+    const zoom = createZoomWheelListener({
+      mac: IS_MAC_VIEWER, onStep: step => setViewerFontStep(readViewerFontStep() + step),
+    });
+    const options = { capture: true, passive: false };
+    this.editorEl.addEventListener('wheel', zoom, options);
+    // The other previews drawn there do not follow the text size.
+    this.previewEl.addEventListener('wheel', (e) => {
+      if (this.previewEl.className === 'markdown-preview') zoom(e);
+    }, options);
+  }
+
   /** Size the editor's text and the preview's: a step of one pixel from their own size. */
   _applyFontStep(step) {
     const value = clampViewerFontStep(step);
+    const backToPlace = this._holdPreviewPlace();
     this.container.style.setProperty('--viewer-font-step', String(value));
+    backToPlace?.();
     const { fontSmallerBtn, fontLargerBtn } = this.toolbar;
     if (fontSmallerBtn) fontSmallerBtn.disabled = value <= VIEWER_FONT_STEP_MIN;
     if (fontLargerBtn) fontLargerBtn.disabled = value >= VIEWER_FONT_STEP_MAX;
     // CodeMirror measures its lines again for the new size.
     if (this.editorView) this.editorView.requestMeasure();
+  }
+
+  /**
+   * Where the Markdown preview is being read, as a function that scrolls back
+   * there once the text changed size: Chromium's scroll anchoring does not hold
+   * it. Null at the top, and in a preview that is hidden or of another kind.
+   */
+  _holdPreviewPlace() {
+    const view = this.previewEl;
+    if (view?.className !== 'markdown-preview' || !view.scrollTop) return null;
+    const top = view.getBoundingClientRect().top;
+    const block = Array.from(view.children).find(child => child.getBoundingClientRect().bottom > top);
+    if (!block) return null;
+    const { top: blockTop, height } = block.getBoundingClientRect();
+    const offset = blockTop - top;
+    // A block that starts above the view keeps the same share of itself above.
+    const share = offset < 0 ? offset / height : 0;
+    return () => {
+      const now = block.getBoundingClientRect();
+      view.scrollTop += now.top - top - (offset < 0 ? share * now.height : offset);
+    };
   }
 
   /**

@@ -2,6 +2,7 @@
 // Ctrl + mouse wheel over a terminal (Cmd too on the Mac; a touchpad pinch also
 // arrives as Ctrl + wheel) makes the terminals' text larger or smaller. It is
 // apart from the app's own zoom (View menu), and is kept for the next start.
+// The file viewers take the same wheel for their text size (viewer-panel.js).
 //
 // Depends on globals at run time: isAtBottom, safeFit (terminal-manager.js)
 
@@ -128,26 +129,38 @@ function setTerminalFontSize(value) {
 }
 
 /**
+ * A `wheel` listener, to add as capturing and not passive, that gives `onStep`
+ * the steps of the zoom wheel and leaves every other wheel event alone.
+ * `onWheel` hears the wheel events the zoom takes.
+ */
+function createZoomWheelListener({ mac = false, onStep, onWheel } = {}) {
+  const steps = createTerminalZoomSteps();
+  let scrollTime = -Infinity; // the last event of a scroll that is not a zoom
+  return (event) => {
+    if (!isTerminalZoomWheel(event, mac) || event.timeStamp - scrollTime <= TERMINAL_ZOOM_COAST_GAP_MS) {
+      scrollTime = event.timeStamp;
+      return;
+    }
+    // Taken before what is under the pointer sees it: nothing scrolls (nor does
+    // a terminal's program that reads the mouse get it), and Chromium does not
+    // take it as a page zoom.
+    event.preventDefault();
+    event.stopPropagation();
+    onWheel?.();
+    const step = steps(event);
+    if (step) onStep(step);
+  };
+}
+
+/**
  * The xterm addon that zooms with the wheel over `entry.element`; disposing the
  * terminal takes it away. Load it after `terminal.open`. `onWheel` hears the
  * wheel events the zoom takes.
  */
 function createTerminalZoomAddon(entry, { mac = false, onWheel } = {}) {
-  const steps = createTerminalZoomSteps();
-  let scrollTime = -Infinity; // the last event of a scroll that is not a zoom
-  const listener = (event) => {
-    if (!isTerminalZoomWheel(event, mac) || event.timeStamp - scrollTime <= TERMINAL_ZOOM_COAST_GAP_MS) {
-      scrollTime = event.timeStamp;
-      return;
-    }
-    // Taken before xterm sees it, so neither the scrollback nor a program that
-    // reads the mouse gets it, and Chromium does not take it as a page zoom.
-    event.preventDefault();
-    event.stopPropagation();
-    onWheel?.();
-    const step = steps(event);
-    if (step) setTerminalFontSize(terminalFontSize() + step);
-  };
+  const listener = createZoomWheelListener({
+    mac, onWheel, onStep: step => setTerminalFontSize(terminalFontSize() + step),
+  });
   let observer = null;
   return {
     activate() {
@@ -173,6 +186,6 @@ function createTerminalZoomAddon(entry, { mac = false, onWheel } = {}) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     clampTerminalFontSize, terminalFontSize, terminalInitialRows, setTerminalFontSize,
-    isTerminalZoomWheel, createTerminalZoomSteps, createTerminalZoomAddon,
+    isTerminalZoomWheel, createTerminalZoomSteps, createZoomWheelListener, createTerminalZoomAddon,
   };
 }

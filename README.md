@@ -11,7 +11,7 @@ Switchboard Evolution is a desktop app (macOS, Windows, Linux) and a phone app (
 - **Projects** with their plans, todos, tracks and sessions in one place.
 - **Sessions that survive a restart**: terminals run in herdr-core, so quitting the app leaves them running and the next start picks them up again.
 - **Git built in**: a full Git Graph with its actions, staging of hunks and lines, comparing 2–4 commits step by step, worktrees, pull requests and GitHub Actions.
-- **Files**: an explorer for the project and its attached folders, project-wide search and replace, and an editor.
+- **Files**: an explorer for the project and its attached folders, project-wide search and replace, and an editor. `Ctrl` + mouse wheel (`Cmd` too on macOS) over the text or a Markdown preview makes it larger or smaller.
 - **A Task Manager** with the RAM each session uses, and disk space by project.
 - **Themes for the whole app**, on the computer and the phone: one Theme setting, with the app's own look, Visual Studio Code themes and Ghostty, light and high contrast ones included; side bar, editors, diffs and terminals follow. The accent color is yours to pick with the app's own look. Their sources and licences are in [packages/shared/THEME-LICENSES.md](packages/shared/THEME-LICENSES.md).
 - **Your fonts**, on the computer: an Interface Font (Inter, as in WebStorm, or the system's, as in VS Code) and a Code Font (JetBrains Mono, Fira Code, Source Code Pro, Inconsolata, or VS Code's Menlo and Consolas) for everything but the terminals. The app carries the open ones, under the SIL Open Font License.
