@@ -262,13 +262,31 @@ test("the project's sandbox.failIfUnavailable comes only when it is exactly true
   put(settingsFile(main, 'settings.local.json'), { sandbox: { failIfUnavailable: true } });
   assert.deepEqual(settingsOf(claude(app, { repository })), { sandbox: { ...ON, failIfUnavailable: true } });
   fs.rmSync(settingsFile(main, 'settings.local.json'));
-  // Any other value, or the sandbox off, gives nothing of it.
+  // Any other value gives nothing of it.
   for (const sandbox of [{ enabled: true, failIfUnavailable: false }, { enabled: true }]) {
     put(file, { sandbox });
     assert.deepEqual(settingsOf(claude(app)), { sandbox: ON }, JSON.stringify(sandbox));
   }
-  put(file, { sandbox: { enabled: false, failIfUnavailable: true } });
-  assert.deepEqual(settingsOf(claude(app)), {});
+  for (const sandbox of [{ failIfUnavailable: false }, { enabled: false, failIfUnavailable: false }]) {
+    put(file, { sandbox });
+    assert.deepEqual(settingsOf(claude(app)), {}, JSON.stringify(sandbox));
+  }
+  // Without the sandbox on in the project, the user's settings may turn it on: then it holds too, alone. The
+  // sandbox is not turned on, and nothing else of the project's sandbox comes, also with enabled: false.
+  const ALONE = JSON.stringify({ sandbox: { failIfUnavailable: true } });
+  for (const sandbox of [
+    { failIfUnavailable: true },
+    { enabled: false, failIfUnavailable: true },
+    { failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, filesystem: { denyRead: ['/x'] }, network: { deniedDomains: ['evil.example'] } },
+  ]) {
+    put(file, { sandbox });
+    assert.equal(JSON.stringify(settingsOf(claude(app))), ALONE, JSON.stringify(sandbox));
+  }
+  // From the main root's local file alone too.
+  fs.rmSync(file);
+  put(settingsFile(main, 'settings.local.json'), { sandbox: { failIfUnavailable: true } });
+  assert.equal(JSON.stringify(settingsOf(claude(app, { repository }))), ALONE);
+  fs.rmSync(settingsFile(main, 'settings.local.json'));
   // A wrong type refuses the start, as in every place read, also where the sandbox is off.
   for (const value of ['true', 1, null, [], {}]) {
     for (const enabled of [true, false]) {

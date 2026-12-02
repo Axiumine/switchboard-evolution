@@ -380,6 +380,10 @@ function copiedSettings({ folder, repository, worktree, fs, paths, platform }) {
       ...(Object.keys(filesystem).length && { filesystem }),
       ...(deniedDomains.length && { network: { deniedDomains } }),
     };
+  } else if (failIfUnavailable) {
+    // The user's settings may turn the sandbox on. Alone, and also next to a
+    // project's enabled: false, which is never copied.
+    copied.sandbox = { failIfUnavailable: true };
   }
   return copied;
 }
