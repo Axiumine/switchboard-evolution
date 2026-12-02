@@ -152,3 +152,14 @@ test('any wrong name gets the exact sentence of the design', () => {
       { error: 'Names are lowercase letters, digits and dashes, up to 24 characters.' }, JSON.stringify(name));
   }
 });
+
+test('start_session says what a session started by a session does not get, and what a note is for', () => {
+  assert.equal(tool('start_session').description, [
+    'Start a new coding-agent session and give it a prompt.',
+    'It runs in your project, track and folder and with your CLI, unless you choose others.',
+    'Its permissions always come from the settings of its folder.',
+    "It does not get the project's hooks, plugins, skills, MCP servers or environment file.",
+    'This returns once the session has started, not when its work is done: use wait_for_sessions for that.',
+    'If the result has a "note", it says what the new session waits for.',
+  ].join(' '));
+});

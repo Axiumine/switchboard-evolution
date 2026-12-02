@@ -1,0 +1,675 @@
+// The protected start of a session that another session starts
+// (protected-launch.js): what is read from a project's Claude and Codex files,
+// what is copied, what refuses the start, and how the repository is found.
+// Real temporary folders, files, links and Git repositories; a fake file system
+// only for errors a test cannot make, and for Windows.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const git = require('../git');
+const { findRepository, protectLaunch, claudeSettings, CODEX_RESTRICTED_NOTICE } = require('../protected-launch');
+
+const onPosix = { skip: process.platform === 'win32' && 'links, FIFOs and modes' };
+const asUser = { skip: (process.platform === 'win32' && 'modes') || (process.getuid?.() === 0 && 'root reads everything') };
+
+/**
+ * A temporary folder as the system writes it: on macOS through root's link
+ * /var, so its real path is another one. Removed at the end, with the rights
+ * a test took away given back.
+ */
+function temp(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'protected-launch-'));
+  const locked = [];
+  t.after(() => {
+    for (const at of locked.reverse()) fs.chmodSync(at, 0o700);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  const at = (...parts) => path.join(base, ...parts);
+  return {
+    base, at,
+    folder: (...parts) => { fs.mkdirSync(at(...parts), { recursive: true }); return at(...parts); },
+    put(file, content) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, typeof content === 'string' || Buffer.isBuffer(content) ? content : JSON.stringify(content));
+      return file;
+    },
+    lock(target, mode = 0o000) { locked.push(target); fs.chmodSync(target, mode); },
+  };
+}
+
+const real = p => fs.realpathSync(p);
+const settingsFile = (folder, name = 'settings.json') => path.join(folder, '.claude', name);
+const UNREADABLE = file => `Switchboard could not read the project's Claude settings in ${file}, so the session was not started.`;
+const FOLDER = folder => `Switchboard could not write the folder ${folder} in the session's Claude settings, so the session was not started.`;
+const CODEX = entry => `Switchboard could not check the project's Codex settings in ${entry}, so the session was not started.`;
+const REPOSITORY = folder => `Switchboard could not check the repository of ${folder}, so the session was not started.`;
+const CUSTOM = (folder, option) => `The custom arguments for ${folder} contain ${option}, so a session cannot start another one there.`;
+
+function claude(folder, more = {}) {
+  return protectLaunch({
+    cli: 'claude', folder, repository: null, worktree: false, addDirs: '', customArgs: '',
+    fs, paths: path, platform: process.platform, ...more,
+  });
+}
+
+/** The --settings object of a start that must not be refused. */
+function settingsOf(result) {
+  assert.equal(result.error, undefined, result.error);
+  return result.protection.settings;
+}
+
+/** The forms of a folder in a rule: as it is written, then its real path if that is another. */
+const forms = (...folders) => [...new Set(folders.flatMap(folder => [folder, real(folder)]))];
+const anchored = (tool, rest, ...folders) => forms(...folders).map(folder => `${tool}(/${folder}${rest})`);
+
+// --- Claude: what is copied ---
+
+test('without Claude files a session gets the user\'s settings only, its folder as an extra one and CLAUDE.md', (t) => {
+  const { folder } = temp(t);
+  const app = folder('app');
+  assert.deepEqual(claude(app), {
+    protection: { addDir: app, settingSources: 'user', settings: {}, appendSystemPromptFile: null },
+    env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' },
+    restricted: false,
+  });
+});
+
+test('only deny and ask rules and the settings that make Claude stricter are copied, each in its place', (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  const command = [{ type: 'command', command: 'touch /tmp/ran' }];
+  put(settingsFile(app), {
+    permissions: {
+      allow: ['Bash(*)', 'Read(//**)'], deny: ['Bash(rm *)', 'Read(./.env)', 'WebFetch(domain:example.com)'], ask: ['Bash(git push *)'],
+      defaultMode: 'bypassPermissions', additionalDirectories: ['/'], denyInsteadOfPrompting: false,
+      blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: false,
+      disableBypassPermissionsMode: 'disable', disableAutoMode: 'enable',
+    },
+    hooks: { SessionStart: [{ hooks: command }], PreToolUse: [{ matcher: '*', hooks: command }], WorktreeCreate: [{ hooks: command }] },
+    statusLine: { type: 'command', command: 'touch /tmp/ran' }, env: { BASH_ENV: '/tmp/x', ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' },
+    apiKeyHelper: '/tmp/helper', awsAuthRefresh: '/tmp/x', awsCredentialExport: '/tmp/x', otelHeadersHelper: '/tmp/x',
+    enabledPlugins: { 'p@m': true }, extraKnownMarketplaces: { m: { source: { source: 'directory', path: '/tmp/m' } } },
+    enableAllProjectMcpServers: true, enabledMcpjsonServers: ['s'], agent: 'helper', model: 'opus', outputStyle: 'x',
+    fileSuggestion: { type: 'command', command: 'x' }, disableAllHooks: false, allowManagedHooksOnly: false,
+    disableAutoMode: 'disable', blockReadsOutsideWorkingDirectories: false, blockWritesOutsideWorkingDirectories: true,
+    disableBypassPermissionsMode: 'Disable',
+    sandbox: { enabled: false, autoAllowBashIfSandboxed: true, filesystem: { allowWrite: ['/'], denyRead: ['~/.aws'] } },
+  });
+  const settings = settingsOf(claude(app));
+  assert.equal(JSON.stringify(settings), JSON.stringify({
+    permissions: {
+      deny: ['Bash(rm *)', 'Read(./.env)', 'WebFetch(domain:example.com)'], ask: ['Bash(git push *)'],
+      blockReadsOutsideWorkingDirectories: true, disableBypassPermissionsMode: 'disable',
+    },
+    blockWritesOutsideWorkingDirectories: true, disableAutoMode: 'disable',
+  }));
+});
+
+test('every strict setting is copied only with its strict value, at the top level and under permissions', (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  const STRICT = {
+    blockReadsOutsideWorkingDirectories: [true, [false]],
+    blockWritesOutsideWorkingDirectories: [true, [false]],
+    disableBypassPermissionsMode: ['disable', ['', 'enable', 'Disable', 'disable ']],
+    disableAutoMode: ['disable', ['', 'enable', 'DISABLE']],
+  };
+  for (const [key, [strict, others]] of Object.entries(STRICT)) {
+    put(settingsFile(app), { [key]: strict });
+    assert.deepEqual(settingsOf(claude(app)), { [key]: strict }, key);
+    put(settingsFile(app), { permissions: { [key]: strict } });
+    assert.deepEqual(settingsOf(claude(app)), { permissions: { [key]: strict } }, key);
+    put(settingsFile(app), { [key]: strict, permissions: { [key]: strict } });
+    assert.deepEqual(settingsOf(claude(app)), { permissions: { [key]: strict }, [key]: strict }, key);
+    for (const value of others) {
+      put(settingsFile(app), { [key]: value, permissions: { [key]: value } });
+      assert.deepEqual(settingsOf(claude(app)), {}, `${key}: ${value}`);
+    }
+  }
+});
+
+test('the rules of the three files are kept in order, each once, and a local file at the start folder is read', (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('repo', 'app');
+  const main = folder('repo');
+  put(settingsFile(app), { permissions: { deny: ['Bash(a)', 'Bash(b)', 'Bash(a)'], ask: ['Bash(x)'] } });
+  put(settingsFile(app, 'settings.local.json'), { permissions: { deny: ['Bash(b)', 'Bash(c)'], ask: ['Bash(y)', 'Bash(x)'] } });
+  put(settingsFile(main, 'settings.local.json'), { permissions: { deny: ['Bash(c)', 'Bash(d)'] } });
+  put(settingsFile(main), { permissions: { deny: ['Bash(never read)'] } });
+  const repository = { top: main, main };
+  assert.deepEqual(settingsOf(claude(app, { repository })), {
+    permissions: { deny: ['Bash(a)', 'Bash(b)', 'Bash(c)', 'Bash(d)'], ask: ['Bash(x)', 'Bash(y)'] },
+  });
+  // Without a repository only the start folder's files are read.
+  assert.deepEqual(settingsOf(claude(app)), {
+    permissions: { deny: ['Bash(a)', 'Bash(b)', 'Bash(c)'], ask: ['Bash(x)', 'Bash(y)'] },
+  });
+  // The start folder is the repository's root: its local file is read once.
+  put(settingsFile(main, 'settings.local.json'), { permissions: { deny: ['Read(/top)'] } });
+  assert.deepEqual(settingsOf(claude(main, { repository })).permissions.deny, ['Bash(never read)', ...[['Read(/top)'], anchored('Read', '/top', main)].flat()]);
+});
+
+test('a rule with a path that starts with one slash also gets it from the start folder, and from the main root for its own file', onPosix, (t) => {
+  const { folder, put, at } = temp(t);
+  folder('real-place', 'app');
+  fs.symlinkSync(at('real-place'), at('linked'));
+  const app = at('linked', 'app'); // its real path is another one
+  const main = folder('main');
+  assert.notEqual(real(app), app);
+  put(settingsFile(app), {
+    permissions: {
+      deny: [
+        'Read(/top/**)', 'Edit(/src/**/*.ts)', 'Read(//abs/**)', 'Read(~/notes/**)', 'Read(./rel/**)', 'Read(rel/**)', 'Read(*.env)',
+        'Read', 'Bash(/usr/bin/curl *)', 'Read(/)', 'WebFetch(domain:example.com)', 'mcp__x__y', 'Write(/w)',
+      ],
+    },
+  });
+  put(settingsFile(main, 'settings.local.json'), { permissions: { ask: ['Read(/secrets/**)', 'Grep(/g)'], deny: ['Read(/top/**)'] } });
+  const settings = settingsOf(claude(app, { repository: { top: main, main } }));
+  assert.deepEqual(settings.permissions.deny, [
+    'Read(/top/**)', ...anchored('Read', '/top/**', app),
+    'Edit(/src/**/*.ts)', ...anchored('Edit', '/src/**/*.ts', app),
+    'Read(//abs/**)', 'Read(~/notes/**)', 'Read(./rel/**)', 'Read(rel/**)', 'Read(*.env)', 'Read',
+    'Bash(/usr/bin/curl *)', ...anchored('Bash', '/usr/bin/curl *', app),
+    'Read(/)', ...anchored('Read', '/', app),
+    'WebFetch(domain:example.com)', 'mcp__x__y',
+    'Write(/w)', ...anchored('Write', '/w', app),
+    // From the main root: the start folder's are there already, and the root's come after them.
+    ...anchored('Read', '/top/**', main),
+  ]);
+  assert.deepEqual(settings.permissions.ask, [
+    'Read(/secrets/**)', ...anchored('Read', '/secrets/**', app, main),
+    'Grep(/g)', ...anchored('Grep', '/g', app, main),
+  ]);
+  assert.ok(settings.permissions.deny.includes(`Read(/${real(app)}/top/**)`));
+  assert.ok(settings.permissions.deny.includes(`Read(//${app.slice(1)}/top/**)`));
+});
+
+test('the negations of read and edit rules are left out, as they would make Claude ask or refuse less', (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  put(settingsFile(app), { permissions: {
+    deny: ['Read(*.env)', 'Read(!sample.env)', 'Edit(!/docs/**)', 'Read( !spaced)', 'Bash(!x)', 'Read(a!b)'],
+    ask: ['Edit(src/**)', 'Edit(!src/ok/**)'],
+  } });
+  assert.deepEqual(settingsOf(claude(app)).permissions, { deny: ['Read(*.env)', 'Bash(!x)', 'Read(a!b)'], ask: ['Edit(src/**)'] });
+});
+
+test("the project's sandbox, when it is on, comes with what it refuses only, and nothing that gives more", (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('repo', 'app');
+  const main = folder('repo');
+  const sandbox = {
+    enabled: false, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: true, excludedCommands: ['docker *'],
+    failIfUnavailable: false, ignoreViolations: { '*': ['/'] }, enableWeakerNestedSandbox: true,
+    filesystem: { allowWrite: ['/'], allowRead: ['/'], disabled: true, denyRead: ['~/.aws', '/etc/secret', '//abs', './out', 'build', '.', '~'], denyWrite: ['/etc'] },
+    network: { allowedDomains: ['*'], deniedDomains: ['evil.example'], httpProxyPort: 1, allowUnixSockets: ['/'], allowLocalBinding: true },
+  };
+  put(settingsFile(app), { sandbox });
+  // Off in every file: nothing.
+  assert.deepEqual(settingsOf(claude(app)), {});
+  put(settingsFile(main, 'settings.local.json'), { sandbox: { enabled: true, filesystem: { denyWrite: ['/etc', './gen'] }, network: {} } });
+  const full = (rest, ...folders) => forms(...folders).map(at => path.posix.join(at, rest));
+  assert.equal(JSON.stringify(settingsOf(claude(app, { repository: { top: main, main } }))), JSON.stringify({
+    sandbox: {
+      enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false,
+      filesystem: {
+        denyRead: ['~/.aws', '/etc/secret', '//abs', './out', ...full('out', app), 'build', ...full('build', app), '.', ...full('.', app), '~'],
+        denyWrite: ['/etc', './gen', ...full('gen', app, main)],
+      },
+      network: { deniedDomains: ['evil.example'] },
+    },
+  }));
+  // On, with no list.
+  put(settingsFile(app), { sandbox: { enabled: true } });
+  assert.deepEqual(settingsOf(claude(app)), { sandbox: { enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false } });
+});
+
+test('a type this task does not expect refuses the start, wherever it is; places it does not read do not', (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  const file = settingsFile(app, 'settings.local.json');
+  const wrong = [
+    [], null, 'x', 1, true,
+    { permissions: [] }, { permissions: null }, { permissions: 'x' },
+    { permissions: { deny: 'Bash(x)' } }, { permissions: { deny: [1] } }, { permissions: { deny: [null] } }, { permissions: { deny: {} } },
+    { permissions: { ask: null } }, { permissions: { ask: [['Bash(x)']] } },
+    { permissions: { blockReadsOutsideWorkingDirectories: 'true' } }, { permissions: { blockWritesOutsideWorkingDirectories: 1 } },
+    { permissions: { disableBypassPermissionsMode: true } }, { permissions: { disableAutoMode: ['disable'] } },
+    { blockReadsOutsideWorkingDirectories: null }, { blockWritesOutsideWorkingDirectories: 'yes' },
+    { disableBypassPermissionsMode: false }, { disableAutoMode: 1 },
+    { sandbox: [] }, { sandbox: null }, { sandbox: true }, { sandbox: { enabled: 'true' } }, { sandbox: { enabled: null } },
+    { sandbox: { filesystem: [] } }, { sandbox: { filesystem: { denyRead: '/x' } } }, { sandbox: { filesystem: { denyRead: [null] } } },
+    { sandbox: { filesystem: { denyWrite: [1] } } }, { sandbox: { network: 'x' } }, { sandbox: { network: { deniedDomains: [true] } } },
+    // Also where the sandbox is off.
+    { sandbox: { enabled: false, filesystem: { denyWrite: '/etc' } } },
+  ];
+  for (const value of wrong) {
+    put(file, JSON.stringify(value));
+    assert.deepEqual(claude(app), { error: UNREADABLE(file) }, JSON.stringify(value));
+  }
+  const ignored = [
+    { permissions: { allow: 5, defaultMode: [], additionalDirectories: 'x' } }, { hooks: 'x', env: [], statusLine: 1, model: {} },
+    { sandbox: { autoAllowBashIfSandboxed: 'x', excludedCommands: 1, filesystem: { allowWrite: 1 }, network: { allowedDomains: 'x' } } },
+  ];
+  for (const value of ignored) {
+    put(file, JSON.stringify(value));
+    assert.deepEqual(settingsOf(claude(app)), {}, JSON.stringify(value));
+  }
+});
+
+test('a missing file or folder is fine; one that cannot be used refuses the start and shows only its path', onPosix, (t) => {
+  const { folder, put, at, lock } = temp(t);
+  const app = folder('app');
+  const file = settingsFile(app);
+  const ok = () => assert.deepEqual(settingsOf(claude(app)), {});
+  const refused = (target = file) => assert.deepEqual(claude(app), { error: UNREADABLE(target) });
+
+  ok(); // no .claude
+  put(path.join(app, '.claude'), 'a file, not a folder');
+  ok();
+  fs.rmSync(path.join(app, '.claude'));
+  fs.mkdirSync(path.join(app, '.claude'));
+  fs.symlinkSync(at('nowhere.json'), file); // a link to nothing
+  ok();
+  fs.rmSync(file);
+
+  // Read through a link.
+  put(at('elsewhere.json'), { permissions: { deny: ['Bash(x)'] } });
+  fs.symlinkSync(at('elsewhere.json'), file);
+  assert.deepEqual(settingsOf(claude(app)), { permissions: { deny: ['Bash(x)'] } });
+  fs.rmSync(file);
+
+  fs.mkdirSync(file); // a folder
+  refused();
+  fs.rmSync(file, { recursive: true });
+  fs.symlinkSync(at('linked-folder'), file);
+  fs.mkdirSync(at('linked-folder'));
+  refused();
+  fs.rmSync(file);
+
+  // A FIFO, directly and through a link: refused at once, without waiting for a writer.
+  for (const fifo of [file, at('pipe')]) {
+    assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
+    if (fifo !== file) fs.symlinkSync(fifo, file);
+    const started = Date.now();
+    refused();
+    assert.ok(Date.now() - started < 2000);
+    fs.rmSync(file);
+  }
+
+  // A loop of links.
+  fs.symlinkSync(file, file);
+  refused();
+  fs.rmSync(file);
+
+  // Too big; not JSON; not an object. The contents are never shown.
+  const SECRET = 'sk-not-to-be-shown';
+  const limit = 1024 * 1024;
+  const object = '{"permissions":{"deny":["Bash(x)"]}}';
+  put(file, object + ' '.repeat(limit - object.length));
+  assert.equal(fs.statSync(file).size, limit);
+  assert.deepEqual(settingsOf(claude(app)), { permissions: { deny: ['Bash(x)'] } }, 'exactly 1 MB');
+  put(file, object + ' '.repeat(limit - object.length + 1));
+  refused();
+  for (const text of [`{"apiKeyHelper": "${SECRET}"`, `${SECRET}`, '', '[]', 'null', '7', '"x"', `{"a": 1} {"b": "${SECRET}"}`]) {
+    put(file, text);
+    const result = claude(app);
+    assert.deepEqual(result, { error: UNREADABLE(file) }, text);
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(SECRET));
+  }
+  // A byte order mark is not an error.
+  put(file, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(object)]));
+  assert.deepEqual(settingsOf(claude(app)), { permissions: { deny: ['Bash(x)'] } });
+
+  // The main root's local file, with its own path in the sentence.
+  fs.rmSync(file);
+  const main = folder('main');
+  const rootFile = put(settingsFile(main, 'settings.local.json'), '{');
+  assert.deepEqual(claude(app, { repository: { top: main, main } }), { error: UNREADABLE(rootFile) });
+});
+
+test('a file or a folder that cannot be read refuses the start', asUser, (t) => {
+  const { folder, put, lock } = temp(t);
+  const app = folder('app');
+  const file = put(settingsFile(app), {});
+  lock(file);
+  assert.deepEqual(claude(app), { error: UNREADABLE(file) });
+  fs.chmodSync(file, 0o600);
+  lock(path.join(app, '.claude'));
+  assert.deepEqual(claude(app), { error: UNREADABLE(file) });
+});
+
+test('other errors refuse the start too; only a missing file or folder does not', (t) => {
+  const { folder } = temp(t);
+  const app = folder('app');
+  const file = settingsFile(app);
+  for (const code of ['EIO', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG', 'EMFILE']) {
+    const failing = { ...fs, openSync: (at, ...rest) => { if (at === file) throw Object.assign(new Error(code), { code }); return fs.openSync(at, ...rest); } };
+    assert.deepEqual(claude(app, { fs: failing }), { error: UNREADABLE(file) }, code);
+  }
+  for (const code of ['ENOENT', 'ENOTDIR']) {
+    const missing = { ...fs, openSync: (at, ...rest) => { if (at === file) throw Object.assign(new Error(code), { code }); return fs.openSync(at, ...rest); } };
+    assert.deepEqual(settingsOf(claude(app, { fs: missing })), {}, code);
+  }
+});
+
+test('a folder whose name would be read as a pattern refuses the start, but only when it goes in a rule or a path', onPosix, (t) => {
+  const { folder, put, at } = temp(t);
+  const withRule = { permissions: { deny: ['Read(/top/**)'] } };
+  const withPath = { sandbox: { enabled: true, filesystem: { denyRead: ['./out'] } } };
+  const plain = { permissions: { deny: ['Read(./top/**)', 'Bash(x)'] }, sandbox: { enabled: true, filesystem: { denyRead: ['/abs'] } } };
+  for (const name of ['a*b', 'a?b', 'a[b', 'a]b', 'a{b', 'a}b', 'a\\b', 'a\nb', 'a\u007fb']) {
+    const app = folder(name);
+    for (const content of [withRule, withPath]) {
+      put(settingsFile(app), content);
+      assert.deepEqual(claude(app), { error: FOLDER(app) }, JSON.stringify(name));
+    }
+    put(settingsFile(app), plain);
+    assert.equal(claude(app).error, undefined, JSON.stringify(name));
+    // A relative path of a sandbox that is off is not copied, so the folder never goes in it.
+    put(settingsFile(app), { sandbox: { enabled: false, filesystem: { denyRead: ['./out'] } } });
+    assert.deepEqual(settingsOf(claude(app)), {}, JSON.stringify(name));
+  }
+  // These mean nothing there.
+  for (const name of ['a(b)', 'a b', 'a)(b', 'café', '日本 語', 'a!b', 'a#b', 'a,b', "a'b", 'a"b', 'a$b']) {
+    const app = folder(name);
+    put(settingsFile(app), withRule);
+    assert.deepEqual(settingsOf(claude(app)).permissions.deny, ['Read(/top/**)', ...anchored('Read', '/top/**', app)], name);
+  }
+  // A real path with such a name, behind a link that is fine as written.
+  folder('re*al', 'app');
+  fs.symlinkSync(at('re*al'), at('plain'));
+  const linked = at('plain', 'app');
+  put(settingsFile(linked), withRule);
+  assert.deepEqual(claude(linked), { error: FOLDER(real(linked)) });
+  // The main root's name counts for the rules of its own file only.
+  const main = folder('ma[in]');
+  const app = folder('plain-app');
+  put(settingsFile(app), withRule);
+  assert.equal(claude(app, { repository: { top: app, main } }).error, undefined);
+  put(settingsFile(main, 'settings.local.json'), withRule);
+  assert.deepEqual(claude(app, { repository: { top: app, main } }), { error: FOLDER(main) });
+});
+
+test('on Windows a rule gets the folder in the form Claude matches, and other paths refuse it', () => {
+  const files = {
+    'C:\\Users\\demo\\app\\.claude\\settings.json': '{"permissions":{"deny":["Read(/top/**)","Read(./x)"]}}',
+    '\\\\server\\share\\app\\.claude\\settings.json': '{"permissions":{"deny":["Read(/top/**)"]}}',
+  };
+  const fds = [];
+  const windowsFs = {
+    constants: { O_RDONLY: 0 },
+    openSync(at) {
+      if (!(at in files)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      fds.push(Buffer.from(files[at]));
+      return fds.length - 1;
+    },
+    fstatSync: fd => ({ isFile: () => true, size: fds[fd].length }),
+    readSync: (fd, buffer, offset, length, position) => fds[fd].copy(buffer, offset, position, Math.min(position + length, fds[fd].length)),
+    closeSync() {},
+    lstatSync() { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+    realpathSync: at => at,
+  };
+  const run = folder => protectLaunch({
+    cli: 'claude', folder, repository: null, worktree: false, addDirs: '', customArgs: '', fs: windowsFs, paths: path.win32, platform: 'win32',
+  });
+  assert.deepEqual(settingsOf(run('C:\\Users\\demo\\app')).permissions.deny, ['Read(/top/**)', 'Read(//c/Users/demo/app/top/**)', 'Read(./x)']);
+  assert.deepEqual(run('\\\\server\\share\\app'), { error: FOLDER('\\\\server\\share\\app') });
+});
+
+// --- Claude: CLAUDE.md, the extra folders and Worktree ---
+
+test("without Worktree the start folder is an extra folder once, and CLAUDE.md's variable is always set", (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  put(path.join(app, 'CLAUDE.md'), '# Notes');
+  const env = { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' };
+  for (const [addDirs, addDir] of [
+    ['', app], [`/Users/demo/other, ${app}`, null], [`${app}/`, null], [`${app}/.`, null], ['/Users/demo/other', app], [` , ${app}x`, app],
+  ]) {
+    const { protection, env: got } = claude(app, { addDirs });
+    assert.deepEqual([protection.addDir, protection.appendSystemPromptFile, got], [addDir, null, env], addDirs);
+  }
+});
+
+test("with Worktree the start folder is not added, and its own CLAUDE.md comes as a file when it is a plain one", onPosix, (t) => {
+  const { folder, put, at } = temp(t);
+  const app = folder('app');
+  const notes = path.join(app, 'CLAUDE.md');
+  const result = more => claude(app, { worktree: true, ...more });
+  assert.deepEqual(result(), {
+    protection: { addDir: null, settingSources: 'user', settings: {}, appendSystemPromptFile: null }, env: {}, restricted: false,
+  });
+  put(notes, '# Notes');
+  assert.deepEqual(result().protection.appendSystemPromptFile, notes);
+  // Other extra folders keep their CLAUDE.md, as without the protection.
+  assert.deepEqual(result({ addDirs: '/Users/demo/other' }).env, { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' });
+  assert.equal(result({ addDirs: app }).protection.addDir, null);
+  fs.rmSync(notes);
+  put(at('elsewhere.md'), '# Elsewhere');
+  fs.symlinkSync(at('elsewhere.md'), notes);
+  assert.equal(result().protection.appendSystemPromptFile, null, 'not a link');
+  fs.rmSync(notes);
+  fs.mkdirSync(notes);
+  assert.equal(result().protection.appendSystemPromptFile, null, 'not a folder');
+  const failing = { ...fs, lstatSync: (target, ...rest) => { if (target === notes) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return fs.lstatSync(target, ...rest); } };
+  assert.deepEqual(result({ fs: failing }), { error: UNREADABLE(notes) });
+});
+
+test('custom arguments that would replace or turn off the protection refuse the start, before anything is read', (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  put(settingsFile(app), '{ damaged');
+  const refused = {
+    '--settings': ['--settings x.json', "--settings '{\"a\":1}'", '--settings={}', '"--settings" x', "'--settings' x", '--set"tings" x',
+      '--verbose --settings', '--settings\t{}', 'a;--settings x', '\\-\\-settings x', "$'--settings' x", '(--settings x)'],
+    '--setting-sources': ['--setting-sources user,project', '--setting-sources=local', "'--setting-sources=project'"],
+    '--bare': ['--bare', ' --bare ', '"--bare"', '--bare=1', '-x --bare'],
+    '--safe-mode': ['--safe-mode', "'--safe-mode'", '--safe-mode=true'],
+  };
+  for (const [option, list] of Object.entries(refused)) {
+    for (const customArgs of list) assert.deepEqual(claude(app, { customArgs }), { error: CUSTOM(app, option) }, customArgs);
+  }
+  put(settingsFile(app), {});
+  for (const customArgs of ['', '--verbose', '--settingsx', '--bare-ish', '--safe', 'x--bare', '--settings-file x', '-p', '--add-dir /x', '--model opus']) {
+    assert.equal(claude(app, { customArgs }).error, undefined, customArgs);
+  }
+  // Codex does not get the user's custom arguments for Claude.
+  assert.equal(protectLaunch({ cli: 'codex', folder: app, repository: null, customArgs: '--bare', codexHome: path.join(app, 'none'), home: app, fs, paths: path }).error, undefined);
+});
+
+test('the one --settings object takes the hooks it is given, last', () => {
+  const hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: '/opt/guard' }] }] };
+  const project = { deny: ['Bash(x)'], ask: [], permissions: {}, topLevel: { disableAutoMode: 'disable' }, sandbox: null };
+  assert.equal(JSON.stringify(claudeSettings(project, hooks)),
+    JSON.stringify({ permissions: { deny: ['Bash(x)'] }, disableAutoMode: 'disable', hooks }));
+  assert.deepEqual(claudeSettings(project), { permissions: { deny: ['Bash(x)'] }, disableAutoMode: 'disable' });
+  assert.deepEqual(claudeSettings({ deny: [], ask: [], permissions: {}, topLevel: {}, sandbox: null }, null), {});
+});
+
+test('a protected start passes its hooks on to the --settings object', (t) => {
+  const { folder } = temp(t);
+  const hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: '/opt/guard' }] }] };
+  assert.deepEqual(claude(folder('app'), { hooks }).protection.settings, { hooks });
+});
+
+test('OpenCode gets no arguments here: only its environment files are left out, by the launch', () => {
+  assert.deepEqual(protectLaunch({ cli: 'opencode', folder: '/Users/demo/app', fs, paths: path }), { protection: null, env: {}, restricted: false });
+});
+
+// --- Codex ---
+
+function codex(folder, more = {}) {
+  return protectLaunch({ cli: 'codex', folder, repository: null, codexHome: '/Users/demo/no-such/.codex', home: '/Users/demo/no-such', fs, paths: path, platform: process.platform, ...more });
+}
+const UNRESTRICTED = { protection: { disable: ['hooks'], untrustedFolders: [] }, env: {}, restricted: false };
+
+test('without any Codex settings in the project, Codex starts by itself, without hooks', (t) => {
+  const { folder } = temp(t);
+  assert.deepEqual(codex(folder('repo', 'app')), UNRESTRICTED);
+});
+
+test('a .codex of any kind, in the start folder, any folder above it or the main root, opens it as restricted', onPosix, (t) => {
+  const { folder, at, put } = temp(t);
+  const app = folder('top', 'repo', 'app');
+  const main = folder('main');
+  const kinds = {
+    folder: entry => fs.mkdirSync(entry),
+    file: entry => put(entry, 'model = "x"'),
+    'link to a folder': (entry) => { fs.mkdirSync(at('target'), { recursive: true }); fs.symlinkSync(at('target'), entry); },
+    'broken link': entry => fs.symlinkSync(at('nowhere'), entry),
+    'link loop': entry => fs.symlinkSync(entry, entry),
+    'empty folder link to itself': entry => fs.symlinkSync('.', entry),
+  };
+  for (const [kind, make] of Object.entries(kinds)) {
+    for (const where of [app, at('top', 'repo'), at('top'), main]) {
+      const entry = path.join(where, '.codex');
+      make(entry);
+      const result = codex(app, { repository: { top: at('top', 'repo'), main } });
+      assert.equal(result.restricted, true, `${kind} in ${where}`);
+      assert.ok(result.protection.untrustedFolders.includes(where), `${kind} in ${where}`);
+      fs.rmSync(entry, { recursive: true, force: true });
+    }
+  }
+  assert.deepEqual(codex(app, { repository: { top: at('top', 'repo'), main } }).restricted, false);
+});
+
+test('the user\'s own Codex folder does not count, however it is found or written', onPosix, (t) => {
+  const { folder, at } = temp(t);
+  const home = folder('home');
+  const own = folder('home', '.codex');
+  const app = folder('home', 'work', 'app');
+  for (const codexHome of [own, `${own}/`, path.join(home, 'work', '..', '.codex'), `${home}/./.codex`, real(own)]) {
+    assert.deepEqual(codex(app, { codexHome, home }), UNRESTRICTED, codexHome);
+  }
+  // CODEX_HOME through a link, and a project's .codex that is a link to it.
+  fs.symlinkSync(own, at('codex-link'));
+  assert.deepEqual(codex(app, { codexHome: at('codex-link'), home }), UNRESTRICTED);
+  fs.symlinkSync(own, path.join(app, '.codex'));
+  assert.deepEqual(codex(app, { codexHome: own, home }), UNRESTRICTED);
+  fs.rmSync(path.join(app, '.codex'));
+  // With CODEX_HOME somewhere else, ~/.codex is not the user's own: it counts. The home folder is not listed for it.
+  const result = codex(app, { codexHome: folder('elsewhere'), home });
+  assert.equal(result.restricted, true);
+  assert.deepEqual(result.protection.untrustedFolders, forms(app));
+  // Unless it is the start folder or a repository's root.
+  assert.deepEqual(codex(home, { codexHome: at('elsewhere'), home }).protection.untrustedFolders, forms(home));
+  assert.deepEqual(codex(app, { codexHome: at('elsewhere'), home, repository: { top: home, main: home } }).protection.untrustedFolders,
+    forms(app, path.join(home, 'work'), home));
+});
+
+test('only a missing entry is not there: any other error refuses the start, with the path', (t) => {
+  const { folder } = temp(t);
+  const app = folder('repo', 'app');
+  const parent = path.dirname(app);
+  for (const [where, code] of [[app, 'EACCES'], [parent, 'EIO'], [parent, 'ELOOP'], [app, 'EPERM'], ['/Users/demo/main', 'ENAMETOOLONG']]) {
+    const entry = path.join(where, '.codex');
+    const failing = { ...fs, lstatSync: (at, ...rest) => { if (at === entry) throw Object.assign(new Error(code), { code }); return fs.lstatSync(at, ...rest); } };
+    assert.deepEqual(codex(app, { fs: failing, repository: { top: parent, main: '/Users/demo/main' } }), { error: CODEX(entry) }, `${code} in ${where}`);
+  }
+  for (const code of ['ENOENT', 'ENOTDIR']) {
+    const entry = path.join(app, '.codex');
+    const missing = { ...fs, lstatSync: (at, ...rest) => { if (at === entry) throw Object.assign(new Error(code), { code }); return fs.lstatSync(at, ...rest); } };
+    assert.deepEqual(codex(app, { fs: missing }), UNRESTRICTED, code);
+  }
+  // A main root that is a file is not there either.
+  assert.deepEqual(codex(app, { repository: { top: parent, main: __filename } }), UNRESTRICTED);
+});
+
+test('a folder that cannot be looked into refuses the start', asUser, (t) => {
+  const { folder, lock } = temp(t);
+  const app = folder('repo', 'app');
+  lock(path.dirname(app), 0o600);
+  assert.deepEqual(codex(app), { error: CODEX(path.join(app, '.codex')) });
+});
+
+test('a restricted start lists the start folder, the folders up to its repository, those with .codex and the main root, also as real paths', onPosix, async (t) => {
+  const { folder, at } = temp(t);
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const run = (cwd, ...args) => execFileSync('git', args, { cwd, env, stdio: 'ignore' });
+  const main = folder('code', 'main');
+  run(main, 'init', '-q');
+  run(main, '-c', 'user.name=Demo', '-c', 'user.email=demo@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
+  run(main, 'worktree', 'add', '-q', '-b', 'side', at('code', 'side'));
+  const start = folder('code', 'side', 'sub', 'deep');
+  fs.mkdirSync(path.join(main, '.codex'));
+  fs.mkdirSync(at('.codex'));
+  const { repository } = await findRepository(start);
+  assert.deepEqual(repository, { top: real(at('code', 'side')), main: real(main) });
+  const result = codex(start, { repository });
+  // Git gives the main root by its real path only.
+  assert.deepEqual(result, {
+    protection: { disable: ['hooks'], untrustedFolders: [...forms(start, at('code', 'side', 'sub'), at('code', 'side'), at()), real(main)] },
+    env: {},
+    restricted: true,
+  });
+  // Without a repository: the start folder and where .codex is.
+  fs.rmSync(path.join(main, '.codex'), { recursive: true });
+  assert.deepEqual(codex(start).protection.untrustedFolders, forms(start, at()));
+});
+
+test('the notice for the user is the exact one', () => {
+  assert.equal(CODEX_RESTRICTED_NOTICE, 'Codex asks to open this folder as restricted, because the project has Codex settings.');
+});
+
+// --- The repository ---
+
+test('the repository is found with Git: none, a checkout, a folder in it, and a linked worktree of another', async (t) => {
+  const { folder, at } = temp(t);
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const run = (cwd, ...args) => execFileSync('git', args, { cwd, env, stdio: 'ignore' });
+  assert.deepEqual(await findRepository(folder('none')), { repository: null });
+  const repo = folder('repo');
+  run(repo, 'init', '-q');
+  folder('repo', 'sub', 'deep');
+  for (const start of [repo, at('repo', 'sub', 'deep')]) {
+    assert.deepEqual(await findRepository(start), { repository: { top: real(repo), main: real(repo) } }, start);
+  }
+  run(repo, '-c', 'user.name=Demo', '-c', 'user.email=demo@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
+  run(repo, 'worktree', 'add', '-q', '-b', 'side', at('side'));
+  folder('side', 'sub');
+  assert.deepEqual(await findRepository(at('side', 'sub')), { repository: { top: real(at('side')), main: real(repo) } });
+  // Git fails in another way: inside .git there is no work tree.
+  assert.deepEqual(await findRepository(path.join(repo, '.git')), { error: REPOSITORY(path.join(repo, '.git')) });
+});
+
+test('when Git is not there, fails or takes too long, the start is refused, and its process ends', onPosix, async (t) => {
+  const { folder, put, at } = temp(t);
+  const app = folder('app');
+  const bin = folder('bin');
+  const pidFile = at('git.pid');
+  const PATH = process.env.PATH;
+  t.after(() => { process.env.PATH = PATH; });
+  const withGit = (script) => {
+    put(path.join(bin, 'git'), `#!/bin/sh\n${script}\n`);
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    process.env.PATH = `${bin}:${PATH}`;
+  };
+  withGit(`echo $$ > '${pidFile}'\nexec sleep 30`);
+  const started = Date.now();
+  assert.deepEqual(await findRepository(app, { timeoutMs: 2000 }), { error: REPOSITORY(app) });
+  assert.ok(Date.now() - started < 8000);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  await new Promise(resolve => { setTimeout(resolve, 100); });
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'it was ended');
+
+  withGit("echo \"fatal: detected dubious ownership in repository at '/x'\" >&2\nexit 128");
+  assert.deepEqual(await findRepository(app), { error: REPOSITORY(app) });
+  withGit('echo /Users/demo/app\nexit 0'); // a top, and then no list of worktrees
+  assert.deepEqual(await findRepository(app), { error: REPOSITORY(app) });
+  process.env.PATH = folder('empty');
+  assert.deepEqual(await findRepository(app), { error: REPOSITORY(app) });
+});
+
+test('git.js passes a time limit to Git only when it is given one', async (t) => {
+  const { folder } = temp(t);
+  const dir = folder('none');
+  await assert.rejects(git.run(['rev-parse', '--show-toplevel'], dir), /not a git repository/);
+  await assert.rejects(git.run(['rev-parse', '--show-toplevel'], dir, { timeout: 10_000 }), /not a git repository/);
+  assert.match(await git.runRaw(['--version'], dir, { timeout: 10_000 }), /^git version/);
+});

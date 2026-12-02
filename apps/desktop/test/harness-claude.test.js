@@ -355,13 +355,18 @@ test('a missing file yields nothing rather than throwing', () => {
 // --- initialPrompt (project page: start a session on a phase or a todo) ---
 test('a scheduled prompt is not consumed by multi-value directory or tool options', () => {
   const prompt = 'Investigate the latest alarm.\nRead the logs and summarize findings.';
-  for (const addDirs of ['/attached', ' /repo one , , /repo two ']) {
+  // Also with the options of a protected start (protected-launch.js), with and without Worktree.
+  const protections = [undefined,
+    { addDir: '/Users/demo/app', settingSources: 'user', settings: { permissions: { deny: ['Bash(rm *)'] } }, appendSystemPromptFile: null },
+    { addDir: null, settingSources: 'user', settings: {}, appendSystemPromptFile: '/Users/demo/app/CLAUDE.md' }];
+  for (const [addDirs, protection] of ['/attached', ' /repo one , , /repo two '].flatMap(dirs => protections.map(one => [dirs, one]))) {
     for (const allowedTools of ['', 'Read,Bash']) {
       for (const ide of [false, true]) {
         const args = claude.buildLaunchArgs({
-          sessionId: 'scheduled', isNew: true,
-          options: { addDirs, allowedTools, model: 'opus', effort: 'medium', initialPrompt: prompt },
+          sessionId: 'scheduled', isNew: true, protection,
+          options: { addDirs, allowedTools, model: 'opus', effort: 'medium', initialPrompt: prompt, worktree: !!protection?.appendSystemPromptFile },
         });
+        if (protection) assert.ok(args.includes('--setting-sources'), 'a protected start');
         // Main can append --ide after the harness arguments.
         if (ide) args.push('--ide');
         assert.ok(args.includes(prompt), 'the first message is present');
@@ -405,4 +410,74 @@ test('a session MCP config goes before the session selector, so it never takes t
   assert.ok(at < args.indexOf('--session-id'));
   assert.equal(args.at(-1), 'hello');
   assert.equal(claude.buildLaunchArgs({ sessionId: 'abc', isNew: true, options: {} }).includes('--mcp-config'), false);
+});
+
+// --- A session that another session starts (protected-launch.js) ---
+
+const PROTECTION = {
+  addDir: '/Users/demo/app', settingSources: 'user',
+  settings: { permissions: { deny: ['Read(//Users/demo/app/top/**)'] }, sandbox: { enabled: true } }, appendSystemPromptFile: null,
+};
+const SETTINGS_JSON = '{"permissions":{"deny":["Read(//Users/demo/app/top/**)"]},"sandbox":{"enabled":true}}';
+
+test('a protected start reads only the user\'s settings and gets one --settings object, all before the session selector', () => {
+  const argv = (options, protection = PROTECTION, isNew = true) => claude.buildLaunchArgs({ sessionId: 'a', isNew, options, protection });
+  assert.deepEqual(argv({}), ['--add-dir', '/Users/demo/app', '--setting-sources', 'user', '--settings', SETTINGS_JSON, '--session-id', 'a']);
+  assert.deepEqual(argv({
+    allowedTools: 'Read', mcpConfig: '/data/session-mcp/a.json', addDirs: '/Users/demo/api', permissionMode: 'plan', model: 'opus',
+    effort: 'high', chrome: true, appendSystemPrompt: 'Be brief', initialPrompt: 'Task:\nDo it',
+  }), [
+    '--allowedTools', 'Read', '--mcp-config', '/data/session-mcp/a.json', '--add-dir', '/Users/demo/api',
+    '--add-dir', '/Users/demo/app', '--setting-sources', 'user', '--settings', SETTINGS_JSON,
+    '--session-id', 'a', '--permission-mode', 'plan', '--model', 'opus', '--effort', 'high', '--chrome',
+    '--append-system-prompt', 'Be brief', 'Task:\nDo it',
+  ]);
+  // With Worktree: no start folder, its CLAUDE.md as a file, and the user's own text too.
+  const worktree = { ...PROTECTION, addDir: null, settings: {}, appendSystemPromptFile: '/Users/demo/app/CLAUDE.md' };
+  assert.deepEqual(argv({ worktree: true, appendSystemPrompt: 'Be brief', initialPrompt: 'Task:\nDo it' }, worktree), [
+    '--setting-sources', 'user', '--settings', '{}', '--append-system-prompt-file', '/Users/demo/app/CLAUDE.md',
+    '--worktree', '--session-id', 'a', '--append-system-prompt', 'Be brief', 'Task:\nDo it',
+  ]);
+  // Whatever else the session is, the arguments are the same ones.
+  assert.deepEqual(argv({ forkFrom: 'src' }).slice(0, 6), ['--add-dir', '/Users/demo/app', '--setting-sources', 'user', '--settings', SETTINGS_JSON]);
+  assert.deepEqual(argv({}, PROTECTION, false), ['--add-dir', '/Users/demo/app', '--setting-sources', 'user', '--settings', SETTINGS_JSON, '--resume', 'a']);
+  // Without it, nothing changes.
+  for (const protection of [undefined, null]) {
+    assert.deepEqual(claude.buildLaunchArgs({ sessionId: 'a', isNew: true, options: { initialPrompt: 'x' }, protection }), ['--session-id', 'a', 'x']);
+  }
+});
+
+test('no option of a protected start takes the prompt, and each is before the session selector', () => {
+  const prompts = ['Task:\nInvestigate the latest alarm.', 'Task:\n--version', 'Task:\n/review'];
+  const multi = ['--add-dir', '--allowedTools', '--mcp-config'];
+  for (const initialPrompt of prompts) {
+    for (const worktree of [false, true]) {
+      for (const addDirs of ['', '/attached', ' /repo one , , /repo two ']) {
+        const protection = worktree
+          ? { ...PROTECTION, addDir: null, appendSystemPromptFile: '/Users/demo/app/CLAUDE.md' }
+          : PROTECTION;
+        const args = claude.buildLaunchArgs({
+          sessionId: 'child', isNew: true, protection,
+          options: { addDirs, worktree, allowedTools: 'Read', mcpConfig: '/data/a.json', model: 'opus', initialPrompt },
+        });
+        assert.equal(args.at(-1), initialPrompt);
+        assert.equal(args.filter(arg => arg === initialPrompt).length, 1);
+        const selector = args.indexOf('--session-id');
+        const own = ['--setting-sources', '--settings', worktree ? '--append-system-prompt-file' : '--add-dir'];
+        for (const option of own) assert.ok(args.includes(option) && args.lastIndexOf(option) < selector, option);
+        assert.equal(args.includes('/Users/demo/app'), !worktree);
+        for (let i = 0; i < args.length; i++) {
+          if (!multi.includes(args[i])) continue;
+          const values = [];
+          for (let j = i + 1; j < args.length && !args[j].startsWith('--'); j++) values.push(args[j]);
+          assert.ok(!values.includes(initialPrompt), `${args[i]} must not take the prompt`);
+        }
+        // Each option with one value has exactly one.
+        for (const option of ['--setting-sources', '--settings', '--append-system-prompt-file']) {
+          const at = args.indexOf(option);
+          if (at >= 0) assert.equal(args[at + 2]?.startsWith('--'), true, option);
+        }
+      }
+    }
+  }
 });

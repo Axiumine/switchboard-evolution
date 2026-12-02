@@ -881,3 +881,134 @@ test('an MCP server with a URL gets its address, the variable with its token, it
     assert.deepEqual(overridesOf([{ ...switchboard, approvalMode }]), expected.slice(0, 3), String(approvalMode));
   }
 });
+
+// --- A session that another session starts (protected-launch.js) ---
+
+/**
+ * A TOML inline table as TOML 1.0 reads it: keys that are basic strings or bare
+ * keys, values that are basic strings or inline tables. Anything else throws:
+ * a raw control character, a bad escape, a duplicate key, text after the end.
+ */
+function readInlineTable(text) {
+  let i = 0;
+  const fail = what => { throw new Error(`${what} at ${i} in ${JSON.stringify(text)}`); };
+  const spaces = () => { while (text[i] === ' ' || text[i] === '\t') i += 1; };
+  const expect = (ch) => { if (text[i] !== ch) fail(`expected ${ch}`); i += 1; };
+  const ESCAPES = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '\\' };
+  function basicString() {
+    expect('"');
+    let out = '';
+    for (;;) {
+      if (i >= text.length) fail('an unterminated string');
+      const ch = text[i];
+      i += 1;
+      if (ch === '"') return out;
+      const code = ch.charCodeAt(0);
+      if ((code < 0x20 && ch !== '\t') || code === 0x7f) fail('a raw control character');
+      if (ch !== '\\') { out += ch; continue; }
+      const escape = text[i];
+      i += 1;
+      if (escape in ESCAPES) { out += ESCAPES[escape]; continue; }
+      const width = { u: 4, U: 8 }[escape];
+      const hex = width ? text.slice(i, i + width) : '';
+      if (!width || !new RegExp(`^[0-9A-Fa-f]{${width}}$`).test(hex)) fail('a bad escape');
+      const point = parseInt(hex, 16);
+      if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) fail('not a Unicode scalar value');
+      out += String.fromCodePoint(point);
+      i += width;
+    }
+  }
+  function key() {
+    spaces();
+    if (text[i] === '"') return basicString();
+    const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(i));
+    if (!bare) fail('a key');
+    i += bare[0].length;
+    return bare[0];
+  }
+  function value() {
+    spaces();
+    if (text[i] === '"') return basicString();
+    if (text[i] === '{') return table();
+    return fail('a value');
+  }
+  function table() {
+    expect('{');
+    spaces();
+    const out = {};
+    if (text[i] === '}') { i += 1; return out; }
+    for (;;) {
+      const name = key();
+      spaces();
+      expect('=');
+      if (Object.hasOwn(out, name)) fail(`a second ${name}`);
+      out[name] = value();
+      spaces();
+      if (text[i] === '}') { i += 1; return out; }
+      expect(',');
+    }
+  }
+  const result = table();
+  if (i !== text.length) fail('text after the table');
+  return result;
+}
+
+test('the TOML reader of these tests reads what TOML allows, and refuses the rest', () => {
+  assert.deepEqual(readInlineTable('{"a\\"b\\\\c\\u00e9\\U0001F600\\t"={k="v"}, bare-key = {}}'), { 'a"b\\cé😀\t': { k: 'v' }, 'bare-key': {} });
+  for (const bad of ['{"a\nb"={}}', '{"a\u007f"={}}', '{"\\x41"={}}', '{"\\ud800"={}}', '{"a"={},"a"={}}', '{"a"={}} x', '{"a"={}']) {
+    assert.throws(() => readInlineTable(bad), bad);
+  }
+});
+
+const PROTECTED = { disable: ['hooks'], untrustedFolders: [] };
+
+test('a protected Codex start has no hooks, and opens the folders it is given as restricted, in one table', () => {
+  const folders = ['/Users/demo/app', '/private/var/demo/app'];
+  const args = codex.buildLaunchArgs({
+    sessionId: ID, isNew: true, protection: { ...PROTECTED, untrustedFolders: folders },
+    options: { codexSandbox: 'workspace-write', codexApproval: 'never', codexModel: 'm', codexEffort: 'high', addDirs: '/Users/demo/api', initialPrompt: 'Task:\nDo it' },
+  });
+  assert.deepEqual(args, [
+    '-c', 'tui.notifications=true', '-c', 'tui.notification_method="osc9"', '-c', 'tui.notification_condition="always"',
+    '-c', 'tui.terminal_title=["activity","project-name"]',
+    '--disable', 'hooks',
+    '-c', 'projects={"/Users/demo/app"={trust_level="untrusted"},"/private/var/demo/app"={trust_level="untrusted"}}',
+    '--sandbox', 'workspace-write', '--ask-for-approval', 'never', '--model', 'm', '-c', 'model_reasoning_effort="high"',
+    '--add-dir', '/Users/demo/api', 'Task:\nDo it',
+  ]);
+  // No Codex settings in the project: no table, and nothing else changes.
+  const plain = codex.buildLaunchArgs({ sessionId: ID, isNew: true, protection: PROTECTED, options: { initialPrompt: 'x' } });
+  assert.deepEqual(plain.slice(8), ['--disable', 'hooks', 'x']);
+  // Default options are kept: only the user's own settings decide them.
+  assert.equal(plain.includes('--sandbox') || plain.includes('--ask-for-approval'), false);
+  // A resumed session keeps its subcommand first.
+  assert.deepEqual(codex.buildLaunchArgs({ sessionId: ID, isNew: false, protection: PROTECTED, options: {} }).slice(0, 2), ['resume', ID]);
+  for (const none of [undefined, null]) {
+    assert.equal(codex.buildLaunchArgs({ sessionId: ID, isNew: true, protection: none, options: {} }).includes('--disable'), false);
+  }
+});
+
+test('every folder is a TOML string in the table, whatever its name, and reads back as itself', () => {
+  const folders = [
+    '/Users/demo/a "quoted" name', '/Users/demo/back\\slash', '/Users/demo/new\nline', '/Users/demo/tab\there', '/Users/demo/del\u007f',
+    '/Users/demo/bell\u0007', '/Users/demo/café', '/Users/demo/日本語', '/Users/demo/emoji 😀', '/Users/demo/a=b,{c}', "/Users/demo/it's",
+    '/Users/demo/a*b?[c](d)', 'C:\\Users\\demo\\app', '/Users/demo/\u001b[0m',
+  ];
+  const args = codex.buildLaunchArgs({ sessionId: ID, isNew: true, protection: { ...PROTECTED, untrustedFolders: folders }, options: { initialPrompt: 'x' } });
+  const tables = args.filter((arg, i) => args[i - 1] === '-c' && arg.startsWith('projects='));
+  assert.equal(tables.length, 1);
+  const table = readInlineTable(tables[0].slice('projects='.length));
+  assert.deepEqual(Object.keys(table), folders);
+  for (const folder of folders) assert.deepEqual(table[folder], { trust_level: 'untrusted' });
+  assert.equal(args.at(-1), 'x', 'the prompt is still last');
+});
+
+test('the flags of a protected start are ones the CLI declares too', () => {
+  const KNOWN = new Set(['--sandbox', '--ask-for-approval', '--model', '--add-dir', '--disable', '--dangerously-bypass-approvals-and-sandbox']);
+  const args = codex.buildLaunchArgs({
+    sessionId: ID, isNew: true, protection: { ...PROTECTED, untrustedFolders: ['/x'] },
+    options: { codexSandbox: 'read-only', codexApproval: 'on-request', codexModel: 'gpt-5', addDirs: '/x' },
+  });
+  assert.ok(args.includes('--disable'));
+  for (const a of args) if (a.startsWith('--')) assert.ok(KNOWN.has(a), `unknown flag ${a}`);
+});

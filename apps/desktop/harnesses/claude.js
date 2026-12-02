@@ -432,7 +432,7 @@ const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
  * Argv for the claude binary. Returned as an array so the caller can quote it
  * for the target shell rather than building a command string here.
  */
-function buildLaunchArgs({ sessionId, isNew, options }) {
+function buildLaunchArgs({ sessionId, isNew, options, protection }) {
   const args = [];
   // These options accept multiple values. Keep them before the required
   // session selector so it ends their lists before the positional prompt.
@@ -447,6 +447,14 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
   if (options?.addDirs) {
     const dirs = String(options.addDirs).split(',').map(d => d.trim()).filter(Boolean);
     for (const dir of dirs) args.push('--add-dir', dir);
+  }
+  // A session that another one started (protected-launch.js): only the user's
+  // settings, and the project's stricter ones in one object. Its own folder
+  // comes as a path of its own, which a comma in it cannot split.
+  if (protection) {
+    if (protection.addDir) args.push('--add-dir', String(protection.addDir));
+    args.push('--setting-sources', String(protection.settingSources), '--settings', JSON.stringify(protection.settings));
+    if (protection.appendSystemPromptFile) args.push('--append-system-prompt-file', String(protection.appendSystemPromptFile));
   }
   // --worktree only applies when STARTING a session — it creates a fresh
   // isolated git worktree. Resuming (isNew === false) must reuse the

@@ -27,7 +27,9 @@ function createSessionLauncher({ openTerminal, effectiveSettings, sessionConfig,
    * projectId, trackId, runtime ('claude'|'codex'|'terminal'), initialPrompt,
    * options, planItem { file, itemText }, scheduleId }. Resolves { sessionId }
    * or { error }. Resuming a session that is open already, or that another
-   * launch opened meanwhile, also says `alreadyRunning`.
+   * launch opened meanwhile, also says `alreadyRunning`. A Codex session that
+   * another one started, and that Codex opens as restricted only once the user
+   * agrees (protected-launch.js), says `codexRestricted`.
    *
    * `trusted` comes from code in the main process, never from a client:
    * { launch: { launchedBy, squadId, squadName } } says which session started
@@ -96,7 +98,7 @@ function createSessionLauncher({ openTerminal, effectiveSettings, sessionConfig,
     // Another launch was faster. Its session may have another id by now.
     const [openId] = (result.reattached && findOpenSession(activeSessions, sessionId, openBefore)) || [sessionId];
     onLaunched(openId);
-    return { sessionId: openId, ...(result.reattached && { alreadyRunning: true }) };
+    return { sessionId: openId, ...(result.reattached && { alreadyRunning: true }), ...(result.codexRestricted === true && { codexRestricted: true }) };
   }
 
   /** Start a schedule's session now, with the schedule's own options, as the window's Run now does. */

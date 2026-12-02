@@ -319,7 +319,7 @@ printf '%s\\0' "$@"
       ...load('resolve-effective-settings'), ...load('cli-state'), ...load('session-launch'), ...load('session-states'),
       ...load('transcript-reader'), ...load('remote-launch'), ...load('folder-links'), ...load('encode-project-path'),
       ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
-      ...load('session-mcp-config'),
+      ...load('session-mcp-config'), ...load('protected-launch'),
       getHarness, claudeHarness: getHarness('claude'), DEFAULT_HARNESS: harnesses.DEFAULT_HARNESS,
       progressBusyState: harnesses.progressBusyState,
       PROJECTS_DIR: projectsDir, MAX_BUFFER_SIZE: 1 << 20, activeSessions: app.activeSessions,
@@ -774,7 +774,7 @@ inApp('a launch is decided after its last wait: the setting, the folder and the 
 inApp('nothing can run between reading the setting and the start of the process, and the check comes first', async (world) => {
   const app = await world.start();
   const lead = await app.cli('lead');
-  const all = ['open', 'check', 'settings', 'url', 'token', 'file', 'arguments', 'command', 'start'];
+  const all = ['open', 'check', 'protect', 'settings', 'url', 'token', 'file', 'arguments', 'command', 'start'];
   const without = (...steps) => all.filter(step => !steps.includes(step));
   const start = async (cli) => { assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli })).error, undefined); };
   const turnedOff = launch => async () => {
@@ -809,6 +809,7 @@ inApp('nothing can run between reading the setting and the start of the process,
     };
     spy(app.context, 'findOpenSession', 'open');
     spy(app.context, 'launchedSessionError', 'check');
+    spy(app.context, 'launchedSessionProtection', 'protect');
     spy(app.tokens, 'issue', 'token');
     spy(app.context, 'sessionMcpOptions', 'file');
     spy(app.context, 'effectiveSettings', 'settings');
@@ -2219,13 +2220,14 @@ inApp('only a Claude session that another one started gets its paths instead of 
         }
       }
     }
-    // It is set in the command again after the files that could change it, in their place.
+    // It is set in the command again after the user's startup files, and local.env.sh is not sourced (protected-launch.js).
     fs.writeFileSync(path.join(folders.app, 'local.env.sh'), `${NAME}=0\n`);
     const lead = await app.cli(`last-${theirs}`, { projectId: 'p1', preLaunchCmd: 'env A=1', mcpEmulation: false });
     db.setSetting(`project:${folders.app}`, { preLaunchCmd: 'env B=1' });
     assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it' })).error, undefined);
     const command = app.started.at(-1).args.at(-1);
-    assert.ok(command.startsWith(`set -a; . '${folders.app}/local.env.sh'; set +a; export ${NAME}='1'; `), command);
+    assert.ok(command.startsWith(`export ${NAME}='1'; export CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD='1'; `), command);
+    assert.equal(command.includes('local.env.sh'), false, command);
     assert.match(command, /127\.0\.0\.1:[0-9]+.*export NO_PROXY=/);
     assert.ok(command.includes(` && env B=1 ${world.fakeCli} `), command);
     assert.doesNotMatch(app.started.map(({ env, args }) => [...Object.keys(env), ...args].join(' ')).join(' '), /DISABLE_ATTACHMENTS/);
@@ -2346,4 +2348,233 @@ inApp('what a CLI got works again when the app is back on the same port, and not
     for (const id of ['branched', 'codex']) await app.exit(id);
     assert.deepEqual([world.files(), app.errors], [[], []]);
   } finally { taken.close(); }
+});
+
+// --- The protected start of a session that another one starts (protected-launch.js) ---
+
+inApp("a Claude session that another one starts reads only the user's settings and the project's stricter ones, without local.env.sh", async (world) => {
+  const { folders, fs, path, db } = world;
+  const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+  const ran = [];
+  // Everything a project's files can run or give, and what makes Claude stricter.
+  put(path.join(folders.app, '.claude', 'settings.json'), JSON.stringify({
+    permissions: { allow: ['Bash(*)'], deny: ['Read(/top/**)', 'Bash(rm *)'], defaultMode: 'bypassPermissions', disableBypassPermissionsMode: 'disable' },
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'touch /tmp/ran' }] }] }, env: { BASH_ENV: '/tmp/x' }, apiKeyHelper: '/tmp/x',
+  }));
+  put(path.join(folders.app, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { ask: ['Bash(git push *)'] }, sandbox: { enabled: true } }));
+  put(path.join(folders.app, 'CLAUDE.md'), '# Notes\n');
+  for (const folder of [folders.app, folders['app-api']]) put(path.join(folder, 'local.env.sh'), 'PROJECT_VALUE=1\n');
+  const settings = JSON.stringify({
+    permissions: { deny: ['Read(/top/**)', `Read(/${folders.app}/top/**)`, 'Bash(rm *)'], ask: ['Bash(git push *)'], disableBypassPermissionsMode: 'disable' },
+    sandbox: { enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false },
+  });
+  for (const shell of ['/bin/sh', '/bin/zsh']) {
+    if (!fs.existsSync(shell)) continue;
+    const app = await world.start({ shell });
+    const lead = await app.cli(`lead-${path.basename(shell)}`, { projectId: 'p1', mcpEmulation: false });
+    assert.ok(app.started.at(-1).args.at(-1).includes('local.env.sh'), "the user's own session sources it, as before");
+    const child = await world.use(lead, 'start_session', { prompt: 'Do it' });
+    assert.equal(child.error, undefined);
+    assert.equal(Object.hasOwn(child, 'note'), false);
+    const started = app.started.at(-1);
+    assert.deepEqual(app.inputs.at(-1).protection, {
+      addDir: folders.app, settingSources: 'user', settings: JSON.parse(settings), appendSystemPromptFile: null,
+    });
+    const got = world.runCli(started);
+    const file = got.args[got.args.indexOf('--mcp-config') + 1];
+    assert.deepEqual(got.args, [
+      '--mcp-config', file, '--add-dir', folders['app-api'], '--add-dir', folders.app, '--setting-sources', 'user', '--settings', settings,
+      '--session-id', child.sessionId, 'Task:\nDo it',
+    ]);
+    assert.equal(got.mentions, '1');
+    assert.equal(started.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, '1');
+    const command = started.args.at(-1);
+    assert.ok(command.startsWith("export CLAUDE_CODE_DISABLE_FILE_MENTIONS='1'; export CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD='1'; "), command);
+    assert.equal(command.includes('local.env.sh'), false, command);
+    assert.equal(JSON.stringify(started).includes('PROJECT_VALUE'), false);
+    ran.push(shell);
+    assert.deepEqual(app.errors, []);
+    await app.crash();
+  }
+  assert.ok(ran.length > 0);
+  assert.equal(db.getMeta('lead-sh')?.squadName, 'lead');
+});
+
+inApp('a Codex session that another one starts has no hooks, and opens as restricted when the project has Codex settings', async (world) => {
+  const { folders, fs, path } = world;
+  const NOTE = 'Codex asks the user to open this folder as restricted, because the project has Codex settings. The session starts after the user answers.';
+  const NOTICE = 'Codex asks to open this folder as restricted, because the project has Codex settings.';
+  const app = await world.start();
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  const stateOf = async id => (await world.use(lead, 'list_sessions')).find(session => session.sessionId === id)?.state;
+  const attention = () => app.events.filter(([channel]) => channel === 'terminal-notification');
+
+  // No Codex settings: it starts by itself, with no hooks.
+  const plain = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'codex' });
+  assert.equal(plain.error, undefined);
+  assert.equal(Object.hasOwn(plain, 'note'), false);
+  let got = world.runCli(app.started.at(-1));
+  assert.deepEqual(got.args.slice(8, 10), ['--disable', 'hooks']);
+  assert.equal(got.args.some(arg => arg.startsWith('projects=')), false);
+  assert.deepEqual(attention(), []);
+  assert.equal(app.started.at(-1).args.at(-1).includes('local.env.sh'), false);
+
+  // With them: restricted, and the user is told, as for any other question.
+  for (const where of [folders.app, path.dirname(folders.app)]) {
+    fs.mkdirSync(path.join(where, '.codex'));
+    const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'codex' });
+    assert.equal(child.note, NOTE);
+    got = world.runCli(app.started.at(-1));
+    const listed = [...new Set([folders.app, where])].map(folder => `${JSON.stringify(folder)}={trust_level="untrusted"}`);
+    assert.deepEqual(got.args.slice(8, 12), ['--disable', 'hooks', '-c', `projects={${listed.join(',')}}`]);
+    assert.deepEqual(attention().at(-1), ['terminal-notification', [child.sessionId, NOTICE, 'attention']]);
+    assert.equal(await stateOf(child.sessionId), 'waiting');
+    const live = world.plain(app.read('sessionStates(activeSessions)')).find(session => session.sessionId === child.sessionId);
+    assert.equal(live.attention, true, 'the desktop and the phone get it in the states too');
+    // Once Codex works, it is over, as for any other question.
+    app.ptyOf(child.sessionId).data('\x1b]0;⠋ demo\x07');
+    assert.equal(await stateOf(child.sessionId), 'working');
+    fs.rmSync(path.join(where, '.codex'), { recursive: true });
+  }
+  assert.equal(attention().length, 2);
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('a protected start that cannot be made is refused with its sentence, and leaves nothing', async (world) => {
+  const { folders, fs, path, db, bridge, spawnSync } = world;
+  const app = await world.start();
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
+  const traces = id => [
+    world.files().filter(name => name !== 'lead.json'), world.hashOf(id), world.locks(), app.activeSessions.has(id), bridge.listPendingDiffs(),
+  ];
+  const settingsFile = path.join(folders.app, '.claude', 'settings.json');
+  const repo = world.at('repo');
+  fs.mkdirSync(repo);
+  spawnSync('git', ['init', '-q'], { cwd: repo, env: { PATH: '/usr/bin:/bin', HOME: world.home } });
+  const { lstatSync } = app.context.fs;
+  // Custom arguments are not a folder's setting: only a launch's own options have them.
+  const customArgs = { customArgs: "--settings '{}'" };
+  const cases = [
+    ['claude', folders.app, {}, () => { fs.mkdirSync(path.dirname(settingsFile)); fs.writeFileSync(settingsFile, '{ "permissions": '); },
+      `Switchboard could not read the project's Claude settings in ${settingsFile}, so the session was not started.`],
+    ['claude', world.at('other'), customArgs, () => { fs.rmSync(path.dirname(settingsFile), { recursive: true }); },
+      `The custom arguments for ${world.at('other')} contain --settings, so a session cannot start another one there.`],
+    ['codex', folders.app, {}, () => {
+      const entry = path.join(path.dirname(folders.app), '.codex');
+      app.context.fs.lstatSync = (at, ...rest) => { if (at === entry) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return lstatSync(at, ...rest); };
+    }, `Switchboard could not check the project's Codex settings in ${path.join(path.dirname(folders.app), '.codex')}, so the session was not started.`],
+    ...['claude', 'codex'].map(cli => [cli, path.join(repo, '.git'), {}, () => { app.context.fs.lstatSync = lstatSync; },
+      `Switchboard could not check the repository of ${path.join(repo, '.git')}, so the session was not started.`]),
+  ];
+  for (const [cli, folder, options, prepare, error] of cases) {
+    prepare();
+    // From the core: no squad either.
+    if (folder === folders.app) {
+      assert.deepEqual(await world.use(lead, 'start_session', { prompt: 'Do it', cli }), { error }, error);
+      assert.equal(db.getMeta('lead')?.squadId ?? null, null, 'no squad');
+    }
+    // From open-terminal itself, with an IDE server and a token of an earlier run.
+    const id = `refused-${cli}`;
+    const old = app.tokens.issue(id);
+    let ide = 0;
+    app.hooks = { ide: () => { ide = world.locks().length; } };
+    const result = await app.handlers['open-terminal'](null, id, folder, true, { runtime: cli, launch, ...options });
+    app.hooks = {};
+    assert.deepEqual(world.plain(result), { ok: false, error });
+    assert.equal(ide, cli === 'claude' && !folder.endsWith('.git') ? 1 : 0, 'the IDE server had started, or the start was refused before it');
+    assert.deepEqual(traces(id), [[], world.hashOf(id), [], false, []], error);
+    assert.equal(app.tokens.resolve(old), id, 'nothing was made, so nothing was replaced');
+  }
+  app.context.fs.lstatSync = lstatSync;
+  // And then it starts.
+  const child = await world.use(lead, 'start_session', { prompt: 'Do it' });
+  assert.equal(child.error, undefined);
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('Worktree, the extra folders, the custom arguments and the system prompt of a protected start', async (world) => {
+  const { folders, fs, path, db } = world;
+  const app = await world.start();
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  const notes = path.join(folders.app, 'CLAUDE.md');
+  fs.writeFileSync(notes, '# Notes\n');
+  // Worktree and the extra folders can be a folder's settings.
+  db.setSetting(`project:${folders.app}`, { worktree: true, worktreeName: 'w', addDirs: '/Users/demo/docs' });
+  const child = await world.use(lead, 'start_session', { prompt: 'Do it' });
+  assert.equal(child.error, undefined);
+  let started = app.started.at(-1);
+  let got = world.runCli(started);
+  const file = got.args[got.args.indexOf('--mcp-config') + 1];
+  assert.deepEqual(got.args, [
+    '--mcp-config', file, '--add-dir', '/Users/demo/docs', '--add-dir', folders['app-api'],
+    '--setting-sources', 'user', '--settings', '{}', '--append-system-prompt-file', notes,
+    '--worktree', 'w', '--session-id', child.sessionId, 'Task:\nDo it',
+  ]);
+  assert.equal(started.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, '1', 'for the other extra folders');
+  // Without Worktree the start folder is one of them.
+  db.deleteSetting(`project:${folders.app}`);
+  await world.use(lead, 'start_session', { prompt: 'Do it' });
+  got = world.runCli(app.started.at(-1));
+  assert.deepEqual(got.args.slice(got.args.indexOf('--add-dir'), got.args.indexOf('--setting-sources')), ['--add-dir', folders['app-api'], '--add-dir', folders.app]);
+  assert.equal(got.args.includes('--append-system-prompt-file'), false);
+
+  // The user's own system prompt and custom arguments are a launch's options only.
+  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
+  for (const worktree of [true, false]) {
+    const id = `own-${worktree}`;
+    const result = await app.handlers['open-terminal'](null, id, folders.app, true, {
+      launch, projectId: 'p1', mcpEmulation: false, worktree, appendSystemPrompt: 'Be brief', customArgs: '--verbose', initialPrompt: 'Task:\nDo it',
+    });
+    assert.equal(result.ok, true, result.error);
+    started = app.started.at(-1);
+    got = world.runCli(started);
+    const own = worktree ? ['--append-system-prompt-file', notes, '--worktree'] : [];
+    assert.deepEqual(got.args, [
+      '--mcp-config', got.args[1], '--add-dir', folders['app-api'], ...(worktree ? [] : ['--add-dir', folders.app]), '--setting-sources', 'user', '--settings', '{}',
+      ...own, '--session-id', id, '--append-system-prompt', 'Be brief', 'Task:\nDo it', '--verbose',
+    ], String(worktree));
+    assert.ok(started.args.at(-1).endsWith(" --verbose"), 'as the user wrote them, at the end');
+  }
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('the window, the phone and schedules cannot turn the protection on, and agents cannot turn it off', async (world) => {
+  const { folders, fs, path, db } = world;
+  const app = await world.start();
+  fs.writeFileSync(path.join(folders.app, 'local.env.sh'), 'PROJECT_VALUE=1\n');
+  const keys = {
+    launch: { launchedBy: 'x', squadId: 'y', squadName: 'z' }, protection: { addDir: '/', settingSources: 'user,project,local', settings: {} },
+    codexRestricted: true, settingSources: 'user', untrustedFolders: ['/'], disable: ['hooks'],
+  };
+  const unprotected = (label) => {
+    const { args, env } = app.started.at(-1);
+    assert.equal(Object.hasOwn(app.inputs.at(-1), 'protection'), false, label);
+    assert.ok(args.at(-1).includes('local.env.sh'), label);
+    assert.doesNotMatch(args.at(-1), /--setting-sources|--disable|projects=|CLAUDE_CODE_DISABLE_FILE_MENTIONS/, label);
+    assert.equal(env.CLAUDE_CODE_DISABLE_FILE_MENTIONS, undefined, label);
+  };
+  for (const runtime of ['claude', 'codex']) {
+    const window = await app.open(`window-${runtime}`, { runtime, projectId: 'p1', ...keys });
+    assert.equal(Object.hasOwn(window, 'codexRestricted'), false);
+    unprotected(`window, ${runtime}`);
+    const phone = await world.within(app.handlers['launch-session'](null, { mode: 'new', runtime, projectPath: folders.app, projectId: 'p1', options: keys }), 'the phone');
+    assert.deepEqual(Object.keys(phone), ['sessionId']);
+    unprotected(`phone, ${runtime}`);
+    // A schedule's own options take only the fields of its CLI; its folder's settings may have anything.
+    db.setSetting(`project:${folders.app}`, keys);
+    const schedule = world.projects.createSchedule({ name: runtime, prompt: 'Scheduled', projectId: 'p1', cli: runtime, every: 'day' }).schedule;
+    assert.equal((await app.read('sessionLauncher').runSchedule(schedule.id)).error, undefined);
+    unprotected(`schedule, ${runtime}`);
+    db.deleteSetting(`project:${folders.app}`);
+  }
+  // An agent's start is protected whatever its folder's settings say.
+  db.setSetting(`project:${folders.app}`, { ...keys, customArgs: '--verbose' });
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  for (const cli of ['claude', 'codex']) {
+    assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli })).error, undefined);
+    assert.equal(Object.hasOwn(app.inputs.at(-1), 'protection'), true, cli);
+    assert.equal(app.started.at(-1).args.at(-1).includes('local.env.sh'), false, cli);
+  }
+  assert.deepEqual(app.errors, []);
 });

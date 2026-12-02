@@ -668,6 +668,23 @@ function mcpServerSettings({ name, url, command, args, bearerTokenEnvVar, toolTi
   return [['command', command], ['args', Array.isArray(args) ? args.map(String) : []]];
 }
 
+const TOML_ESCAPES = { '"': '\\"', '\\': '\\\\', '\b': '\\b', '\t': '\\t', '\n': '\\n', '\f': '\\f', '\r': '\\r' };
+
+/** A TOML basic string: quotes, backslashes and control characters escaped, any other character as it is. */
+function tomlString(text) {
+  const escaped = String(text).replace(/["\\\u0000-\u001f\u007f]/g,
+    ch => TOML_ESCAPES[ch] ?? `\\u${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
+  return `"${escaped}"`;
+}
+
+/**
+ * Codex's table of projects, with each folder open as restricted. Only this
+ * form works: `projects."<folder>".trust_level` had no effect in the trials.
+ */
+function untrustedProjects(folders) {
+  return `projects={${folders.map(folder => `${tomlString(folder)}={trust_level="untrusted"}`).join(',')}}`;
+}
+
 /**
  * Argv for the codex binary.
  *
@@ -680,7 +697,7 @@ function mcpServerSettings({ name, url, command, args, bearerTokenEnvVar, toolTi
  * interpolated blind: these come from stored settings, which can outlive the
  * codex version that understood them.
  */
-function buildLaunchArgs({ sessionId, isNew, options }) {
+function buildLaunchArgs({ sessionId, isNew, options, protection }) {
   // Switchboard needs OSC 9 to know when a session finishes a turn or blocks on
   // the user, and codex only emits it when notifications are on. Forced for the
   // same reason main.js forces TERM_PROGRAM=iTerm.app for Claude: the signal is
@@ -703,6 +720,13 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
   }
   // A new session takes no subcommand — and no id, because codex will not let
   // one be pre-assigned. See harnesses/codex.js header and the detection step.
+
+  // A session that another one started (protected-launch.js): no hooks, and
+  // the project's folders open as restricted when it has Codex settings.
+  if (protection) {
+    for (const feature of protection.disable) args.push('--disable', String(feature));
+    if (protection.untrustedFolders.length) args.push('-c', untrustedProjects(protection.untrustedFolders));
+  }
 
   if (options) {
     if (options.dangerouslySkipPermissions) {

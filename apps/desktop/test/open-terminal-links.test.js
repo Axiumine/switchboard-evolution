@@ -149,6 +149,7 @@ function startApp(t, { temp = fs.realpathSync(os.tmpdir()), engine = null } = {}
     wireSessionPty: () => app.others.push('wired'),
     // Read only when the code asks for it: code without the check does not need the module.
     get goesThroughLink() { return app.goesThroughLink || require('../folder-links').goesThroughLink; },
+    ...require('../protected-launch'), // protected-launch.test.js has its own tests
   });
   vm.runInContext(code, context);
 

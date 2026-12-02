@@ -619,7 +619,7 @@ async function startWholeApp(root, home) {
     ...load('resolve-effective-settings'), ...load('cli-state'), ...load('session-launch'), ...load('session-states'),
     ...load('transcript-reader'), ...load('remote-launch'), ...load('folder-links'), ...load('encode-project-path'),
     ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
-    ...load('session-mcp-config'),
+    ...load('session-mcp-config'), ...load('protected-launch'),
     createSessionControl(deps) {
       captured.deps = deps;
       return load('session-control').createSessionControl(deps);

@@ -21,12 +21,14 @@ function gitEnv() {
 const MAX_DIFF_LENGTH = 256 * 1024;
 const MAX_UNTRACKED_STAT_BYTES = 2 * 1024 * 1024;
 
-function run(args, cwd) {
+/** `timeout` (ms) ends git when it takes longer; none by default. */
+function run(args, cwd, { timeout = 0 } = {}) {
   return new Promise((resolve, reject) => {
     execFile('git', args, {
       cwd,
       maxBuffer: MAX_BUFFER,
       env: gitEnv(),
+      timeout,
     }, (err, stdout, stderr) => {
       if (err) {
         const error = new Error(String(stderr || err.message).trim() || `git ${args[0]} failed`);
@@ -41,12 +43,13 @@ function run(args, cwd) {
 }
 
 /** Run git without trimming its output. Some machine-readable formats use NULs. */
-function runRaw(args, cwd, { allowExitCodes = [] } = {}) {
+function runRaw(args, cwd, { allowExitCodes = [], timeout = 0 } = {}) {
   return new Promise((resolve, reject) => {
     execFile('git', args, {
       cwd,
       maxBuffer: MAX_BUFFER,
       env: gitEnv(),
+      timeout,
     }, (err, stdout, stderr) => {
       if (!err || allowExitCodes.includes(err.code)) {
         resolve(String(stdout));

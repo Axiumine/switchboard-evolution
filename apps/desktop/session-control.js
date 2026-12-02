@@ -29,6 +29,7 @@ const NOT_IN_SQUAD = 'That session is not in your squad.';
 const NOT_YOURS_TO_STOP = 'You can only stop sessions you started, or that they started.';
 const STOP_NOT_CONFIRMED = 'Switchboard could not confirm that this session stopped.';
 const NO_OPENCODE_MODEL = 'Switchboard could not set the model for this OpenCode session, so it was not started.';
+const CODEX_RESTRICTED = 'Codex asks the user to open this folder as restricted, because the project has Codex settings. The session starts after the user answers.';
 const CANCELLED = 'The call was cancelled.';
 const FAILED = 'Switchboard could not complete this call.';
 
@@ -337,7 +338,8 @@ function createSessionControl({
       const launchedBy = db.getMeta(callerId)?.launchedBy || null;
       db.setSessionLaunch(callerId, { launchedBy, squadId: link.squadId, squadName: LEAD });
     }
-    return { sessionId, name, projectId, projectName: project?.name ?? null, folder, cli };
+    const started = { sessionId, name, projectId, projectName: project?.name ?? null, folder, cli };
+    return launched.codexRestricted ? { ...started, note: CODEX_RESTRICTED } : started;
   }
 
   let lastStart = Promise.resolve();
