@@ -123,6 +123,15 @@ test('a walk that reaches a limit says it stopped early', { skip }, async (t) =>
   assert.deepEqual(shallow, { ok: true, repos: [], limited: true });
 });
 
+test('a folder that never answers ends the walk at the deadline', async (t) => {
+  const dir = tmp(t);
+  t.mock.method(fs.promises, 'readdir', () => new Promise(() => {}));
+  const started = Date.now();
+  const res = await findRepositories(dir, { timeMs: 50 });
+  assert.deepEqual(res, { ok: true, repos: [], limited: true });
+  assert.ok(Date.now() - started < 2000);
+});
+
 test('a relative or missing folder', async () => {
   assert.equal((await findRepositories('relative')).ok, false);
   assert.deepEqual(await findRepositories(path.join(os.tmpdir(), 'switchboard-scan-not-there')), { ok: true, repos: [], limited: false });

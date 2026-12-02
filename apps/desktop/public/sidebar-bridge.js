@@ -38,10 +38,11 @@ function createSidebarBridge(win) {
     const records = new Map(); // `${type} ${capture}` → Map(listener → record)
     const captureOf = (options) => (typeof options === 'boolean' ? options : !!options?.capture);
     const mirrored = (type) => (OWN_EVENTS[name] ? OWN_EVENTS[name].has(type) : !NOT_MIRRORED.has(type));
+    // Removal says its phase as an object: Node's EventTarget (the tests) ignores a bare `true`.
     const drop = (record) => {
       records.get(record.key)?.delete(record.listener);
-      remove(record.type, record.handler, record.options);
-      if (child) childTarget(child).removeEventListener(record.type, record.handler, record.options);
+      remove(record.type, record.handler, { capture: record.capture });
+      if (child) childTarget(child).removeEventListener(record.type, record.handler, { capture: record.capture });
     };
 
     target.addEventListener = (type, listener, options) => {
@@ -51,7 +52,7 @@ function createSidebarBridge(win) {
       if (!records.has(key)) records.set(key, new Map());
       // The same listener twice is added once, as the page does.
       if (records.get(key).has(listener)) return undefined;
-      const record = { key, type, listener, handler: listener, options };
+      const record = { key, type, listener, handler: listener, options, capture: captureOf(options) };
       if (typeof options === 'object' && options?.once) {
         // Once in all, not once in each window.
         record.options = { ...options, once: false };
@@ -70,7 +71,7 @@ function createSidebarBridge(win) {
     target.removeEventListener = (type, listener, options) => {
       const record = records.get(`${type} ${captureOf(options)}`)?.get(listener);
       if (record) drop(record);
-      else remove(type, listener, options);
+      else remove(type, listener, typeof options === 'boolean' ? { capture: options } : options);
     };
 
     registries.push({
@@ -149,7 +150,7 @@ function createSidebarBridge(win) {
   for (const name of ['confirm', 'alert']) {
     if (typeof win[name] !== 'function') continue;
     const here = win[name].bind(win);
-    win[name] = (message) => (active() ? child[name](message) : here(message));
+    win[name] = (...args) => (active() ? child[name](...args) : here(...args));
   }
 
   return {
@@ -171,10 +172,10 @@ function createSidebarBridge(win) {
       child = null;
       lastIn = 'main';
       try {
-        for (const type of ['pointerdown', 'keydown', 'contextmenu']) other.removeEventListener(type, childSeen, true);
+        for (const type of ['pointerdown', 'keydown', 'contextmenu']) other.removeEventListener(type, childSeen, { capture: true });
         for (const registry of registries) {
           const target = registry.childTarget(other);
-          registry.each((record) => target.removeEventListener(record.type, record.handler, record.options));
+          registry.each((record) => target.removeEventListener(record.type, record.handler, { capture: record.capture }));
         }
       } catch { /* the window is gone already */ }
     },

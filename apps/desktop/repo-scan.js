@@ -135,7 +135,14 @@ async function findRepositories(folderPath, { maxDirs = MAX_DIRS, maxRepos = MAX
     if (next >= maxDirs || Date.now() > deadline) { limited = true; break; }
     const batch = queue.slice(next, Math.min(next + BATCH, maxDirs));
     next += batch.length;
-    await Promise.all(batch.map(visit));
+    // A folder that never answers (a mount gone dead) ends the walk at the deadline too.
+    let timer;
+    const late = await Promise.race([
+      Promise.all(batch.map(visit)).then(() => false),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(true), Math.max(0, deadline - Date.now())); }),
+    ]);
+    clearTimeout(timer);
+    if (late) { limited = true; break; }
   }
 
   const own = new Set(found.filter(r => !r.common).map(r => r.gitDir));
