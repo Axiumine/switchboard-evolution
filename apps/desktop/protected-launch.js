@@ -8,6 +8,9 @@
 //           object with what in the project's files makes Claude stricter
 //   Codex   no hooks, and when the project has any Codex settings, its folders
 //           open as restricted, which Codex asks the user about
+//   OpenCode  not started where the start folder or one above it has OpenCode
+//             settings: its shared service would run the project's plugins, and
+//             take its permissions and model, with no option against it
 // None of the CLIs sources local.env.sh (main.js, open-terminal).
 //
 // Git finds the repository while the launch still waits. Everything else is
@@ -31,6 +34,7 @@ const tooLargeSettings = folder => `The project's Claude settings for ${folder} 
 const tooLargeFile = file => `${file} is over 32 KB, so the session was not started.`;
 const uncheckedCodex = entry => `Switchboard could not check the project's Codex settings in ${entry}, so the session was not started.`;
 const uncheckedRepository = folder => `Switchboard could not check the repository of ${folder}, so the session was not started.`;
+const opencodeSettings = folder => `The folder ${folder} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
 const replacingArgs = (folder, option) => `The custom arguments for ${folder} contain ${option}, so a session cannot start another one there.`;
 
 /** A start that cannot go on. Any other error is a bug. */
@@ -499,16 +503,67 @@ function protectCodex({ folder, repository, codexHome, home, fs, paths }) {
   return { protection, env: {}, restricted: true };
 }
 
+// --- OpenCode ---
+
+const OPENCODE_FILES = ['opencode.json', 'opencode.jsonc'];
+
+/** Is there an entry at `at`, of any kind? Only a missing one is not; any other error throws. */
+function isThere(fs, at) {
+  try {
+    fs.lstatSync(at);
+    return true;
+  } catch (err) {
+    if (isMissing(err)) return false;
+    throw err;
+  }
+}
+
+/**
+ * Has `dir` OpenCode settings: opencode.json, opencode.jsonc, or a .opencode
+ * entry with anything but `bin` in it (OpenCode's own install folder,
+ * ~/.opencode/bin)? A .opencode that cannot be listed has. Throws when an
+ * entry cannot be checked.
+ */
+function hasOpencodeSettings(fs, paths, dir) {
+  if (OPENCODE_FILES.some(name => isThere(fs, paths.join(dir, name)))) return true;
+  const entry = paths.join(dir, '.opencode');
+  if (!isThere(fs, entry)) return false;
+  try { return fs.readdirSync(entry).some(name => name !== 'bin'); } catch { return true; }
+}
+
+/**
+ * OpenCode reads its settings, and its service runs a project's plugins, from
+ * the start folder and every folder above it up to the root, and nothing turns
+ * that off for one session. The sentence for the agent when one of them has
+ * some or cannot be checked, else null: the folder as written and by its real
+ * path. opencode-tools.js asks again right before the app's first request
+ * that names the folder.
+ */
+function opencodeSettingsError({ folder, fs, paths }) {
+  const realFolder = realOrNull(fs, folder);
+  const folders = unique([...upFrom(paths, folder), ...(realFolder ? upFrom(paths, realFolder) : [])]);
+  try {
+    return folders.some(dir => hasOpencodeSettings(fs, paths, dir)) ? opencodeSettings(folder) : null;
+  } catch {
+    return opencodeSettings(folder);
+  }
+}
+
 /**
  * How a session that another one asked for starts: { protection, env,
  * restricted } for the argument builders (harnesses), or { error } with the
- * sentence for the agent. `protection` is null for OpenCode, which gets only
- * the start without local.env.sh for now. `hooks` go in Claude's --settings.
+ * sentence for the agent. `protection` is null for OpenCode, which only starts
+ * where no folder has OpenCode settings, and without local.env.sh. `hooks` go
+ * in Claude's --settings.
  */
 function protectLaunch({ cli, folder, repository = null, worktree = false, addDirs = '', customArgs = '', hooks = null, codexHome, home, fs, paths, platform = process.platform }) {
   try {
     if (cli === 'claude') return protectClaude({ folder, repository, worktree, addDirs, customArgs, hooks, fs, paths, platform });
     if (cli === 'codex') return protectCodex({ folder, repository, codexHome, home, fs, paths });
+    if (cli === 'opencode') {
+      const error = opencodeSettingsError({ folder, fs, paths });
+      if (error) refuse(error);
+    }
     return { protection: null, env: {}, restricted: false };
   } catch (err) {
     if (err instanceof Refusal) return { error: err.message };
@@ -516,4 +571,4 @@ function protectLaunch({ cli, folder, repository = null, worktree = false, addDi
   }
 }
 
-module.exports = { findRepository, needsRepository, protectLaunch, claudeSettings, CODEX_RESTRICTED_NOTICE };
+module.exports = { findRepository, needsRepository, protectLaunch, claudeSettings, opencodeSettingsError, CODEX_RESTRICTED_NOTICE };

@@ -14,6 +14,9 @@
 //                 the old and the new one while it moves
 //   tools         whether it has the tools now (they can be turned on and off)
 //   hasText       whether its instructions are written in this start
+//   isProtected   another session started it: its folder is checked again right
+//                 before the app's first request that names it (recheck)
+//   refused       the sentence, when that check found OpenCode settings
 // The database also records which sessions have the app's instructions
 // (`texts`, db.js opencodeText), over restarts: only those are ever asked to
 // drop them. The service is never contacted for a session that has no record
@@ -30,6 +33,7 @@ const { createOpencodeService } = require('./opencode-service');
 const { createOpencodeSessions } = require('./opencode-sessions');
 const { createOpencodeCaller } = require('./opencode-caller');
 const { createOpencodeMcpHost } = require('./opencode-mcp-host');
+const { opencodeSettingsError } = require('./protected-launch');
 const {
   OPTIONAL_DEADLINE_MS, REQUIRED_DEADLINE_MS, ensureWrapper, createLaunchFolder, removeLaunchFolder, removeLaunchFolders,
   runsOwnServer, canUseScript, launchCommand, prepareOpencodeLaunch,
@@ -67,11 +71,15 @@ function instructionsFor(name) {
  *   emit                  broadcast.js's, for the one message about the version
  *   texts                 { has(openCodeId), set(openCodeId, written) }: which sessions have the
  *                         app's instructions in OpenCode (db.js opencodeText)
+ *   refuse(key, session, sentence)  end a session that another one started, whose folder
+ *                         has OpenCode settings at the second check, after its start is over
+ *   checkFolder(folder)   that check (protected-launch.js): its sentence, or null
  */
 function createOpencodeTools({
   dataDir, home, env = process.env, platform = process.platform, harness, handleRpc, checkCaller, settingsFor, sessions, emit,
-  texts, log, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
+  texts, log, refuse, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
   makeService = createOpencodeService, makeHost = createOpencodeMcpHost, prepare = prepareOpencodeLaunch,
+  checkFolder = folder => opencodeSettingsError({ folder, fs, paths: path }),
 }) {
   const name = serverName(dataDir, home);
   const launchDir = path.join(dataDir, 'opencode-launch');
@@ -184,6 +192,10 @@ function createOpencodeTools({
    * once the connection is there, unless it already was for this start.
    */
   async function attachLater(session, own) {
+    if (recheck(session, own)) {
+      endRefused(session, own);
+      return;
+    }
     const link = linkFor(own.stateHome);
     const folder = attach(own, link, session.projectPath);
     if (!folder) return;
@@ -230,12 +242,37 @@ function createOpencodeTools({
     letGo(own);
   }
 
-  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32' } = {}) {
+  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32', isProtected = false } = {}) {
     holders += 1;
     return {
       openCodeId, key, holder: `opencode-${holders}`, stateHome, folders: [], tools: false, hasText: false,
-      launchFolder, canHaveTools, isMoving: false, isTooOld: false, ended: new AbortController(),
+      launchFolder, canHaveTools, isMoving: false, isTooOld: false, ended: new AbortController(), isProtected, refused: null, isChecked: false,
     };
+  }
+
+  // --- A session that another one started (protected-launch.js) ---
+
+  /**
+   * Its folder was checked in open-terminal; a file can come after that. Right
+   * before the app's first request that names the folder, it is checked again,
+   * once: the sentence when it now has OpenCode settings, and then the session
+   * has no tools and no request is sent. Null for any other session.
+   */
+  function recheck(session, own) {
+    if (own.isProtected && !own.isChecked) {
+      own.isChecked = true;
+      own.refused = checkFolder(session.projectPath);
+      if (own.refused) {
+        own.tools = false;
+        log.info(`[opencode] ${own.key}: not started further: its folder has OpenCode settings now`);
+      }
+    }
+    return own.refused;
+  }
+
+  /** Refused after its start was over: it ends, as a failed start, and the user is told why (main.js). */
+  function endRefused(session, own) {
+    if (session.opencode === own && !session.exited) refuse(own.key, session, own.refused);
   }
 
   // --- The launch ---
@@ -251,7 +288,9 @@ function createOpencodeTools({
     const mode = model || variant ? 'required' : 'optional';
     const canHaveTools = platform !== 'win32' && !runsOwnServer(options?.customArgs);
     const tools = canHaveTools && !!settingsFor(projectPath).agentSessions;
-    const decided = { openCodeId: launchId, isNew, tools, canHaveTools, mode, model, variant, script: null, launchFolder: null };
+    // Only main.js sets `launch`, for a session that another one asked for.
+    const isProtected = !!options?.launch;
+    const decided = { openCodeId: launchId, isNew, tools, canHaveTools, mode, model, variant, script: null, launchFolder: null, isProtected };
     if (!tools && mode === 'optional') return decided;
     if (!canUseScript({ shell, platform, customArgs: options?.customArgs })) return mode === 'required' ? { error: NOT_STARTED } : decided;
     try {
@@ -280,14 +319,14 @@ function createOpencodeTools({
     return {
       service: link.service,
       sessions: {
-        create: input => link.sessions.create(input),
+        create: input => (recheck(session, own) ? { ok: false, error: own.refused } : link.sessions.create(input)),
         async setInstructions(openCodeId, folder, text) {
           const written = await setText(link, openCodeId, folder, text);
           own.hasText = written.ok;
           return written;
         },
       },
-      attach: directory => attach(own, link, directory),
+      attach: directory => (recheck(session, own) ? null : attach(own, link, directory)),
       ready: folder => link.host.ready(folder),
       instructions: folder => instructionsFor(link.host.serverName(folder) ?? name),
       tooOld: () => tooOld(link, session),
@@ -297,15 +336,19 @@ function createOpencodeTools({
   /**
    * The session's process has started, under `key`. Its id is tracked now, not
    * once OpenCode has written it. Returns the preparation's promise for a
-   * required start, which open-terminal waits for; null for any other.
+   * required start, which open-terminal waits for, and a failed one for a start
+   * without the script that recheck refuses at once; null for any other.
    */
   function started(key, session, decided) {
-    const own = makeOwn(key, decided.openCodeId, { launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools });
+    const own = makeOwn(key, decided.openCodeId, { launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools, isProtected: decided.isProtected });
     session.opencode = own;
     if (decided.tools) giveTools(own);
     else if (!decided.isNew && decided.canHaveTools && hasRecordedText(decided.openCodeId)) takeAwayOldText(session, own);
     if (!decided.script) {
-      if (decided.tools) attachLater(session, own);
+      if (!decided.tools) return null;
+      // The first request comes now, while open-terminal still waits for this: it tells the caller.
+      if (recheck(session, own)) return Promise.resolve({ ok: false, error: own.refused });
+      attachLater(session, own);
       return null;
     }
     const done = prepare({
@@ -313,6 +356,11 @@ function createOpencodeTools({
       isNew: decided.isNew, tools: decided.tools, model: decided.model, variant: decided.variant,
       deadlineMs: decided.mode === 'required' ? REQUIRED_DEADLINE_MS : OPTIONAL_DEADLINE_MS, signal: own.ended.signal,
     }, { timers, realpath, connect: stateHome => connectFor(session, own, stateHome) }).then((result) => {
+      if (own.refused) {
+        // A required start is still on, and open-terminal tells its caller; an optional one is over.
+        if (decided.mode === 'optional') endRefused(session, own);
+        return { ok: false, error: own.refused };
+      }
       if (result.ok) return result;
       log.info(`[opencode] ${key}: ${decided.mode === 'required' ? 'not started' : 'started without waiting for its tools'}: ${result.error}`);
       // An optional start goes on without the guarantee: the tools, and the text of a
@@ -364,6 +412,7 @@ function createOpencodeTools({
   function settingsChanged() {
     for (const session of liveSessions()) {
       const own = session.opencode;
+      if (own.refused) continue; // it is ending, without the tools
       const isOn = own.canHaveTools && !!settingsFor(session.projectPath).agentSessions;
       if (isOn === own.tools) continue;
       if (isOn) {

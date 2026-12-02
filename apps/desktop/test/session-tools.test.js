@@ -2638,6 +2638,103 @@ inApp('an OpenCode session that another session starts gets its prompt with one 
   assert.deepEqual(app.errors, []);
 });
 
+inApp('an OpenCode session that another one starts is refused where its folder or one above it has OpenCode settings, and leaves nothing', async (world) => {
+  const { folders, fs, path, db, bridge } = world;
+  const app = await world.start();
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
+  const sentence = `The folder ${folders.app} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
+  const launchDir = path.join(db.DATA_DIR, 'opencode-launch');
+  const launchFolders = () => (fs.existsSync(launchDir) ? fs.readdirSync(launchDir).filter(name => name !== 'opencode-launch.sh') : []);
+  const traces = id => [
+    world.files().filter(name => name !== 'lead.json'), world.hashOf(id), world.locks(), app.activeSessions.has(id), bridge.listPendingDiffs(), launchFolders(),
+  ];
+  const { lstatSync } = app.context.fs;
+  const above = path.join(path.dirname(folders.app), '.opencode');
+  const cases = [
+    ['opencode.json in the folder', () => fs.writeFileSync(path.join(folders.app, 'opencode.json'), '{}'), () => fs.rmSync(path.join(folders.app, 'opencode.json'))],
+    ['.opencode with a plugin above it', () => fs.mkdirSync(path.join(above, 'plugin'), { recursive: true }), () => fs.rmSync(above, { recursive: true })],
+    ['an error other than a missing entry', () => {
+      app.context.fs.lstatSync = (at, ...rest) => { if (at === above) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return lstatSync(at, ...rest); };
+    }, () => { app.context.fs.lstatSync = lstatSync; }],
+  ];
+  const before = app.started.length;
+  for (const [what, make, undo] of cases) {
+    make();
+    // From the core: no squad either.
+    assert.deepEqual(await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' }), { error: sentence }, what);
+    assert.equal(db.getMeta('lead')?.squadId ?? null, null, 'no squad');
+    // From open-terminal itself.
+    const result = await app.handlers['open-terminal'](null, 'refused-oc', folders.app, true, { runtime: 'opencode', launch });
+    assert.deepEqual(world.plain(result), { ok: false, error: sentence }, what);
+    assert.equal(app.started.length, before, 'nothing started');
+    assert.deepEqual(traces('refused-oc'), [[], null, [], false, [], []], what);
+    undo();
+  }
+  // The user's own OpenCode session there starts as before, and Claude and Codex sessions that another one starts.
+  fs.writeFileSync(path.join(folders.app, 'opencode.json'), '{}');
+  assert.equal((await app.open('own-oc', { runtime: 'opencode', projectId: 'p1' })).ok, true);
+  assert.equal(app.started.length, before + 1);
+  for (const cli of ['claude', 'codex']) assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli })).error, undefined, cli);
+  fs.rmSync(path.join(folders.app, 'opencode.json'));
+  const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
+  assert.equal(child.error, undefined, 'and then it starts');
+  assert.deepEqual(app.errors, []);
+});
+
+inApp("an OpenCode session that another one starts is checked again before the app's first request for its folder, and ended when it has OpenCode settings by then", async (world) => {
+  const { folders, fs, path, db } = world;
+  const sentence = `The folder ${folders.app} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
+  const launchDir = path.join(db.DATA_DIR, 'opencode-launch');
+  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
+  const watch = (app) => {
+    const terminals = [];
+    const { spawnSessionPty } = app.context;
+    app.context.spawnSessionPty = (...args) => { terminals.push(spawnSessionPty(...args)); return terminals.at(-1); };
+    return terminals;
+  };
+  const opencodeJson = path.join(folders.app, 'opencode.json');
+
+  // During the start: without the script (fish), the first request comes right after the process has started.
+  const fish = await world.start({ shell: '/opt/none/fish' });
+  const fishTerminals = watch(fish);
+  fish.hooks.spawn = () => fs.writeFileSync(opencodeJson, '{}'); // after the start's own check
+  const refused = await fish.handlers['open-terminal'](null, 'oc-fish', folders.app, true, { runtime: 'opencode', launch });
+  fish.hooks.spawn = null;
+  assert.deepEqual(world.plain(refused), { ok: false, error: sentence }, 'its caller hears it');
+  assert.equal(fishTerminals.length, 1, 'it had started');
+  assert.equal(fishTerminals[0].kills, 1, 'its process is ended');
+  assert.equal(fish.activeSessions.has('oc-fish'), false);
+  assert.equal(db.getMeta('oc-fish')?.launchedBy ?? null, null, 'and is linked to no one');
+  fishTerminals[0].exit();
+  fs.rmSync(opencodeJson);
+  await fish.crash();
+
+  // After the start (through the script, which does not wait for it): it ends, and needs the user's attention.
+  const app = await world.start();
+  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
+  const terminals = watch(app);
+  const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
+  assert.equal(child.error, undefined);
+  const session = app.activeSessions.get(child.sessionId);
+  assert.ok(session.opencode.tools);
+  fs.writeFileSync(opencodeJson, '{}');
+  // The script says where the service is, and that it did not start it: the tools would come at a later step.
+  const command = app.started.at(-1).args.at(-1);
+  const launchFolder = new RegExp(`'(${launchDir}/[0-9a-f-]{36})'`).exec(command)[1];
+  fs.writeFileSync(path.join(launchFolder, 'state'), `${path.join(world.home, '.local', 'state')}\nunstarted\n`);
+  await world.until(() => !app.activeSessions.has(child.sessionId), 'the session ends');
+  assert.equal(terminals.at(-1).kills, 1, 'its process is ended');
+  assert.deepEqual(world.plain(app.events.filter(([channel, [id]]) => channel === 'terminal-notification' && id === child.sessionId)),
+    [['terminal-notification', [child.sessionId, sentence, 'attention']]]);
+  assert.equal(session._needsAttention, true);
+  assert.deepEqual([session.opencode.tools, session.opencode.folders], [false, []], 'no tools, no folder connected');
+  terminals.at(-1).exit();
+  assert.deepEqual(fs.readdirSync(launchDir), ['opencode-launch.sh'], 'its launch folder is gone');
+  assert.equal(session.opencode, null);
+  assert.deepEqual(app.errors, []);
+});
+
 inApp('a required OpenCode start (a model chosen) is refused before it starts where the script cannot run, and ended when it fails', async (world) => {
   const { db } = world;
   const NOT_STARTED = 'Switchboard could not set the model for this OpenCode session, so it was not started.';

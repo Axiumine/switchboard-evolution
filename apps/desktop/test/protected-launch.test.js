@@ -11,7 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const git = require('../git');
-const { findRepository, protectLaunch, claudeSettings, CODEX_RESTRICTED_NOTICE } = require('../protected-launch');
+const { findRepository, protectLaunch, claudeSettings, opencodeSettingsError, CODEX_RESTRICTED_NOTICE } = require('../protected-launch');
 
 const onPosix = { skip: process.platform === 'win32' && 'links, FIFOs and modes' };
 const asUser = { skip: (process.platform === 'win32' && 'modes') || (process.getuid?.() === 0 && 'root reads everything') };
@@ -846,6 +846,189 @@ test('a protected start passes its hooks on to the --settings object', (t) => {
 
 test('OpenCode gets no arguments here: only its environment files are left out, by the launch', () => {
   assert.deepEqual(protectLaunch({ cli: 'opencode', folder: '/Users/demo/app', fs, paths: path }), { protection: null, env: {}, restricted: false });
+});
+
+// --- OpenCode ---
+// OpenCode reads a project's settings, and runs its plugins in the user's shared service, from the start folder and
+// every folder above it up to the root, and nothing turns that off for one session: such a start is refused.
+
+const OPENCODE = folder => `The folder ${folder} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
+const CLEAN = { protection: null, env: {}, restricted: false };
+const opencode = (folder, more = {}) => protectLaunch({ cli: 'opencode', folder, fs, paths: path, platform: process.platform, ...more });
+const failingWith = code => Object.assign(new Error(code), { code });
+
+test('an OpenCode start is refused where the start folder or a folder above it has opencode.json, opencode.jsonc or a .opencode with settings, of any kind', onPosix, (t) => {
+  const { folder, at, put } = temp(t);
+  const app = folder('top', 'repo', 'app');
+  const levels = [app, at('top', 'repo'), at('top'), at()];
+  assert.deepEqual(opencode(app), CLEAN);
+  assert.equal(opencodeSettingsError({ folder: app, fs, paths: path }), null);
+  const kinds = {
+    file: entry => put(entry, '{}'),
+    folder: entry => fs.mkdirSync(entry),
+    'link to a file': (entry) => { put(at('target.json'), '{}'); fs.symlinkSync(at('target.json'), entry); },
+    'broken link': entry => fs.symlinkSync(at('nowhere'), entry),
+  };
+  for (const name of ['opencode.json', 'opencode.jsonc']) {
+    for (const [kind, make] of Object.entries(kinds)) {
+      for (const where of levels) {
+        const entry = path.join(where, name);
+        make(entry);
+        assert.deepEqual(opencode(app), { error: OPENCODE(app) }, `${name}, ${kind}, in ${where}`);
+        fs.rmSync(entry, { recursive: true, force: true });
+        fs.rmSync(at('target.json'), { force: true });
+      }
+    }
+  }
+  for (const where of levels) {
+    for (const inside of ['plugin/a.js', 'opencode.jsonc', 'agent/reviewer.md', 'package.json']) {
+      put(path.join(where, '.opencode', inside), 'x');
+      assert.deepEqual(opencode(app), { error: OPENCODE(app) }, `.opencode/${inside} in ${where}`);
+      fs.rmSync(path.join(where, '.opencode'), { recursive: true });
+    }
+  }
+  assert.deepEqual(opencode(app), CLEAN);
+  // The same function, which opencode-tools.js uses for its second check.
+  put(path.join(at('top'), 'opencode.json'), '{}');
+  assert.equal(opencodeSettingsError({ folder: app, fs, paths: path }), OPENCODE(app));
+});
+
+test('an OpenCode start looks at every folder up to the root of the disk, above the start folder as written and above its real path', onPosix, (t) => {
+  const { folder, at, put } = temp(t);
+  folder('a', 'real', 'app');
+  folder('b');
+  fs.symlinkSync(at('a', 'real'), at('b', 'link'));
+  const app = at('b', 'link', 'app'); // its real path is another one
+  assert.deepEqual(opencode(app), CLEAN);
+  // Only above its real path, only above the folder as written, and in the start folder through the link.
+  for (const [entry, made] of [
+    [path.join(at('a'), 'opencode.json')], [path.join(at('b'), 'opencode.jsonc')], [path.join(real(app), '.opencode', 'plugin', 'a.js'), path.join(real(app), '.opencode')],
+  ]) {
+    put(entry, '{}');
+    assert.deepEqual(opencode(app), { error: OPENCODE(app) }, entry);
+    fs.rmSync(made ?? entry, { recursive: true });
+  }
+  assert.deepEqual(opencode(app), CLEAN);
+  // Every folder above both, up to the root, outside the temporary folder too: a file there is made up.
+  const above = [...new Set([app, real(app)].flatMap((start) => {
+    const list = [];
+    for (let dir = start; ; dir = path.dirname(dir)) { list.push(dir); if (path.dirname(dir) === dir) return list; }
+  }))];
+  assert.ok(above.includes('/'));
+  for (const dir of above) {
+    for (const name of ['opencode.json', 'opencode.jsonc', '.opencode']) {
+      const entry = path.join(dir, name);
+      const there = {
+        ...fs,
+        lstatSync: (target, ...rest) => (target === entry ? fs.lstatSync(__filename) : fs.lstatSync(target, ...rest)),
+        readdirSync: (target, ...rest) => (target === entry ? ['plugin'] : fs.readdirSync(target, ...rest)),
+      };
+      assert.deepEqual(opencode(app, { fs: there }), { error: OPENCODE(app) }, entry);
+    }
+  }
+});
+
+test("a .opencode with only bin in it is OpenCode's own install folder and does not count; with anything else, or one that cannot be listed, it does", onPosix, (t) => {
+  const { folder, at, put } = temp(t);
+  const home = folder('home');
+  const app = folder('home', 'work', 'app');
+  const entry = path.join(home, '.opencode');
+  put(path.join(entry, 'bin', 'opencode'), '#!/bin/sh\n');
+  assert.deepEqual(opencode(app), CLEAN, 'only bin');
+  for (const other of ['plugin/a.js', 'opencode.json', 'bin2', '.bin', 'node_modules/x']) {
+    put(path.join(entry, other), 'x');
+    assert.deepEqual(opencode(app), { error: OPENCODE(app) }, `bin and ${other}`);
+    fs.rmSync(path.join(entry, other.split('/')[0]), { recursive: true });
+  }
+  assert.deepEqual(opencode(app), CLEAN);
+  fs.rmSync(entry, { recursive: true });
+  fs.mkdirSync(entry);
+  assert.deepEqual(opencode(app), CLEAN, 'empty');
+  fs.rmSync(entry, { recursive: true });
+  // A link is listed through: to a folder with only bin, or with more.
+  put(at('install', 'bin', 'opencode'), 'x');
+  fs.symlinkSync(at('install'), entry);
+  assert.deepEqual(opencode(app), CLEAN, 'a link to a folder with only bin');
+  put(at('install', 'plugin', 'a.js'), 'x');
+  assert.deepEqual(opencode(app), { error: OPENCODE(app) }, 'a link to a folder with more');
+  fs.rmSync(entry);
+  // What cannot be listed: a file, a broken link, a FIFO (at once, without waiting for a writer).
+  for (const [kind, make] of [
+    ['a file', () => put(entry, 'x')],
+    ['a broken link', () => fs.symlinkSync(at('nowhere'), entry)],
+    ['a FIFO', () => assert.equal(spawnSync('mkfifo', [entry]).status, 0)],
+  ]) {
+    make();
+    const started = Date.now();
+    assert.deepEqual(opencode(app), { error: OPENCODE(app) }, kind);
+    assert.ok(Date.now() - started < 2000, kind);
+    fs.rmSync(entry);
+  }
+});
+
+test('only a missing entry is not there: any other error refuses an OpenCode start, and so does any error in listing a .opencode', (t) => {
+  const { folder } = temp(t);
+  const app = folder('repo', 'app');
+  const parent = path.dirname(app);
+  for (const name of ['opencode.json', 'opencode.jsonc', '.opencode']) {
+    for (const [where, code] of [[app, 'EACCES'], [parent, 'EIO'], [parent, 'ELOOP'], [app, 'EPERM'], ['/', 'ENAMETOOLONG']]) {
+      const entry = path.join(where, name);
+      const failing = { ...fs, lstatSync: (target, ...rest) => { if (target === entry) throw failingWith(code); return fs.lstatSync(target, ...rest); } };
+      assert.deepEqual(opencode(app, { fs: failing }), { error: OPENCODE(app) }, `${code} for ${entry}`);
+    }
+    for (const code of ['ENOENT', 'ENOTDIR']) {
+      const entry = path.join(app, name);
+      const missing = { ...fs, lstatSync: (target, ...rest) => { if (target === entry) throw failingWith(code); return fs.lstatSync(target, ...rest); } };
+      assert.deepEqual(opencode(app, { fs: missing }), CLEAN, `${code} for ${entry}`);
+    }
+  }
+  const entry = path.join(app, '.opencode');
+  fs.mkdirSync(entry);
+  for (const code of ['EACCES', 'EIO', 'EMFILE', 'ENOENT', 'ENOTDIR']) {
+    const failing = { ...fs, readdirSync: (target, ...rest) => { if (target === entry) throw failingWith(code); return fs.readdirSync(target, ...rest); } };
+    assert.deepEqual(opencode(app, { fs: failing }), { error: OPENCODE(app) }, `${code} in listing it`);
+  }
+});
+
+test('a .opencode, or a folder, that cannot be read refuses an OpenCode start', asUser, (t) => {
+  const { folder, lock } = temp(t);
+  const app = folder('repo', 'app');
+  const entry = folder('repo', 'app', '.opencode');
+  fs.chmodSync(entry, 0o000);
+  try {
+    assert.deepEqual(opencode(app), { error: OPENCODE(app) });
+  } finally { fs.chmodSync(entry, 0o700); }
+  fs.rmSync(entry, { recursive: true });
+  assert.deepEqual(opencode(app), CLEAN);
+  lock(path.dirname(app), 0o600);
+  assert.deepEqual(opencode(app), { error: OPENCODE(app) });
+});
+
+test('on Windows an OpenCode start looks up to the root of the drive', () => {
+  const there = new Map(); // path → what readdir lists
+  const windowsFs = {
+    lstatSync(at) { if (!there.has(at)) throw failingWith('ENOENT'); return {}; },
+    readdirSync: at => there.get(at),
+    realpathSync: at => at,
+  };
+  const run = () => protectLaunch({ cli: 'opencode', folder: 'C:\\Users\\demo\\app', fs: windowsFs, paths: path.win32, platform: 'win32' });
+  assert.deepEqual(run(), CLEAN);
+  there.set('C:\\opencode.json', []);
+  assert.deepEqual(run(), { error: OPENCODE('C:\\Users\\demo\\app') });
+  there.clear();
+  there.set('C:\\Users\\.opencode', ['bin']);
+  assert.deepEqual(run(), CLEAN);
+  there.set('C:\\Users\\.opencode', ['bin', 'plugin']);
+  assert.deepEqual(run(), { error: OPENCODE('C:\\Users\\demo\\app') });
+});
+
+test("OpenCode's settings change nothing for a Claude or a Codex start", (t) => {
+  const { folder, put } = temp(t);
+  const app = folder('app');
+  put(path.join(app, 'opencode.json'), '{}');
+  put(path.join(app, '.opencode', 'plugin', 'a.js'), 'x');
+  assert.equal(claude(app).error, undefined);
+  assert.equal(codex(app).error, undefined);
 });
 
 // --- Codex ---

@@ -58,8 +58,9 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
   for (const level of ['info', 'warn', 'error', 'debug']) log[level] = (...args) => log.lines.push(args.map(String).join(' '));
   const timers = fakeTimers();
   const isReady = new Map(); // folder → a promise ready() resolves with, else true at once
+  const refused = []; // what open-terminal's caller is no longer there to hear: (key, session, sentence)
   const tools = createOpencodeTools({
-    dataDir, home: HOME, env: {}, platform, timers, log,
+    dataDir, home: HOME, env: {}, platform, timers, log, refuse: (...args) => refused.push(args),
     texts: { has: id => texts.has(id), set: (id, written) => (written ? texts.add(id) : texts.delete(id)) },
     harness: () => ({
       parentSessionId: id => ({ ses_child: 'ses_a' }[id] ?? null),
@@ -101,7 +102,7 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
       return entry.done;
     },
   });
-  return { tools, dataDir, events, record, hosts, services, sessions, prepared, log, timers, isReady, texts };
+  return { tools, dataDir, events, record, hosts, services, sessions, prepared, log, timers, isReady, texts, refused };
 }
 
 /** What open-terminal does for an OpenCode session: plan, start, then register it. */
@@ -466,4 +467,109 @@ test('a move connects the new folder first, and lets the old one go once it is r
   await settle();
   assert.deepEqual(made.record, [['retain', '/Users/demo/app/sub'], ['release', APP]]);
   assert.deepEqual(session.opencode.folders, ['/Users/demo/app/sub']);
+});
+
+// --- A session that another one started (protected-launch.js) ---
+// Its folder was checked in open-terminal; it is checked again right before the app's first request that names it.
+
+const SETTINGS = folder => `The folder ${folder} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
+const BY_A_SESSION = { launch: { launchedBy: 'lead' } };
+
+/** A real, empty project folder: the check reads the disk. */
+function projectFolder(t) {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-project-')));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
+
+test('a session that another one started is checked again before the first request that names its folder: settings there by then, and it gets nothing and ends', async (t) => {
+  const folder = projectFolder(t);
+  const made = makeTools(t);
+  const { session, waited } = launch(made, { projectPath: folder, options: BY_A_SESSION });
+  assert.equal(waited, null, 'an optional start: its caller has its answer already');
+  // Between the start's check and the first request, a file appears.
+  fs.writeFileSync(path.join(folder, 'opencode.json'), '{}');
+  const link = made.prepared[0].deps.connect('/Users/demo/.local/state');
+  assert.equal(link.attach(folder), null, 'not connected');
+  made.prepared[0].finish({ ok: false, error: 'the folder is not there' });
+  await settle();
+  assert.deepEqual(made.record, [], 'no request names the folder');
+  assert.deepEqual([session.opencode.tools, session.opencode.folders], [false, []]);
+  assert.deepEqual(made.refused, [['temp-1', session, SETTINGS(folder)]], 'it is ended, with the sentence for the user');
+  // The tools do not come back at a later step, and it is ended once.
+  made.tools.settingsChanged();
+  made.tools.rekey('temp-1', 'ses_new');
+  await settle();
+  assert.deepEqual([made.record, made.refused.length, session.opencode.tools], [[], 1, false]);
+});
+
+test('a required start, or one without the script, hears the sentence while its start is on, for its caller', async (t) => {
+  const folder = projectFolder(t);
+  // A model chosen: open-terminal waits for the preparation.
+  const made = makeTools(t);
+  const { waited } = launch(made, { projectPath: folder, options: { ...BY_A_SESSION, opencodeModel: 'p/m' } });
+  fs.writeFileSync(path.join(folder, 'opencode.jsonc'), '{}');
+  assert.equal(made.prepared[0].deps.connect('/Users/demo/.local/state').attach(folder), null);
+  made.prepared[0].finish({ ok: false, error: 'the folder is not there' });
+  assert.deepEqual(await waited, { ok: false, error: SETTINGS(folder) });
+  assert.deepEqual([made.record, made.refused], [[], []], 'open-terminal ends it and tells the caller');
+  fs.rmSync(path.join(folder, 'opencode.jsonc'));
+  // The tools off and a model chosen: the session's creation is its first request.
+  const off = makeTools(t, { settings: { [folder]: false } });
+  const second = launch(off, { projectPath: folder, options: { ...BY_A_SESSION, opencodeModel: 'p/m' } });
+  fs.mkdirSync(path.join(folder, '.opencode', 'plugin'), { recursive: true });
+  const created = await off.prepared[0].deps.connect('/Users/demo/.local/state').sessions.create({ id: 'ses_new', directory: folder });
+  assert.deepEqual(created, { ok: false, error: SETTINGS(folder) });
+  off.prepared[0].finish({ ok: false, error: created.error });
+  assert.deepEqual(await second.waited, { ok: false, error: SETTINGS(folder) });
+  assert.deepEqual([off.record, off.refused], [[], []]);
+  fs.rmSync(path.join(folder, '.opencode'), { recursive: true });
+  // Without the script (fish), the tools' first request comes as soon as the process has started.
+  const fish = makeTools(t);
+  const plan = fish.tools.plan({ launchId: 'ses_f', projectPath: folder, isNew: true, options: BY_A_SESSION, shell: '/opt/none/fish' });
+  assert.equal(plan.script, null);
+  fs.writeFileSync(path.join(folder, 'opencode.json'), '{}');
+  const session = liveSession(folder, { pendingLaunch: { tag: 'ses_f' } });
+  fish.sessions.set('f', session);
+  assert.deepEqual(await fish.tools.started('f', session, plan), { ok: false, error: SETTINGS(folder) });
+  await settle();
+  assert.deepEqual([fish.record, fish.refused, session.opencode.tools], [[], [], false]);
+});
+
+test('the second check is made once, right before the first request, also when that comes later', async (t) => {
+  const folder = projectFolder(t);
+  // Nothing there: the request goes, and a file written afterwards ends nothing.
+  const made = makeTools(t);
+  const { session } = launch(made, { projectPath: folder, options: BY_A_SESSION });
+  const link = made.prepared[0].deps.connect('/Users/demo/.local/state');
+  assert.equal(link.attach(folder), folder);
+  fs.writeFileSync(path.join(folder, 'opencode.json'), '{}');
+  made.prepared[0].finish({ ok: true });
+  await settle();
+  assert.deepEqual(made.record, [['retain', folder]]);
+  assert.deepEqual([made.refused, session.opencode.tools], [[], true]);
+  fs.rmSync(path.join(folder, 'opencode.json'));
+  // With the tools off and no model, no request comes at the start; when they are turned on, it comes then.
+  const settings = { [folder]: false };
+  const later = makeTools(t, { settings });
+  const second = launch(later, { projectPath: folder, options: BY_A_SESSION });
+  assert.equal(second.waited, null);
+  assert.deepEqual(later.prepared, []);
+  fs.mkdirSync(path.join(folder, '.opencode', 'agent'), { recursive: true });
+  settings[folder] = true;
+  later.tools.settingsChanged();
+  await settle();
+  assert.deepEqual(later.record, []);
+  assert.deepEqual(later.refused, [['temp-1', second.session, SETTINGS(folder)]]);
+});
+
+test('a session that no session started is not checked: it starts as it always did', async (t) => {
+  const folder = projectFolder(t);
+  fs.writeFileSync(path.join(folder, 'opencode.json'), '{}');
+  const made = makeTools(t);
+  const { session } = launch(made, { projectPath: folder });
+  assert.equal(made.prepared[0].deps.connect('/Users/demo/.local/state').attach(folder), folder);
+  made.prepared[0].finish({ ok: true });
+  await settle();
+  assert.deepEqual([made.record, made.refused, session.opencode.tools], [[['retain', folder]], [], true]);
 });

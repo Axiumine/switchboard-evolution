@@ -3329,6 +3329,7 @@ const opencodeTools = createOpencodeTools({
   emit,
   texts: { has: id => !!getMeta(id)?.opencodeText, set: (id, written) => dbModule.setOpencodeText(id, written) },
   log,
+  refuse: (key, session, sentence) => refusedAfterStart(key, session, sentence),
 });
 addSink((channel, args) => {
   if (channel === 'session-detected') opencodeTools.rekey(...args);
@@ -4167,6 +4168,17 @@ function askedToOpenRestricted(sessionId, session) {
 }
 
 /**
+ * An OpenCode session that another one started, whose folder had OpenCode
+ * settings at the second check, after its start was over (opencode-tools.js):
+ * it ends as a failed start does, and needs the user's attention, with why.
+ */
+function refusedAfterStart(sessionId, session, sentence) {
+  session._needsAttention = true;
+  emit('terminal-notification', session.realSessionId || sessionId, sentence, 'attention');
+  endFailedStart(sessionId, session, sentence);
+}
+
+/**
  * A start that failed after its process had started: the process is ended, and
  * the session is no longer open. Its exit then takes away what it was given.
  */
@@ -4606,7 +4618,9 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
 
   // An OpenCode session gets the tools now, and the start its script waits for
   // is prepared (opencode-tools.js). Only one whose model was chosen waits for
-  // that here: it must not start without it, and then nothing of it stays.
+  // that here: it must not start without it, and then nothing of it stays. So
+  // does one that another session asked for whose folder has OpenCode settings
+  // by now, without the script.
   const opencodeRequired = opencodeLaunch ? opencodeTools.started(sessionId, session, opencodeLaunch) : null;
   if (opencodeRequired) {
     wireSessionPty(sessionId, session, harness);
