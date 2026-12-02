@@ -247,7 +247,7 @@ The project's **Settings** tab is a list of rows: the name, the start folder, fo
 
 ![Project View new session menu](build/project-view-new-session-menu.png)
 
-- **New project** — Name it, pick a template, and attach the folders it works in. The dialog shows what Create will make: the project folder and its files, each worktree on its branch, and the tracks the template adds. Sessions started from the project's Overview are filed under the project and still belong to their folder in the Session Overview.
+- **New project** — Name it, pick a template, and attach the folders it works in. The first folder you add is searched, at any depth, for the repositories inside it, such as submodules (dependency, build and cache folders are skipped); they are listed ticked, and the ones you leave ticked join the project, set up as that folder is. The dialog shows what Create will make: the project folder and its files, each worktree on its branch, and the tracks the template adds. Sessions started from the project's Overview are filed under the project and still belong to their folder in the Session Overview.
 - **Tracks** — Optional lines of work inside a project, each with its own sessions, start folder, and CLI. A track card's "Resume latest" reopens its most recent session. "New" starts one there.
 - **Move to project** — Any session row has a move action. Nothing is filed until you launch it from a project or move it there.
 - **Mark as done** — Done projects drop to the bottom, collapsed. Removing a project only forgets it. The folder and the sessions stay on disk.

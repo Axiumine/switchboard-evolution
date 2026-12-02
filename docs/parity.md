@@ -77,6 +77,7 @@ The desktop app is a copy of the `master` branch of the Switchboard fork (upstre
 ## 3. New project dialog and project page header
 
 - [ ] The New project dialog takes a name (placeholder "Website redesign"), a "Works in" list of folders (Add folder opens the folder browser, in the parent of the folder added last; Attach folder starts beside the project's last one, `folder-picker.js`), shows a live "What you get" preview, and creates the project — `projects-view.js` (`showNewProjectDialog`, `#np-name`, `#np-preview`)
+- [ ] The first folder added is searched, at any depth, for the repositories inside it (submodules, clones, checkouts), leaving out dependency, build and cache folders and the worktrees of a repository already counted; they are listed under it, all ticked, with Select all / Select none, and each ticked one joins the project set up as that folder is. Create waits for the search, and the dialog says when it stopped early (master) — `repo-scan.js`, `projects-view.js` (`findInside`), `new-project-model.js`, `main.js` (`find-folder-repositories`)
 - [ ] For each folder that is a git repository the dialog asks "In place or new worktree" and shows what will be created before it creates anything — `projects-view.js` (`askRepoMode`, `#np-folders`)
 - [ ] When any folder works as a worktree, the dialog offers one worktree branch name (default from the project name), a "Same branch in every repo" switch, and tickable environment files (.env etc.) to copy into each new worktree, with Select all / Select none — `projects-view.js` (`#np-branch-name`, `#np-shared-branch`, `np-env-file`), `main.js` (`list-env-files`)
 - [ ] "Create project" stays disabled until each repository has a mode, and shows "Creating worktrees…" while it runs; errors show in the dialog — `projects-view.js` (`createBtn`, `#np-error`)
@@ -550,12 +551,12 @@ The tab no longer shows a list: selecting it opens the Session Overview page (se
 
 ## Renderer to main: ipcMain handlers in `apps/desktop/main.js`
 
-There are **301** handlers: 288 `ipcMain.handle` and 13 `ipcMain.on`. Upstream `main` has 98 of them; **203 are master only** (4 came with 1.6.6: staging, search and replace). A handler marked (master) is one of those. All of them are registered through `ipc-registry.js`, which lets the remote-access server call the same function with a null event. Events from main to the renderer are listed after the table.
+There are **302** handlers: 289 `ipcMain.handle` and 13 `ipcMain.on`. Upstream `main` has 98 of them; **204 are master only** (4 came with 1.6.6: staging, search and replace). A handler marked (master) is one of those. All of them are registered through `ipc-registry.js`, which lets the remote-access server call the same function with a null event. Events from main to the renderer are listed after the table.
 
 | Area | Count | Channels |
 |---|---|---|
 | Folders and legacy list | 4 | `browse-folder`, `add-project`, `remove-project`, `get-projects` |
-| Projects, tracks, templates | 17 (5 master) | `get-project-tree`, `create-project`, `update-project`, `delete-project`, `attach-project-folder`, `detach-project-folder`, `set-session-assignment`, `create-track`, `update-track`, `delete-track`, `get-projects-root`, `list-templates`; (master) `set-starred-order`, `get-project-disk-usage`, `set-project-icon`, `get-project-icon`, `import-project-icon` |
+| Projects, tracks, templates | 18 (6 master) | `get-project-tree`, `create-project`, `update-project`, `delete-project`, `attach-project-folder`, `detach-project-folder`, `set-session-assignment`, `create-track`, `update-track`, `delete-track`, `get-projects-root`, `list-templates`; (master) `set-starred-order`, `get-project-disk-usage`, `set-project-icon`, `get-project-icon`, `import-project-icon`, `find-folder-repositories` |
 | Env (master) | 3 | `project-env-files`, `create-project-env-file`, `exclude-project-env-file` |
 | Brief, plan, todos, added files | 10 | `save-project-brief`, `create-project-file`, `add-project-files`, `list-recent-project-files`, `get-project-plan`, `set-plan-item`, `append-plan-item`, `edit-plan-item`, `adopt-plan`, `list-env-files` |
 | Schedules | 6 | `list-schedules`, `create-schedule`, `update-schedule`, `delete-schedule`, `resolve-schedule-launch`, `get-schedule-context` |

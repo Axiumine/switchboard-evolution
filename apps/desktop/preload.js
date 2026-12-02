@@ -150,6 +150,7 @@ contextBridge.exposeInMainWorld('api', {
   saveProjectGitEditFile: (id, folderPath, filePath, content, version) => ipcRenderer.invoke('save-project-git-edit-file', id, folderPath, filePath, content, version),
   getFolderGitStatus: (folderPath) => ipcRenderer.invoke('get-folder-git-status', folderPath),
   getFolderRepoUrl: (folderPath) => ipcRenderer.invoke('get-folder-repo-url', folderPath),
+  findFolderRepositories: (folderPath) => ipcRenderer.invoke('find-folder-repositories', folderPath),
 
   // Git Graph tab
   getProjectGitGraph: (id, folderPath, opts) => ipcRenderer.invoke('get-project-git-graph', id, folderPath, opts),

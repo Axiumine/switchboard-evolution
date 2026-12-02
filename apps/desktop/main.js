@@ -454,6 +454,7 @@ const { refreshFolder, reconcileCacheFromFilesystem, buildProjectsFromCache,
 
 // --- Projects (a piece of work with a folder on disk) ---
 const projects = require('./projects');
+const repoScan = require('./repo-scan');
 projects.init({
   db: dbModule,
   log,
@@ -765,6 +766,8 @@ ipcMain.handle('read-project-git-edit-file', guarded((id, folderPath, filePath) 
 ipcMain.handle('save-project-git-edit-file', guarded((id, folderPath, filePath, content, version) => projects.saveProjectGitEditFile(id, String(folderPath || ''), String(filePath || ''), content, version)));
 ipcMain.handle('get-folder-git-status', guarded((folderPath) => projects.folderGitInfo(String(folderPath || ''))));
 ipcMain.handle('get-folder-repo-url', guarded((folderPath) => repoWebUrl.folderWebUrl(String(folderPath || ''))));
+// The repositories inside the New project dialog's first folder.
+ipcMain.handle('find-folder-repositories', guarded((folderPath) => repoScan.findRepositories(String(folderPath || ''))));
 
 // --- IPC: Git Graph tab ---
 // Every handler delegates one line into projects.js, same shape as the four

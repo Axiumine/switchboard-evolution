@@ -1959,3 +1959,39 @@ test('other modules add sections to the managed block, inside its markers', () =
   assert.ok(withSection.indexOf('A table.\n') < end);
   assert.equal(projects.managedBlock('Shop', '/work/shop', ['/work/api']), projects.managedBlock('Shop', '/work/shop', ['/work/api'], ''), 'no section, no change');
 });
+
+test('two repositories of the same name get a worktree folder each', { skip: !haveGit && 'git not installed' }, async () => {
+  const t = setup();
+  const base = tmpDir('switchboard-same-name-');
+  try {
+    const sources = ['a', 'b'].map((side) => {
+      const dir = path.join(base, side, 'core');
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      fs.renameSync(makeRepo(), dir);
+      return dir;
+    });
+    const { project, errors } = await projects.createProject({ name: 'Twins', folders: sources.map(p => ({ path: p, mode: 'worktree' })) });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(project.folders.map(f => [path.relative(project.root, f.path), f.sourcePath]), [
+      [path.join('repos', 'core'), sources[0]],
+      [path.join('repos', 'core-2'), sources[1]],
+    ]);
+  } finally { rm(base); t.cleanup(); }
+});
+
+test('a repository and its submodule each get a worktree on the project\'s branch', { skip: !haveGit && 'git not installed' }, async () => {
+  const t = setup();
+  const source = makeRepo();
+  const app = makeRepo();
+  try {
+    gitIn(app, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'libs/core');
+    gitIn(app, 'commit', '-q', '-m', 'submodule');
+    const sub = path.join(app, 'libs', 'core');
+    const { project, errors } = await projects.createProject({ name: 'With sub', folders: [{ path: app, mode: 'worktree' }, { path: sub, mode: 'worktree' }] });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(project.folders.map(f => [path.basename(f.path), f.branch, f.sourcePath]), [
+      [path.basename(app), 'with-sub', app],
+      ['core', 'with-sub', sub],
+    ]);
+  } finally { rm(app); rm(source); t.cleanup(); }
+});
