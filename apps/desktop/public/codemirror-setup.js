@@ -11,6 +11,7 @@ import {
 } from './editor/core.mjs';
 import { highlightCodeLines } from './editor/languages.mjs';
 import { setEditorChangeBase } from './editor/change-marks.mjs';
+import { syntaxCheck } from './editor/syntax-lint.mjs';
 import { openSearch, openGotoLine, findNext, findPrevious, runEditorKeys, createPreviewFind } from './editor/find.mjs';
 import { openSymbolPicker } from './editor/symbols.mjs';
 import { detectEol, normalizeEol } from './editor/indentation.mjs';
@@ -61,6 +62,8 @@ window.createEditableViewer = createEditableViewer;
 window.createMergeViewer = createMergeViewer;
 window.createUnifiedMergeViewer = createUnifiedMergeViewer;
 window.cmHighlightLines = highlightCodeLines;
+// A file's syntax check without an editor, for its tab: (filename, text) => null | { errors, warnings, first }.
+window.cmSyntaxCheck = syntaxCheck;
 window.CMEditorView = EditorView;
 window.CMEditorState = EditorState;
 window.CMMergeView = MergeView;

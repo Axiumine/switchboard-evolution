@@ -115,6 +115,28 @@ async function closeFileInEditors(filePath, storageKeys) {
   return true;
 }
 
+// What a tab says of its file's syntax check (a .env file's): a green check
+// when the syntax is valid, a yellow triangle with a black exclamation mark
+// when it is not. A file without a check shows nothing.
+const EDITOR_TAB_VALID_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const EDITOR_TAB_INVALID_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.6L15 14H1z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6v4" stroke="#000" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="12" r="1" fill="#000"/></svg>';
+
+/** { valid, element } for a syntax check ({ errors, warnings, first }); null when there is none. */
+function editorTabSyntax(syntax) {
+  if (!syntax) return null;
+  const valid = !syntax.errors;
+  const element = document.createElement('span');
+  element.className = `editor-tab-syntax ${valid ? 'valid' : 'invalid'}`;
+  const warnings = syntax.warnings ? ` (${syntax.warnings} warning${syntax.warnings === 1 ? '' : 's'})` : '';
+  element.title = valid
+    ? `Valid syntax${warnings}`
+    : `${syntax.errors} syntax error${syntax.errors === 1 ? '' : 's'}: ${syntax.first}`;
+  element.setAttribute('role', 'img');
+  element.setAttribute('aria-label', element.title);
+  element.innerHTML = valid ? EDITOR_TAB_VALID_ICON : EDITOR_TAB_INVALID_ICON;
+  return { valid, element };
+}
+
 const editorTabsInstances = new Set();
 let editorTabsCount = 0;
 let editorTabsDraftsBound = false;
@@ -223,6 +245,7 @@ class EditorTabs {
     tab.panel = this.opts.createPanel(tab.element, tab, {
       history: this.history,
       onDirtyChange: () => this.render(),
+      onSyntaxChange: () => this.render(),
     });
     return tab.panel;
   }
@@ -401,6 +424,8 @@ class EditorTabs {
     });
     element.appendChild(icon);
     element.appendChild(text);
+    const status = tab.loaded ? editorTabSyntax(tab.panel?.syntax) : null;
+    if (status) element.appendChild(status.element);
     element.appendChild(close);
 
     element.addEventListener('click', () => this.select(tab));

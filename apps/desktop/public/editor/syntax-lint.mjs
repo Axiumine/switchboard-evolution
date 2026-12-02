@@ -1,9 +1,10 @@
-// Syntax errors in JSON and YAML, underlined as the editor types, with the
+// Syntax errors in JSON, YAML and dotenv files, underlined as the editor types, with the
 // message on hover (@codemirror/lint). JSON is read by jsonc-parser
 // (window.JsoncParser, loaded by the pages): strict in a .json file, with
 // comments and trailing commas allowed in the JSON-with-comments files VS Code
 // knows (tsconfig, jsconfig, .vscode settings, devcontainer, .jsonc). YAML's
-// errors are the nodes its parser (lang-yaml) could not read.
+// errors are the nodes its parser (lang-yaml) could not read. A dotenv file's
+// are found by env.mjs.
 //
 // When the file has a language server, its diagnostics are the ones shown:
 // lsp-hook.mjs empties this compartment while it is connected (two sources
@@ -11,7 +12,8 @@
 import { Compartment } from '@codemirror/state';
 import { linter } from '@codemirror/lint';
 import { syntaxTree } from '@codemirror/language';
-import { languageNameField } from './languages.mjs';
+import { languageNameField, languageEntry } from './languages.mjs';
+import { envDiagnostics } from './env.mjs';
 import { editorContext } from './prefs.mjs';
 
 const syntaxLintCompartment = new Compartment();
@@ -70,12 +72,36 @@ const syntaxLinter = linter((view) => {
     return jsonDiagnostics(view.state.doc.toString(), { jsonc: JSONC_FILE.test(file) });
   }
   if (name === 'YAML') return yamlDiagnostics(view.state);
+  if (name === 'Env') return envDiagnostics(view.state.doc.toString());
   return [];
 }, { delay: 500 });
 
-/** The syntax errors of JSON and YAML (nothing for the other languages). */
+/** The syntax errors of JSON, YAML and dotenv files (nothing for the other languages). */
 function syntaxLint() {
   return syntaxLinter;
 }
 
-export { syntaxLint, syntaxLintCompartment, jsonDiagnostics, yamlDiagnostics, JSONC_FILE };
+// A longer file is not read again after every key.
+const MAX_CHECKED = 1024 * 1024;
+
+/**
+ * What a file's syntax check finds, for the file's tab: null when the file has
+ * no check here (only dotenv files do), else { errors, warnings, first } with
+ * `first` the line and message of the first error. It reads text, not an
+ * editor, so a tab can say it before the file is shown.
+ */
+function syntaxCheck(filename, text) {
+  if (languageEntry(filename)?.name !== 'Env') return null;
+  const source = String(text ?? '');
+  if (source.length > MAX_CHECKED) return null;
+  const found = envDiagnostics(source);
+  const errors = found.filter(d => d.severity === 'error');
+  const [first] = errors;
+  return {
+    errors: errors.length,
+    warnings: found.length - errors.length,
+    first: first ? `Line ${source.slice(0, first.from).split('\n').length}: ${first.message}` : '',
+  };
+}
+
+export { syntaxLint, syntaxLintCompartment, jsonDiagnostics, yamlDiagnostics, JSONC_FILE, syntaxCheck };
