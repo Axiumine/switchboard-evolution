@@ -116,3 +116,343 @@ test('a model that is not "provider/model", or a value that is not a word, is a 
   }
   assert.deepEqual(service.requests, []);
 });
+
+// --- Models, states and stops (design 5c) ---
+//
+// A fake of the shared service with the shapes of OpenCode 2.4.1 and 2.4.3's API: the trial's logs for the sessions
+// (`data`, the effort as `model.variant`), and the schemas in the program for the rest: a list of models with
+// `{ location, data }`, `/api/session/active` as `{ data: { <id>: { type: 'running' } } }`, sessions page by page with
+// `cursor.next`, pending permission requests and forms per folder, `{ interrupted }` for an interrupt, 204 for a new model.
+
+const FOLDER = '/Users/demo/app';
+const modelInfo = (providerID, id, variants = [], more = {}) => ({
+  id, modelID: id, providerID, name: id, capabilities: { tools: true }, variants: variants.map(variant => ({ id: variant })),
+  time: { released: 0 }, cost: [], status: 'active', enabled: true, limit: { context: 128000, output: 8192 }, ...more,
+});
+const sessionInfo = (id, parentID, model) => ({
+  id, ...(parentID && { parentID }), projectID: 'prj_demo', cost: 0, tokens: { input: 0, output: 0 },
+  time: { created: 1, updated: 1 }, location: { directory: FOLDER }, ...(model && { model }),
+});
+
+/** The service: `world` holds what it knows, and changes as an OpenCode would. Each request is kept. */
+function fakeOpencode(world = {}) {
+  const state = {
+    models: [modelInfo('fake', 'fake', ['low', 'medium', 'high']), modelInfo('fake', 'fake2', ['quick', 'deep'])],
+    defaultModel: 'fake/fake', sessions: {}, active: new Set(), permissions: [], forms: [], automations: [],
+    pageSize: 2, answers: {}, onInterrupt: () => {}, modelsFrom: 0, ...world,
+  };
+  const requests = [];
+  const answer = (status, body = null) => ({ status, body });
+  const route = (method, path, directory, body) => {
+    const url = new URL(path, 'http://service');
+    const params = url.searchParams;
+    const at = url.pathname;
+    let match;
+    if (method === 'GET' && at === '/api/model') {
+      if (requests.filter(request => request.path.startsWith('/api/model?') || request.path === '/api/model').length <= state.modelsFrom) {
+        return answer(200, { location: { directory }, data: state.models.slice(0, 1) }); // the list right after a start
+      }
+      return answer(200, { location: { directory }, data: state.models });
+    }
+    if (method === 'GET' && at === '/api/model/default') {
+      const [providerID, id] = (state.defaultModel || '').split('/');
+      return answer(200, { location: { directory }, data: state.models.find(m => m.providerID === providerID && m.id === id) ?? null });
+    }
+    if (method === 'GET' && at === '/api/session/active') {
+      return answer(200, { data: Object.fromEntries([...state.active].map(id => [id, { type: 'running' }])) });
+    }
+    if (method === 'GET' && at === '/api/session') {
+      const cursor = params.get('cursor');
+      const [parentID, offset] = cursor ? JSON.parse(Buffer.from(cursor, 'base64url').toString()) : [params.get('parentID'), 0];
+      const all = Object.values(state.sessions).filter(s => s.parentID === parentID);
+      const page = all.slice(offset, offset + state.pageSize);
+      const more = offset + state.pageSize < all.length;
+      return answer(200, { data: page, cursor: more ? { next: Buffer.from(JSON.stringify([parentID, offset + state.pageSize])).toString('base64url') } : {} });
+    }
+    if ((match = /^\/api\/session\/(ses_\w+)$/.exec(at)) && method === 'GET') {
+      return state.sessions[match[1]] ? answer(200, { data: state.sessions[match[1]] }) : answer(404, { _tag: 'NotFoundError' });
+    }
+    if ((match = /^\/api\/session\/(ses_\w+)\/model$/.exec(at)) && method === 'POST') {
+      if (!state.sessions[match[1]]) return answer(404, { _tag: 'NotFoundError' });
+      state.sessions[match[1]].model = body.model;
+      return answer(204);
+    }
+    if ((match = /^\/api\/session\/(ses_\w+)\/interrupt$/.exec(at)) && method === 'POST') {
+      const interrupted = state.active.delete(match[1]);
+      state.onInterrupt(match[1], state);
+      return answer(200, { interrupted });
+    }
+    if (method === 'GET' && at === '/api/permission/request') return answer(200, { location: { directory }, data: state.permissions });
+    if (method === 'GET' && at === '/api/form') return answer(200, { location: { directory }, data: state.forms });
+    if (method === 'GET' && at === '/api/experimental/automation') return answer(200, { data: state.automations });
+    return answer(404, { _tag: 'NotFoundError' });
+  };
+  return {
+    state, requests,
+    async request(method, path, options = {}) {
+      requests.push({ method, path, ...options });
+      const given = state.answers[`${method} ${path.split('?')[0]}`];
+      if (given) return typeof given === 'function' ? given(state) : given;
+      return route(method, path, options.directory, options.body);
+    },
+  };
+}
+
+/** Time that passes at once: each wait moves the clock and resolves on the next turn. */
+function fakeTimers() {
+  const timers = { at: 0, now: () => timers.at, setTimeout: (fn, ms) => { timers.at += ms; setImmediate(fn); return {}; }, clearTimeout() {} };
+  return timers;
+}
+
+const withFamily = (service, family) => {
+  for (const [id, parentID] of family) service.state.sessions[id] = sessionInfo(id, parentID);
+};
+
+test('the models of a folder come with their efforts, from one request that names the folder; a disabled model is not one', async () => {
+  const service = fakeOpencode({ models: [
+    modelInfo('fake', 'fake', ['low', 'high']), modelInfo('openrouter', 'meta/llama-3'), modelInfo('fake', 'off', [], { enabled: false }),
+  ] });
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  assert.deepEqual(await sessions.models(FOLDER), [
+    { id: 'fake/fake', variants: ['low', 'high'] }, { id: 'openrouter/meta/llama-3', variants: [] },
+  ]);
+  assert.deepEqual(service.requests.map(({ method, path, directory }) => [method, path, directory]), [['GET', '/api/model', FOLDER]]);
+  for (const failure of [{ status: 500, body: null }, { status: 0, body: null }, { status: 200, body: { data: 'x' } }, { status: 200, body: [] }]) {
+    service.state.answers['GET /api/model'] = failure;
+    assert.equal(await sessions.models(FOLDER), null, JSON.stringify(failure));
+  }
+});
+
+test('model and effort: the model alone, the effort alone, both or neither; a model id may have more slashes', async () => {
+  const service = fakeOpencode({ models: [modelInfo('fake', 'fake', ['low', 'high']), modelInfo('openrouter', 'meta/llama-3', ['max'])] });
+  service.state.sessions.ses_old = sessionInfo('ses_old', null, { providerID: 'openrouter', id: 'meta/llama-3', variant: 'default' });
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  const choose = input => sessions.choose({ directory: FOLDER, ...input });
+  assert.deepEqual(await choose({ id: 'ses_new', isNew: true, model: 'fake/fake' }), { ok: true, model: 'fake/fake', variant: undefined });
+  assert.deepEqual(await choose({ id: 'ses_new', isNew: true, model: 'openrouter/meta/llama-3', variant: 'max' }),
+    { ok: true, model: 'openrouter/meta/llama-3', variant: 'max' });
+  // The effort alone: of the folder's model for a new session, and of the session's own for one that is resumed.
+  assert.deepEqual(await choose({ id: 'ses_new', isNew: true, variant: 'high' }), { ok: true, model: 'fake/fake', variant: 'high' });
+  assert.deepEqual(await choose({ id: 'ses_old', isNew: false, variant: 'max' }), { ok: true, model: 'openrouter/meta/llama-3', variant: 'max' });
+  assert.deepEqual(await choose({ id: 'ses_new', isNew: true }), { ok: true, model: undefined, variant: undefined });
+  assert.deepEqual(service.requests.filter(r => r.method !== 'GET'), [], 'nothing is created or changed');
+  // Without a model to take the effort's from, it is not set.
+  service.state.defaultModel = null;
+  const alone = await choose({ id: 'ses_new', isNew: true, variant: 'high' });
+  assert.equal(alone.ok, false);
+  assert.equal(alone.refusal, undefined, 'no model of the user was wrong');
+});
+
+test('a wrong name is the design\'s sentence with at most 20 names, and nothing is created or changed', async () => {
+  const many = Array.from({ length: 25 }, (_, i) => modelInfo('fake', `m${i}`, i === 0 ? ['low', 'high'] : []));
+  const service = fakeOpencode({ models: many });
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  const names = many.slice(0, 20).map(m => `fake/${m.id}`).join(', ');
+  assert.deepEqual(await sessions.choose({ id: 'ses_new', directory: FOLDER, isNew: true, model: 'fake/nope' }),
+    { ok: false, error: 'the model is not in the list', refusal: `OpenCode has no model named "fake/nope" for this folder. Available: ${names}.` });
+  assert.deepEqual(await sessions.choose({ id: 'ses_new', directory: FOLDER, isNew: true, model: 'fake/m0', variant: 'max' }),
+    { ok: false, error: 'the effort is not in the list', refusal: 'The model "fake/m0" has no effort named "max". Available: low, high.' });
+  assert.deepEqual(await sessions.choose({ id: 'ses_new', directory: FOLDER, isNew: true, model: 'fake/m1', variant: 'max' }),
+    { ok: false, error: 'the effort is not in the list', refusal: 'The model "fake/m1" has no effort named "max". Available: none.' });
+  assert.deepEqual(service.requests.filter(r => r.method !== 'GET'), []);
+  // A name that is not one is said before any request.
+  const before = service.requests.length;
+  assert.equal((await sessions.choose({ id: 'ses_new', directory: FOLDER, isNew: true, model: 'gpt-4' })).refusal, 'The model must be "provider/model".');
+  assert.equal(service.requests.length, before);
+});
+
+test('right after a start the list may be short: it is asked again for a limited time', async () => {
+  const service = fakeOpencode({ modelsFrom: 2 }); // the first two lists have only fake/fake
+  const timers = fakeTimers();
+  const sessions = createOpencodeSessions({ service, timers });
+  assert.deepEqual(await sessions.choose({ id: 'ses_new', directory: FOLDER, isNew: true, model: 'fake/fake2', variant: 'deep' }),
+    { ok: true, model: 'fake/fake2', variant: 'deep' });
+  assert.equal(service.requests.filter(r => r.path === '/api/model').length, 3);
+  // Never there: the time given, and then the sentence.
+  const never = fakeOpencode({ modelsFrom: Infinity });
+  const clock = fakeTimers();
+  const result = await createOpencodeSessions({ service: never, timers: clock }).choose({ id: 'ses_new', directory: FOLDER, isNew: true, model: 'fake/fake2', waitMs: 3000 });
+  assert.match(result.refusal, /^OpenCode has no model named "fake\/fake2" for this folder\. Available: fake\/fake\.$/);
+  assert.ok(clock.at >= 3000 && clock.at < 3500, `${clock.at} ms`);
+  // A service that does not answer: not a refusal, the model is just not set.
+  const down = fakeOpencode({ answers: { 'GET /api/model': { status: 503, body: null } } });
+  const failed = await createOpencodeSessions({ service: down, timers: fakeTimers() }).choose({ id: 'ses_new', directory: FOLDER, isNew: true, model: 'fake/fake' });
+  assert.deepEqual([failed.ok, failed.refusal], [false, undefined]);
+});
+
+test("a resumed session's model is set with one POST, and read back", async () => {
+  const service = fakeOpencode();
+  service.state.sessions.ses_old = sessionInfo('ses_old', null, { providerID: 'fake', id: 'fake', variant: 'default' });
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  assert.deepEqual(await sessions.setModel('ses_old', FOLDER, { model: 'fake/fake2', variant: 'deep' }), { ok: true });
+  assert.deepEqual(service.requests.map(({ method, path, body }) => [method, path, body]), [
+    ['POST', '/api/session/ses_old/model', { model: { providerID: 'fake', id: 'fake2', variant: 'deep' } }],
+    ['GET', '/api/session/ses_old', undefined],
+  ]);
+  assert.deepEqual(await sessions.setModel('ses_old', FOLDER, { model: 'openrouter/meta/llama-3' }), { ok: true });
+  assert.deepEqual(service.requests.at(-2).body, { model: { providerID: 'openrouter', id: 'meta/llama-3' } });
+  // Not set as asked: OpenCode's answer, or what it then has.
+  for (const [name, answers] of Object.entries({
+    'another status': { 'POST /api/session/ses_old/model': { status: 400, body: null } },
+    'no service': { 'POST /api/session/ses_old/model': { status: 0, body: null } },
+    'another model afterwards': { 'GET /api/session/ses_old': { status: 200, body: { data: sessionInfo('ses_old', null, { providerID: 'fake', id: 'fake', variant: 'default' }) } } },
+    'no answer to the reading': { 'GET /api/session/ses_old': { status: 0, body: null } },
+  })) {
+    const other = fakeOpencode({ answers });
+    other.state.sessions.ses_old = sessionInfo('ses_old', null, { providerID: 'fake', id: 'fake' });
+    assert.equal((await createOpencodeSessions({ service: other, timers: fakeTimers() }).setModel('ses_old', FOLDER, { model: 'fake/fake2', variant: 'deep' })).ok, false, name);
+  }
+  const untouched = fakeOpencode();
+  for (const [id, choice] of [['../x', { model: 'p/m' }], ['ses_old', { model: 'gpt-4' }], ['ses_old', {}]]) {
+    assert.equal((await createOpencodeSessions({ service: untouched, timers: fakeTimers() }).setModel(id, FOLDER, choice)).ok, false, JSON.stringify(choice));
+  }
+  assert.deepEqual(untouched.requests, []);
+});
+
+test("a session's state counts its subagents: their work, a permission or a question they wait for", async () => {
+  const service = fakeOpencode();
+  withFamily(service, [['ses_main', null], ['ses_child', 'ses_main'], ['ses_grand', 'ses_child'], ['ses_other', null]]);
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  const stateOf = () => sessions.state('ses_main', FOLDER);
+  assert.equal(await stateOf(), 'idle');
+  service.state.active.add('ses_other');
+  service.state.permissions = [{ id: 'per_1', sessionID: 'ses_other', action: 'bash', resources: ['ls'] }];
+  assert.equal(await stateOf(), 'idle', "another session's work and questions are not this one's");
+  service.state.active.add('ses_grand');
+  assert.equal(await stateOf(), 'working', 'a subagent of a subagent at work');
+  service.state.permissions.push({ id: 'per_2', sessionID: 'ses_grand', action: 'edit', resources: ['a.js'] });
+  assert.equal(await stateOf(), 'waiting', 'its permission');
+  service.state.permissions = [];
+  service.state.forms = [{ id: 'frm_1', sessionID: 'ses_child', title: 'Questions', metadata: { kind: 'question' }, fields: [] }];
+  assert.equal(await stateOf(), 'waiting', 'its question');
+  service.state.forms = [];
+  service.state.active = new Set(['ses_main']);
+  assert.equal(await stateOf(), 'working');
+  // The folder is named where OpenCode takes one, and only there.
+  const named = service.requests.filter(request => request.directory !== undefined).map(request => request.path.split('?')[0]);
+  assert.deepEqual([...new Set(named)].sort(), ['/api/form', '/api/permission/request']);
+});
+
+test('an API error is unknown, never idle', async () => {
+  const failures = {
+    'the active sessions': { 'GET /api/session/active': { status: 500, body: null } },
+    'no answer': { 'GET /api/session/active': { status: 0, body: null } },
+    'an answer that is not one': { 'GET /api/session/active': { status: 200, body: { data: [] } } },
+    'the subagents': { 'GET /api/session': { status: 500, body: null } },
+    'a page without its list': { 'GET /api/session': { status: 200, body: { cursor: {} } } },
+    'the permissions': { 'GET /api/permission/request': { status: 401, body: null } },
+    'the questions': { 'GET /api/form': { status: 0, body: null } },
+  };
+  for (const [name, answers] of Object.entries(failures)) {
+    const service = fakeOpencode({ answers });
+    withFamily(service, [['ses_main', null], ['ses_child', 'ses_main']]);
+    assert.equal(await createOpencodeSessions({ service, timers: fakeTimers() }).state('ses_main', FOLDER), 'unknown', name);
+  }
+  assert.equal(await createOpencodeSessions({ service: fakeOpencode(), timers: fakeTimers() }).state('../x', FOLDER), 'unknown');
+});
+
+test('subagents are found page by page; loops and endless pages end, as unknown when the list cannot be trusted', async () => {
+  const service = fakeOpencode({ pageSize: 2 });
+  withFamily(service, [['ses_main', null], ...['a', 'b', 'c', 'd', 'e'].map(letter => [`ses_c${letter}`, 'ses_main'])]);
+  service.state.active.add('ses_ce'); // on the third page
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  assert.equal(await sessions.state('ses_main', FOLDER), 'working');
+  // A child that says it is its own parent's parent, and a session listed under the wrong parent, are not followed.
+  service.state.sessions.ses_main.parentID = 'ses_ca';
+  service.state.active = new Set();
+  assert.equal(await sessions.state('ses_main', FOLDER), 'idle');
+  const strays = fakeOpencode({ answers: { 'GET /api/session': { status: 200, body: { data: [sessionInfo('ses_x', 'ses_elsewhere')], cursor: {} } } } });
+  strays.state.active.add('ses_x');
+  assert.equal(await createOpencodeSessions({ service: strays, timers: fakeTimers() }).state('ses_main', FOLDER), 'idle', 'not a child');
+  // A cursor that comes back: the list never ends.
+  const circle = fakeOpencode({ answers: { 'GET /api/session': { status: 200, body: { data: [], cursor: { next: 'again' } } } } });
+  assert.equal(await createOpencodeSessions({ service: circle, timers: fakeTimers() }).state('ses_main', FOLDER), 'unknown');
+  assert.ok(circle.requests.filter(r => r.path.startsWith('/api/session?')).length <= 3);
+});
+
+test('stop reaches every subagent: the deepest first, then the session, and checks that all are idle', async () => {
+  const service = fakeOpencode();
+  withFamily(service, [['ses_main', null], ['ses_child', 'ses_main'], ['ses_grand', 'ses_child'], ['ses_idle', 'ses_main'], ['ses_other', null]]);
+  service.state.active = new Set(['ses_main', 'ses_child', 'ses_grand', 'ses_other']);
+  service.state.automations = [
+    { id: 'aut_1', sessionID: 'ses_main', status: 'active' }, { id: 'aut_2', sessionID: 'ses_grand', status: 'active' },
+    { id: 'aut_3', sessionID: 'ses_main', status: 'paused' }, { id: 'aut_4', sessionID: 'ses_other', status: 'active' }, { id: 'aut_5', status: 'active' },
+  ];
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  assert.deepEqual(await sessions.stop('ses_main', FOLDER), { stopped: true, automations: 2 });
+  const interrupts = service.requests.filter(r => r.path.endsWith('/interrupt')).map(r => r.path.split('/')[3]);
+  assert.deepEqual(interrupts, ['ses_grand', 'ses_child', 'ses_main']);
+  assert.deepEqual([...service.state.active], ['ses_other'], 'another session goes on');
+  // Nothing deleted, nothing but reading and interrupting.
+  assert.deepEqual([...new Set(service.requests.map(r => `${r.method} ${r.path.split('?')[0].replace(/ses_\w+/, ':id')}`))].sort(), [
+    'GET /api/experimental/automation', 'GET /api/session', 'GET /api/session/active', 'POST /api/session/:id/interrupt',
+  ]);
+  assert.equal(service.requests.find(r => r.path.startsWith('/api/experimental/automation')).path, `/api/experimental/automation?directory=${encodeURIComponent(FOLDER)}`);
+});
+
+test('stop checks again after a subagent wakes its session, and a limited number of times', async () => {
+  // The child's end wakes its parent once: the parent is interrupted again.
+  const service = fakeOpencode();
+  withFamily(service, [['ses_main', null], ['ses_child', 'ses_main']]);
+  service.state.active = new Set(['ses_child']);
+  let woken = 0;
+  service.state.onInterrupt = (id, state) => { if (id === 'ses_child' && !woken++) state.active.add('ses_main'); };
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  assert.deepEqual(await sessions.stop('ses_main', FOLDER), { stopped: true, automations: 0 });
+  assert.deepEqual(service.requests.filter(r => r.path.endsWith('/interrupt')).map(r => r.path.split('/')[3]), ['ses_child', 'ses_main']);
+  // It wakes after a quiet moment: one more check sees it.
+  const late = fakeOpencode();
+  withFamily(late, [['ses_main', null], ['ses_child', 'ses_main']]);
+  late.state.active = new Set(['ses_child']);
+  let checks = 0;
+  late.state.answers['GET /api/session/active'] = (state) => {
+    checks += 1;
+    if (checks === 3) state.active.add('ses_main'); // after the child's interrupt and a first quiet check
+    return { status: 200, body: { data: Object.fromEntries([...state.active].map(id => [id, { type: 'running' }])) } };
+  };
+  assert.deepEqual(await createOpencodeSessions({ service: late, timers: fakeTimers() }).stop('ses_main', FOLDER), { stopped: true, automations: 0 });
+  assert.deepEqual(late.requests.filter(r => r.path.endsWith('/interrupt')).map(r => r.path.split('/')[3]), ['ses_child', 'ses_main']);
+  // Always busy again: after its rounds, it says it could not confirm.
+  const stubborn = fakeOpencode({ onInterrupt: (id, state) => state.active.add(id) });
+  withFamily(stubborn, [['ses_main', null]]);
+  stubborn.state.active.add('ses_main');
+  const timers = fakeTimers();
+  assert.deepEqual(await createOpencodeSessions({ service: stubborn, timers }).stop('ses_main', FOLDER), { stopped: false, automations: 0 });
+  const tries = stubborn.requests.filter(r => r.path.endsWith('/interrupt')).length;
+  assert.ok(tries >= 2 && tries <= 10, `${tries} interrupts`);
+  assert.ok(timers.at < 30_000, `${timers.at} ms`);
+});
+
+test('stop says when it cannot confirm, and counts the automations only when it could read them', async () => {
+  const cases = {
+    'the active sessions cannot be read': { 'GET /api/session/active': { status: 500, body: null } },
+    'the subagents cannot be read': { 'GET /api/session': { status: 0, body: null } },
+    'an interrupt fails': { 'POST /api/session/ses_main/interrupt': { status: 500, body: null } },
+  };
+  for (const [name, answers] of Object.entries(cases)) {
+    const service = fakeOpencode({ answers });
+    withFamily(service, [['ses_main', null]]);
+    service.state.active.add('ses_main');
+    assert.equal((await createOpencodeSessions({ service, timers: fakeTimers() }).stop('ses_main', FOLDER)).stopped, false, name);
+  }
+  // A session that is gone by then is not running.
+  const gone = fakeOpencode({ answers: { 'POST /api/session/ses_main/interrupt': { status: 404, body: null } } });
+  gone.state.answers['GET /api/session/active'] = () => ({ status: 200, body: { data: gone.requests.some(r => r.method === 'POST') ? {} : { ses_main: { type: 'running' } } } });
+  assert.equal((await createOpencodeSessions({ service: gone, timers: fakeTimers() }).stop('ses_main', FOLDER)).stopped, true);
+  for (const failure of [{ status: 403, body: null }, { status: 0, body: null }, { status: 200, body: { data: null } }]) {
+    const service = fakeOpencode({ answers: { 'GET /api/experimental/automation': failure } });
+    assert.deepEqual(await createOpencodeSessions({ service, timers: fakeTimers() }).stop('ses_main', FOLDER), { stopped: true, automations: 'not checked' });
+  }
+  const idle = fakeOpencode();
+  assert.deepEqual(await createOpencodeSessions({ service: idle, timers: fakeTimers() }).stop('ses_main', FOLDER), { stopped: true, automations: 0 });
+  assert.equal(idle.requests.filter(r => r.method === 'POST').length, 0, 'an idle session is not interrupted');
+});
+
+test('stop never stops a session that Switchboard started, nor what it started', async () => {
+  const service = fakeOpencode();
+  withFamily(service, [['ses_main', null], ['ses_child', 'ses_main'], ['ses_started', 'ses_main'], ['ses_under', 'ses_started']]);
+  service.state.active = new Set(['ses_main', 'ses_child', 'ses_started', 'ses_under']);
+  const sessions = createOpencodeSessions({ service, timers: fakeTimers() });
+  assert.deepEqual(await sessions.stop('ses_main', FOLDER, { spare: id => id === 'ses_started' }), { stopped: true, automations: 0 });
+  assert.deepEqual([...service.state.active].sort(), ['ses_started', 'ses_under']);
+});

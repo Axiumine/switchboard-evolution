@@ -4,10 +4,16 @@
 // Everything here is kept in memory only. After a restart the database and the
 // live sessions have the current ids, and a session herdr-core kept running
 // counts as having worked.
+//
+// An OpenCode session's terminal can miss a subagent's work or question, and
+// its agent runs in OpenCode's service: a wait for "idle" also asks the service
+// (agentState, design 5c) before it calls such a session done.
 
 const ID_CHANGES = new Set(['session-detected', 'session-forked']);
 const WORK = new Set(['cli-busy-state', 'cli-subagent-state']);
 const FOLLOWED = new Set([...ID_CHANGES, ...WORK, 'terminal-notification', 'process-exited']);
+// How soon the service is asked again when it said that a session works, or did not answer.
+const AGENT_RECHECK_MS = 2000;
 
 /** Is a session, as `look` sees it, what a wait is for? A question asked before any work is not. */
 function isDone({ state, hasWorked }, until) {
@@ -15,13 +21,28 @@ function isDone({ state, hasWorked }, until) {
   return until === 'idle' && hasWorked && (state === 'idle' || state === 'waiting');
 }
 
-/** `liveState(id)` is the session-states.js entry of a live session's current id, or null. */
-function createLiveSessions({ liveState, setTimer = setTimeout, clearTimer = clearTimeout }) {
+/**
+ * The service's answer applied to what the terminal says, for a wait: the
+ * session as done, or null while it is not. Null from the service (no service
+ * at all) leaves the terminal to say it; an error is never idle.
+ */
+function withAgent(answer, seen) {
+  if (answer === null || answer === 'idle') return seen;
+  if (answer === 'waiting') return { ...seen, state: 'waiting' };
+  return null;
+}
+
+/**
+ * `liveState(id)` is the session-states.js entry of a live session's current id, or null.
+ * `agentState(id)` is what OpenCode's service says a session does: a promise of 'working',
+ * 'waiting', 'idle', 'unknown' or null, or null at once for a session it does not cover.
+ */
+function createLiveSessions({ liveState, agentState = () => null, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const newIds = new Map(); // old id → the id its session has now, however many changes ago
   const followed = new Set(); // what `follow` returned and is not released yet
   const started = new Set(); // sessions this run started that have not ended
   const worked = new Set(); // sessions seen at work that have not ended
-  const rechecks = new Set(); // one function for each wait in progress
+  const rechecks = new Set(); // one function for each wait in progress, given the session an event is about
 
   /**
    * The id a session has now, given any id it had. An id that is live is never
@@ -95,14 +116,57 @@ function createLiveSessions({ liveState, setTimer = setTimeout, clearTimer = cle
    */
   function waitFor(ids, { until, seconds, signal }) {
     const targets = ids.map(id => follow(id));
+    const answers = new Map(); // current id → { answer } from the service since its last event; no answer while asked
+    const later = new Set(); // the timers that ask again
+    let isOver = false;
+    let recheck = () => {};
 
-    function check() {
+    /** Ask the service about a session the terminal calls done. False when it does not cover it. */
+    function ask(sessionId) {
+      const asking = agentState(sessionId);
+      if (!asking) return false;
+      const entry = {};
+      answers.set(sessionId, entry);
+      Promise.resolve(asking).catch(() => 'unknown').then((answer) => {
+        if (isOver || answers.get(sessionId) !== entry) return;
+        entry.answer = answer ?? null;
+        if (!withAgent(entry.answer, { state: 'idle' })) {
+          const timer = setTimer(() => {
+            later.delete(timer);
+            if (answers.get(sessionId) === entry) answers.delete(sessionId);
+            recheck();
+          }, AGENT_RECHECK_MS);
+          later.add(timer);
+        }
+        recheck();
+      });
+      return true;
+    }
+
+    /**
+     * A session the terminal calls done, as the service sees it: done, or null.
+     * At the end of the time no answer is waited for: one the service covers
+     * and has not confirmed is pending.
+     */
+    function confirmed(session, isFinal) {
+      if (until !== 'idle' || (session.state !== 'idle' && session.state !== 'waiting')) return session;
+      const known = answers.get(session.sessionId);
+      if (known) return 'answer' in known ? withAgent(known.answer, session) : null;
+      if (!isFinal) return ask(session.sessionId) ? null : session;
+      const asking = agentState(session.sessionId);
+      if (asking) Promise.resolve(asking).catch(() => {}); // too late to wait for
+      return asking ? null : session;
+    }
+
+    function check(isFinal = false) {
       const currentIds = [...new Set(targets.map(target => target.id))];
       const sessions = currentIds.map(sessionId => ({ sessionId, ...look(sessionId) }));
-      const done = sessions.filter(session => isDone(session, until));
+      const done = sessions.filter(session => isDone(session, until))
+        .map(session => confirmed(session, isFinal)).filter(Boolean);
+      const isDoneId = new Set(done.map(session => session.sessionId));
       return {
         done: done.map(({ sessionId, state }) => ({ sessionId, state })),
-        pending: sessions.filter(session => !done.includes(session)).map(session => session.sessionId),
+        pending: sessions.filter(session => !isDoneId.has(session.sessionId)).map(session => session.sessionId),
         timedOut: done.length === 0,
       };
     }
@@ -110,28 +174,36 @@ function createLiveSessions({ liveState, setTimer = setTimeout, clearTimer = cle
     return new Promise((resolve, reject) => {
       let timer = null;
       const end = (settle, value) => {
+        isOver = true;
         clearTimer(timer);
+        for (const asking of later) clearTimer(asking);
         signal?.removeEventListener('abort', onAbort);
-        rechecks.delete(recheck);
+        rechecks.delete(afterEvent);
         for (const target of targets) target.release();
         settle(value);
       };
       // An error ends this wait only: it must not reach the event or the timer.
-      const endIf = (isOver) => {
+      const endIf = (isOverNow, isFinal) => {
+        if (isOver) return;
         try {
-          const result = check();
-          if (isOver(result)) end(resolve, result);
+          const result = check(isFinal);
+          if (isOverNow(result)) end(resolve, result);
         } catch (err) {
           end(reject, err);
         }
       };
-      const recheck = () => endIf(result => result.done.length > 0);
+      recheck = () => endIf(result => result.done.length > 0);
+      // What the service said before a session's new event is not what it does now.
+      const afterEvent = (changedId) => {
+        if (changedId) answers.delete(changedId);
+        recheck();
+      };
       const onAbort = () => end(resolve, null);
 
       if (signal?.aborted) { onAbort(); return; }
       signal?.addEventListener('abort', onAbort);
-      rechecks.add(recheck);
-      timer = setTimer(() => endIf(() => true), seconds * 1000);
+      rechecks.add(afterEvent);
+      timer = setTimer(() => endIf(() => true, true), seconds * 1000);
       recheck();
     });
   }
@@ -140,10 +212,11 @@ function createLiveSessions({ liveState, setTimer = setTimeout, clearTimer = cle
   function onEvent(channel, args = []) {
     if (!FOLLOWED.has(channel)) return;
     const [id, value] = args;
+    let current = null; // the session the event is about, for the waits; none for a change of ids
     if (ID_CHANGES.has(channel)) {
       changeId(id, value);
     } else {
-      const current = currentId(id);
+      current = currentId(id);
       if (WORK.has(channel) && value) worked.add(current);
       // Sent under two ids for one session, and the old one may be another's by
       // now. What ended is forgotten: reopened, it is not one we started.
@@ -152,7 +225,7 @@ function createLiveSessions({ liveState, setTimer = setTimeout, clearTimer = cle
         worked.delete(current);
       }
     }
-    for (const recheck of [...rechecks]) recheck();
+    for (const recheck of [...rechecks]) recheck(current);
   }
 
   return { currentId, follow, isRunning, noteStarted, stateOf, waitFor, onEvent };

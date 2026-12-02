@@ -50,10 +50,14 @@
       { key: 'codexEffort', label: 'Reasoning Effort', type: 'select', default: '', more: true, choices: CODEX_EFFORTS, modelField: 'codexModel', description: "Default uses Codex's own setting" },
       { key: 'dangerouslySkipPermissions', label: 'Bypass Approvals and Sandbox', type: 'boolean', default: false, description: 'Disables permission prompts and sandbox restrictions' },
     ],
-    // OpenCode's root command takes no model or directory flags: the model is
-    // chosen in OpenCode itself.
+    // OpenCode's root command takes no model or directory flags: Switchboard
+    // sets the model and its effort (a variant of the model) through OpenCode's
+    // service before the session opens, and the session does not start if they
+    // cannot be set (opencode-tools.js).
     opencode: [
       { key: 'dangerouslySkipPermissions', label: 'Auto-approve Permissions', type: 'boolean', default: false, description: 'Approves every permission that is not explicitly denied (--auto)' },
+      { key: 'opencodeModel', label: 'Model', type: 'text', default: '', more: true, placeholder: 'default', description: "Blank uses OpenCode's default. provider/model, as OpenCode lists it" },
+      { key: 'opencodeEffort', label: 'Effort', type: 'text', default: '', more: true, placeholder: 'default', description: "One of the model's variants. Blank uses OpenCode's default" },
     ],
   };
   const COMMON_FIELDS = [

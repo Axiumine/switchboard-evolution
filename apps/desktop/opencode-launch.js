@@ -17,9 +17,10 @@
 //   unknown    no version (none in 3 s, or not one)
 // and `plain` comes from the command itself when the user's shell has an alias
 // or a function called opencode, which the script could not run. Meanwhile the
-// app connects, creates a new session with one request, writes its
-// instructions, and then creates `ready`. Only after `recent` does the script
-// wait for it, then it runs OpenCode with exec:
+// app connects, sets the model and effort that were chosen (a new session gets
+// them in the one request that creates it, a resumed one before OpenCode opens
+// it), writes its instructions, and then creates `ready`. Only after `recent`
+// does the script wait for it, then it runs OpenCode with exec:
 //   optional  3 s at most, then OpenCode starts anyway
 //   required  (a model or effort was chosen) 10 s at most; without `ready`,
 //             OpenCode does not start, and the session ends with exit status 1
@@ -40,6 +41,8 @@ const REQUIRED_DEADLINE_MS = 9500;
 const STATE_WAIT_MS = 30_000; // for the user's shell to start, and the script with it
 const STATE_POLL_MS = 50;
 const RETRY_MS = 100;
+// How long the list of models may be waited for, when it does not have the chosen one yet.
+const CHOICE_WAIT_MS = 3000;
 const MAX_STATE_BYTES = 4096;
 const LAUNCH_FOLDER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -279,21 +282,25 @@ function parseState(text) {
 /**
  * Prepare the start of a session that waits in the script, once the script
  * says where the service is. Resolves { ok: true } once `ready` is there, or
- * { ok: false, error } (for the log) when it is not created: then a session in
- * `optional` starts without the guarantee, and one in `required` does not start.
+ * { ok: false, error } (for the log) when it is not created, with `refusal`
+ * when a chosen name is wrong: then a session in `optional` starts without the
+ * guarantee, and one in `required` does not start.
  * Each step comes only once the one before has succeeded:
- *   the connection of the folder (`tools`) → one POST that creates a new session,
- *   with its model and effort → its instructions (`tools`) → `ready`
+ *   the connection of the folder (`tools`) → the model and effort checked against
+ *   the folder's list, unless that was done before the start (`isChecked`) → for
+ *   a resumed session, while it is idle, its new model → for a new one, one POST
+ *   that creates it, with its model and effort → its instructions (`tools`) → `ready`
  * Nothing is created after the deadline, which starts when the script has spoken.
  *   connect(stateHome)  { service, sessions, attach(directory) → real folder | null,
  *                       ready(folder), instructions(folder), tooOld() }
  *   signal              aborted when the session ends
  */
 async function prepareOpencodeLaunch(
-  { launchFolder, openCodeId, directory, isNew, tools, model, variant, deadlineMs, signal },
+  { launchFolder, openCodeId, directory, isNew, tools, model, variant, isChecked = false, deadlineMs, signal },
   { fs: files = fs, timers, connect, realpath = fs.realpathSync },
 ) {
-  const failed = error => ({ ok: false, error });
+  // `refusal`: the sentence for whoever chose a name that the service does not have.
+  const failed = (error, refusal) => ({ ok: false, error, ...(refusal && { refusal }) });
   const sleep = ms => new Promise((resolve) => { timers.setTimeout(resolve, ms); });
 
   let state = null;
@@ -352,6 +359,23 @@ async function prepareOpencodeLaunch(
   }
   // A session that has ended meanwhile gets nothing more.
   if (signal?.aborted) return failed('the session ended');
+  // The model and effort chosen, checked before anything is created or changed.
+  if (model !== undefined || variant !== undefined) {
+    if (!isChecked) {
+      const waitMs = Math.max(0, Math.min(CHOICE_WAIT_MS, left() - 1000));
+      const chosen = await link.sessions.choose({ id: openCodeId, directory: folder, isNew, model, variant, waitMs, signal });
+      if (!chosen.ok) return failed(chosen.error, chosen.refusal);
+      ({ model, variant } = chosen);
+    }
+    if (!isNew) {
+      // Never in the middle of a turn: what a turn uses must not change under it.
+      const now = await link.sessions.state(openCodeId, folder);
+      if (now !== 'idle') return failed(`the session is ${now}`);
+      if (signal?.aborted) return failed('the session ended');
+      const set = await link.sessions.setModel(openCodeId, folder, { model, variant });
+      if (!set.ok) return failed(set.error);
+    }
+  }
   if (isNew) {
     if (left() <= 0) return failed('it was too late to create the session');
     const created = await link.sessions.create({ id: openCodeId, directory: folder, model, variant });

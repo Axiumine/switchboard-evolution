@@ -765,7 +765,7 @@ function onWholeApp(body) {
 
 test('the core gets the app\'s own functions', () => {
   onWholeApp(`
-    assert.deepEqual(Object.keys(deps).sort(), ['db', 'isCliEnabled', 'launcher', 'liveState', 'liveStates', 'log', 'newId',
+    assert.deepEqual(Object.keys(deps).sort(), ['agentState', 'db', 'isCliEnabled', 'launcher', 'liveState', 'liveStates', 'log', 'newId',
       'projects', 'readTail', 'settingsFor', 'stopSession']);
     assert.equal(deps.launcher, app.read('sessionLauncher'));
     assert.equal(deps.db, db);
@@ -893,6 +893,85 @@ test('the core stops a session as the window does', () => {
     assert.deepEqual(plain(await deps.stopSession('s1')), { ok: false, error: 'not running' });
     assert.deepEqual(plain(await deps.stopSession('nobody')), { ok: false, error: 'not running' });
     assert.deepEqual(app.errors, []);
+  `);
+});
+
+test("the core asks OpenCode's service what a session does, through opencode-tools.js", () => {
+  onWholeApp(`
+    const tools = app.read('opencodeTools');
+    const asked = [];
+    tools.state = (id) => { asked.push(id); return id === 'oc' ? Promise.resolve('working') : null; };
+    assert.equal(await deps.agentState('oc'), 'working');
+    assert.equal(deps.agentState('claude'), null);
+    assert.deepEqual(asked, ['oc', 'claude']);
+    assert.deepEqual(app.errors, []);
+  `);
+});
+
+test("an OpenCode session's agent is stopped in its service before its terminal closes, which closes anyway", () => {
+  onWholeApp(`
+    // Each OpenCode session's process ends at the end, also when an assertion fails: what its start prepared waits for it.
+    try {
+      const tools = app.read('opencodeTools');
+      const sentence = 'Switchboard could not confirm that this session stopped.';
+      const asked = [];
+      let finish = null;
+      tools.stop = (key, session) => {
+        asked.push([key, session === app.activeSessions.get(key), session.pty.kills]);
+        return new Promise((resolve) => { finish = resolve; });
+      };
+      const open = async (id) => { await app.open(id, folders.app, { runtime: 'opencode' }); return app.activeSessions.get(id); };
+      const stopWith = async (id, agent) => {
+        const session = await open(id);
+        const stopping = deps.stopSession(id);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual([session.stopRequested, session.pty.kills], [true, 0], id + ': its terminal waits for the agent');
+        finish(agent);
+        const result = plain(await stopping);
+        assert.equal(session.pty.kills, 1, id + ': and closes');
+        session.pty.exit(); // its process ends: what its start prepared goes
+        return result;
+      };
+      assert.deepEqual(await stopWith('oc1', { stopped: true, automations: 2 }), { ok: true, automations: 2 });
+      assert.deepEqual(await stopWith('oc2', { stopped: false, automations: 'not checked' }),
+        { ok: false, error: sentence, unconfirmed: true, automations: 'not checked' });
+      assert.deepEqual(await stopWith('oc3', null), { ok: true }, 'no service: its terminal alone, as before');
+      assert.deepEqual(asked.map(([key, isIt, kills]) => [key, isIt, kills]), [['oc1', true, 0], ['oc2', true, 0], ['oc3', true, 0]]);
+      // An error of the stop itself: the terminal still closes, and the stop is not confirmed.
+      tools.stop = () => Promise.reject(new Error('no answer'));
+      const broken = await open('oc4');
+      assert.deepEqual(plain(await deps.stopSession('oc4')), { ok: false, error: sentence, unconfirmed: true });
+      assert.equal(broken.pty.kills, 1);
+      assert.equal(app.errors.length, 1);
+      broken.pty.exit();
+      // A session that ends meanwhile is not ended again.
+      tools.stop = () => new Promise((resolve) => { finish = resolve; });
+      const ending = await open('oc5');
+      const stopping = deps.stopSession('oc5');
+      ending.pty.exit();
+      finish({ stopped: true, automations: 0 });
+      assert.deepEqual(plain(await stopping), { ok: true, automations: 0 });
+      assert.equal(ending.pty.kills, 0);
+      // Where the app does not use the service, the terminal alone, at once, as before.
+      tools.stop = () => null;
+      const plainOne = await open('oc6');
+      assert.deepEqual(plain(app.read("getHandler('stop-session')").fn(null, 'oc6')), { ok: true });
+      assert.equal(plainOne.pty.kills, 1);
+      plainOne.pty.exit();
+      // The tool says it too.
+      await app.start();
+      tools.stop = () => Promise.resolve({ stopped: false, automations: 0 });
+      const lead = await app.open('lead', folders.app, { projectId: 'p1' });
+      const child = await app.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
+      assert.equal(child.error, undefined);
+      const started = app.activeSessions.get(child.value.sessionId);
+      assert.deepEqual(await app.use(lead, 'stop_session', { sessionId: child.value.sessionId }), { error: sentence });
+      assert.equal(started.pty.kills, 1);
+      started.pty.exit();
+      assert.deepEqual(app.errors.length, 1);
+    } finally {
+      for (const session of app.activeSessions.values()) if (!session.exited) session.pty.exit();
+    }
   `);
 });
 

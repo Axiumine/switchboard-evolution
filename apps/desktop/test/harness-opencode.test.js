@@ -446,6 +446,19 @@ test('OSC 7501 records map onto busy, attention and idle', () => {
   assert.equal(opencode.parseStatusReport('state=clear').state, 'idle');
 });
 
+test("the id in a record is the session's, as OpenCode writes it: a long or unusual id becomes a hash", () => {
+  // OpenCode's TUI keeps an id of up to 32 letters, digits and _ . + -, and puts ses_ and 16 hex digits of its SHA-256 for any other.
+  const hashed = id => `ses_${require('node:crypto').createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+  const own = opencode.newSessionId();
+  assert.equal(opencode.statusId(own), own, "Switchboard's own ids are kept");
+  assert.equal(opencode.statusId('ses_' + 'a'.repeat(28)), 'ses_' + 'a'.repeat(28), '32 characters');
+  assert.equal(opencode.statusId('ses_' + 'a'.repeat(29)), hashed('ses_' + 'a'.repeat(29)), '33 characters');
+  assert.equal(opencode.statusId('ses_a/b'), hashed('ses_a/b'));
+  assert.equal(opencode.statusId('a.b+c-d_e'), 'a.b+c-d_e');
+  assert.equal(opencode.statusId(''), null);
+  assert.equal(opencode.statusId(null), null);
+});
+
 test('OSC 7501 queries, other programs\' records and junk are ignored', () => {
   assert.equal(opencode.parseStatusReport('?'), null);
   assert.equal(opencode.parseStatusReport('state=working:app=someone-else'), null);

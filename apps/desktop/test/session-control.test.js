@@ -78,6 +78,7 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     beforeOpen: async () => {}, afterOpen: async () => {}, launchFails: () => null,
     tail: async () => ({ messages: [] }),
     stop: async (id) => { app.exit(id); return { ok: true }; },
+    agentState: () => null, // what OpenCode's service says (opencode-tools.js state); none here
 
     open(id, state = {}) {
       live.set(id, {
@@ -190,6 +191,7 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     liveStates: () => [...live.values()],
     readTail: (id, n) => app.tail(id, n),
     stopSession: (id) => { app.stops.push(id); return app.stop(id); },
+    agentState: id => app.agentState(id),
     settingsFor: folder => ({ ...SETTINGS, ...settings, ...folders[folder] }),
     isCliEnabled: cli => !app.clisOff.has(cli),
     newId: () => `squad-${++ids}`,
@@ -598,6 +600,7 @@ test('permission fields from the agent are ignored', async () => {
     permissionMode: 'bypassPermissions', dangerouslySkipPermissions: true, allowedTools: 'Bash', customArgs: '--x',
     preLaunchCmd: 'sh', addDirs: '/', appendSystemPrompt: 'x', chrome: true, worktree: true, worktreeName: 'x',
     mcpEmulation: true, codexSandbox: 'danger-full-access', codexApproval: 'never', codexModel: 'x', codexEffort: 'ultra',
+    opencodeModel: 'p/x', opencodeEffort: 'x',
     options: { dangerouslySkipPermissions: true }, launch: { squadId: 'x' }, mcpServers: [{}], mcpConfig: '/x',
     forkFrom: 'x', mode: 'resume', sessionId: 'lead', resumeExisting: true, runtime: 'terminal', type: 'terminal',
     planItem: {}, scheduleId: 'x', initialPrompt: '--x', projectPath: '/',
@@ -650,12 +653,45 @@ test('an effort the chosen CLI does not have is refused', async () => {
   assert.equal(await createApp().refused({ cli: 'codex', effort: 'most' }), codexOnly);
 });
 
-test('OpenCode takes no model or effort yet, whether it is chosen or the caller\'s', async () => {
-  const app = createApp();
-  assert.equal(await app.refused({ cli: 'opencode', model: 'vendor/model' }), OPENCODE_MODEL);
-  assert.equal(await app.refused({ cli: 'opencode', effort: 'high' }), OPENCODE_MODEL);
+test("OpenCode's model and effort go to its own options, whether OpenCode is chosen or the caller's", async () => {
+  const app = createApp({ settings: { agentSessionsMaxChildren: 20 } });
+  await app.start({ cli: 'opencode', model: 'openrouter/meta/llama-3', effort: 'high' });
+  await app.start({ cli: 'opencode', model: 'fake/fake' });
+  await app.start({ cli: 'opencode', effort: 'deep-think_2.5' });
+  await app.start({ cli: 'opencode' });
   app.open('oc', { runtime: 'opencode' });
-  assert.equal(await app.refused({ model: 'vendor/model' }, 'oc'), OPENCODE_MODEL);
+  await app.start({ model: 'p/m' }, 'oc');
+  const base = sessionConfig.resolveOptions('opencode', SETTINGS, {});
+  assert.deepEqual([base.opencodeModel, base.opencodeEffort], ['', ''], "without a choice, OpenCode's own");
+  assert.deepEqual(app.launches.map(l => l.spec.options), [
+    { ...base, opencodeModel: 'openrouter/meta/llama-3', opencodeEffort: 'high' },
+    { ...base, opencodeModel: 'fake/fake' },
+    { ...base, opencodeEffort: 'deep-think_2.5' },
+    base,
+    { ...base, opencodeModel: 'p/m' },
+  ]);
+});
+
+test('an OpenCode model that is not "provider/model", or an effort that is not a name, is refused before anything starts', async () => {
+  for (const model of ['gpt-4', 'p/', '/m', 'p/m n', '$(id)/x', '-c/x']) {
+    assert.match(await createApp().refused({ cli: 'opencode', model }), /^"model" must be /, model);
+  }
+  assert.equal(await createApp().refused({ cli: 'opencode', model: 'gpt-4' }), '"model" must be "provider/model" for opencode.');
+  for (const effort of ['', 'high ', '-x', 'a b', '$(id)', 'x'.repeat(65), 'mé']) {
+    assert.equal(await createApp().refused({ cli: 'opencode', model: 'p/m', effort }),
+      '"effort" must be the name of one of the model\'s variants for opencode: letters, digits and . _ -, starting with a letter or a digit.', JSON.stringify(effort));
+  }
+});
+
+test('whether OpenCode has the names is said by the start itself, in its words', async () => {
+  // opencode-tools.js checks them with OpenCode's service, and open-terminal returns its sentence.
+  for (const sentence of ['OpenCode has no model named "p/nope" for this folder. Available: p/m.', OPENCODE_MODEL]) {
+    const app = createApp();
+    app.launchFails = () => sentence;
+    const result = await app.call('lead', 'start_session', { prompt: 'Do it', cli: 'opencode', model: 'p/nope' });
+    assert.deepEqual(result, { ok: false, error: sentence });
+    assert.deepEqual(app.saved, [], 'no squad, no link');
+  }
 });
 
 // What an agent writes. Whatever it is, the launcher gets `Task:\n` and then exactly this (R59): the real CLIs
@@ -1266,6 +1302,8 @@ test('stop_session says when it cannot be sure', async () => {
   assert.deepEqual(await stopWith(async (app) => { app.move('child', 'child-2'); app.open('child'); app.exit('child-2'); return { ok: false }; }),
     [{ ok: true, value: { stopped: true } }, 0], 'it is over, and its old id is another session\'s');
   assert.deepEqual(await stopWith(async (app) => { app.exit('child'); return { ok: false }; }), [{ ok: true, value: { stopped: true } }, 0]);
+  // OpenCode's agent runs in its service: its terminal closes anyway, and that says nothing about the agent.
+  assert.deepEqual(await stopWith(async (app) => { app.exit('child'); return { ok: false, unconfirmed: true, automations: 1 }; }), [unsure, 0]);
 });
 
 test('stop_session passes on the automations it is told about', async () => {
@@ -1277,6 +1315,25 @@ test('stop_session passes on the automations it is told about', async () => {
 });
 
 // --- wait_for_sessions ---
+
+test("wait_for_sessions: an OpenCode session is done once its service agrees too; an error of the service is never idle", async () => {
+  const app = createSquad();
+  app.live.get('child').runtime = 'opencode';
+  const answers = [];
+  app.agentState = id => (id === 'child' ? answers.shift() ?? Promise.resolve('unknown') : null);
+  answers.push(Promise.resolve('working'));
+  const wait = app.call('lead', 'wait_for_sessions', { sessionIds: ['child'] });
+  assert.equal(await settled(wait), false, 'its subagent works');
+  app.fireTimers();
+  assert.deepEqual(await wait, { ok: true, value: { done: [], pending: ['child'], timedOut: true } });
+  answers.push(Promise.resolve('waiting')); // a question of its subagent
+  assert.deepEqual((await app.call('lead', 'wait_for_sessions', { sessionIds: ['child'] })).value,
+    { done: [{ sessionId: 'child', state: 'waiting' }], pending: [], timedOut: false });
+  // Other CLIs are done as before, at once.
+  assert.deepEqual((await app.call('lead', 'wait_for_sessions', { sessionIds: ['child', 'sibling'] })).value,
+    { done: [{ sessionId: 'sibling', state: 'idle' }], pending: ['child'], timedOut: false });
+  assert.equal(app.timers.size, 0);
+});
 
 test('wait_for_sessions: a new session that works and stops is done', async () => {
   const app = createApp();

@@ -44,3 +44,20 @@ test('a blocked report asks for attention once, and the turn stops spinning', ()
   // A later block is a new one.
   assert.equal(applyStatusReport(session, { state: 'attention', message: 'Input needs response' })[0][1], 'Input needs response');
 });
+
+test("only a session's own status records count, and the TUI's idle one", () => {
+  const { isOwnStatusReport } = require('../cli-state');
+  const record = (state, id = null) => ({ state, id });
+  // The TUI's record sums up every session it has open: its work or question may be another session's.
+  assert.equal(isOwnStatusReport(record('busy'), 'ses_a'), false);
+  assert.equal(isOwnStatusReport(record('attention'), 'ses_a'), false);
+  // With nothing pending anywhere, this session is not working either.
+  assert.equal(isOwnStatusReport(record('idle'), 'ses_a'), true);
+  for (const state of ['busy', 'attention', 'idle']) {
+    assert.equal(isOwnStatusReport(record(state, 'ses_a'), 'ses_a'), true, state);
+    assert.equal(isOwnStatusReport(record(state, 'ses_b'), 'ses_a'), false, `${state} of another session`);
+    assert.equal(isOwnStatusReport(record(state, 'ses_a'), null), false, `${state}, before this session's id is known`);
+  }
+  assert.equal(isOwnStatusReport(record('idle'), null), true);
+  assert.equal(isOwnStatusReport(record('busy'), null), false);
+});

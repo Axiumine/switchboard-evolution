@@ -1,5 +1,6 @@
 // Switchboard's tools with a real OpenCode (design 5b; client-mcp report,
-// "Tests to write", point 10). Off unless asked:
+// "Tests to write", point 10), and what the app asks its service about a
+// session: its state, its stop and its model and effort (design 5c). Off unless asked:
 //   SWITCHBOARD_TEST_OPENCODE=1 node --test test/opencode-real.test.js
 // Run it in a throwaway Linux container without network (--network none),
 // never on a computer that has the user's OpenCode data: OpenCode 2 can
@@ -11,7 +12,10 @@
 //   - `script` (util-linux), which gives each TUI a terminal; the tests of the
 //     TUI are skipped without it;
 //   - /bin/sh, Node 22 or newer, and the app's node_modules (`ws`);
-//   - SWITCHBOARD_TEST_OPENCODE_SLOW=1 adds a call of 590 s (about 10 minutes).
+//   - SWITCHBOARD_TEST_OPENCODE_SLOW=1 adds a call of 590 s (about 10 minutes);
+//   - OpenCode's own component for shell commands, opencode-pty, working: the
+//     tests of states and stops run a command and fail at once, saying so,
+//     when OpenCode falls back to spawning the command itself.
 //
 // What it changes: only one temporary folder that it creates (under $TMPDIR),
 // with HOME, the XDG folders, the app's data folder and a Git repository in
@@ -77,11 +81,27 @@ function fill(schema, text) {
 async function startFakeModel(t) {
   const requests = [];
   const plans = new Map();
-  const model = { requests, plans, serverName: null, port: null }; // the name is the app's, once it is known
+  // The name is the app's, once it is known. `otherPlan` is for the sessions without a plan of their own (subagents).
+  const model = { requests, plans, serverName: null, port: null, otherPlan: 'call', command: 'sleep 120' };
   const toolCall = (body, sessionId) => {
     const tools = body.tools ?? [];
     const named = name => tools.find(tool => tool.function?.name === name);
-    const plan = plans.get(sessionId) ?? 'call';
+    const plan = plans.get(sessionId) ?? model.otherPlan;
+    if (plan === 'text') return null;
+    if (plan === 'question') {
+      // OpenCode's question tool: a form that waits for the user.
+      const tool = named('question');
+      if (!tool) return null;
+      return { name: 'question', args: { questions: [{ header: 'Pick', question: 'Which one?', multiple: false, options: [{ label: 'A', description: 'The first' }, { label: 'B', description: 'The second' }] }] } };
+    }
+    if (plan === 'shell') {
+      // OpenCode's own shell tool, which runs the command through opencode-pty.
+      const tool = named('bash') ?? named('shell');
+      if (!tool) return null;
+      const args = fill(tool.function.parameters, 'Wait');
+      args.command = model.command;
+      return { name: tool.function.name, args };
+    }
     if (plan === 'subagent') {
       // OpenCode 2.4.1 and 2.4.3 call it `subagent`, with `agent`, `description` and `prompt` (and `model`).
       const tool = named('subagent') ?? named('task');
@@ -147,7 +167,11 @@ function isolate(t, modelPort) {
         npm: '@ai-sdk/openai-compatible',
         name: 'Fake',
         options: { baseURL: `http://127.0.0.1:${modelPort}/v1`, apiKey: 'fake' },
-        models: { fake: { name: 'Fake', tool_call: true } },
+        // Each with its efforts (OpenCode's variants), for the model and effort of design 5c.
+        models: {
+          fake: { name: 'Fake', tool_call: true, variants: { low: {}, high: {} } },
+          fake2: { name: 'Fake 2', tool_call: true, variants: { quick: {}, deep: {} } },
+        },
       },
     },
   }, null, 2));
@@ -214,20 +238,69 @@ function appSide(world, { waitMs = 0 } = {}) {
   return { tools, calls, sessions, log, texts, refused };
 }
 
-/** Start a session as open-terminal does: plan, the command through the launch script in a terminal, then started. */
-function startTui(world, app, { key, folder = world.at('repo'), prompt = 'Task:\nDo it' }) {
+/**
+ * Start a session as open-terminal does: plan, the command through the launch
+ * script in a terminal, then started. `output` is what the terminal shows, OSC
+ * records included. `choice` is checkChoice's, for a chosen model or effort.
+ */
+function startTui(world, app, { key, folder = world.at('repo'), prompt = 'Task:\nDo it', options = {}, isNew = true, launchId = null, choice = null }) {
   const opencodeHarness = require('../harnesses').getHarness('opencode');
-  const launchId = opencodeHarness.newSessionId();
-  const decided = app.tools.plan({ launchId, projectPath: folder, isNew: true, options: {}, shell: '/bin/sh' });
-  assert.ok(decided.script, 'it starts through the script');
-  const args = opencodeHarness.buildLaunchArgs({ sessionId: launchId, isNew: true, options: { initialPrompt: prompt } });
+  launchId = launchId ?? opencodeHarness.newSessionId();
+  const decided = app.tools.plan({ launchId, projectPath: folder, isNew, options, shell: '/bin/sh', choice });
+  assert.ok(decided.script, `it starts through the script: ${decided.error ?? ''}`);
+  const args = opencodeHarness.buildLaunchArgs({ sessionId: launchId, isNew, options: { ...options, initialPrompt: prompt } });
   const command = app.tools.command(decided, { shell: '/bin/sh', binary: OPENCODE, args, customArgs: '', preLaunchCmd: '' });
-  const child = spawn(SCRIPT_CMD, ['-qfec', command, '/dev/null'], { cwd: folder, env: world.env, detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  const child = spawn(SCRIPT_CMD, ['-qfec', command, '/dev/null'], { cwd: folder, env: world.env, detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
   world.children.add(child);
-  const session = { projectPath: folder, runtime: 'opencode', exited: false, pty: {}, pendingLaunch: { tag: launchId } };
+  const output = { text: '' };
+  child.stdout.on('data', (chunk) => { output.text += chunk.toString('utf8'); });
+  const session = { projectPath: folder, runtime: 'opencode', exited: false, pty: {}, pendingLaunch: isNew ? { tag: launchId } : null };
   app.sessions.set(key, session);
   const prepared = app.tools.started(key, session, decided) ?? null;
-  return { key, launchId, child, session, decided, prepared };
+  return { key, launchId, child, session, decided, prepared, output };
+}
+
+/** End a TUI as a closed terminal does, and let the app know. */
+function endTui(world, app, launch) {
+  try { process.kill(-launch.child.pid, 'SIGHUP'); } catch {}
+  world.children.delete(launch.child);
+  launch.session.exited = true;
+  app.tools.exited(launch.session);
+}
+
+/** The service as the app reads it, for what the tests check besides the app. */
+function serviceOf(world) {
+  const { createOpencodeService } = require('../opencode-service');
+  return createOpencodeService({ stateHome: world.at('state'), log: { info() {} } });
+}
+
+/** The status records a TUI wrote, as the app reads them (cli-state.js, harnesses/opencode.js). */
+function recordsIn(text) {
+  const { takeStatusRecords } = require('../cli-state');
+  const opencodeHarness = require('../harnesses').getHarness('opencode');
+  return takeStatusRecords(text).reports.map(payload => opencodeHarness.parseStatusReport(payload)).filter(Boolean);
+}
+
+/**
+ * opencode-pty runs the shell commands: OpenCode says in its log when it is not
+ * there and spawns them itself ("process daemon unavailable; spawning shell
+ * command instead"), as it did in the parity report's sandbox.
+ */
+function assertPtyWorks(world) {
+  const logs = [];
+  const look = (dir) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const at = path.join(dir, entry.name);
+      if (entry.isDirectory()) look(at);
+      else if (entry.isFile() && entry.name.endsWith('.log')) logs.push(at);
+    }
+  };
+  for (const dir of [world.at('data', 'opencode'), world.at('state', 'opencode')]) look(dir);
+  assert.ok(logs.length > 0, "OpenCode's log was not found: the test cannot tell whether opencode-pty runs");
+  const text = logs.map(file => fs.readFileSync(file, 'utf8')).join('\n');
+  assert.equal(/process daemon unavailable/.test(text), false, 'the opencode-pty component did not run: OpenCode spawned the command itself');
 }
 
 const callsOf = (app, key) => app.calls.filter(call => call.callerId === key);
@@ -325,4 +398,106 @@ test('a call may last 590 s: OpenCode cuts at 600 s, and the tools wait 570 s at
   assert.ok(Date.now() - started >= 580_000);
   const result = JSON.stringify(model.requests.filter(request => request.sessionId === long.launchId).at(-1).body.messages.at(-1));
   assert.ok(result.includes('wait_for_sessions'), result.slice(0, 500));
+});
+
+// --- States, stops, model and effort (design 5c) ---
+
+test("states: each TUI's own records are its session's, and the service sees a question one waits for", { skip: skipTui, timeout: 240_000 }, async (t) => {
+  const model = await startFakeModel(t);
+  const world = isolate(t, model.port);
+  model.serverName = require('../opencode-tools').serverName(world.at('app-data'), world.env.HOME);
+  const app = appSide(world);
+  t.after(() => app.tools.close());
+  const quiet = startTui(world, app, { key: 'quiet' });
+  model.plans.set(quiet.launchId, 'text');
+  await until(async () => (await app.tools.state('quiet')) === 'idle', 'the first one done');
+  // The second asks the user a question: it waits for the answer.
+  const asking = startTui(world, app, { key: 'asking' });
+  model.plans.set(asking.launchId, 'question');
+  await until(async () => (await app.tools.state('asking')) === 'waiting', 'a question is asked', 120_000);
+  assert.equal(await app.tools.state('quiet'), 'idle', "another session's question is not this one's");
+  // What the first TUI showed meanwhile: whatever its summary said, none of its own records said it worked or waited.
+  const { isOwnStatusReport } = require('../cli-state');
+  const own = recordsIn(quiet.output.text).filter(report => isOwnStatusReport(report, quiet.launchId));
+  assert.equal(own.some(report => report.state === 'attention'), false, JSON.stringify(own));
+  t.diagnostic(`the first TUI's records: ${JSON.stringify(recordsIn(quiet.output.text).map(({ state, id }) => [state, id]))}`);
+  assert.equal(recordsIn(asking.output.text).some(report => report.id === asking.launchId && report.state === 'attention'), true,
+    'the second says it waits, with its id');
+  endTui(world, app, asking);
+});
+
+test('stop: a session and its subagent, which runs a command through opencode-pty, are stopped, and nothing is deleted', { skip: skipTui, timeout: 240_000 }, async (t) => {
+  const model = await startFakeModel(t);
+  const world = isolate(t, model.port);
+  model.serverName = require('../opencode-tools').serverName(world.at('app-data'), world.env.HOME);
+  const app = appSide(world);
+  t.after(() => app.tools.close());
+  const service = serviceOf(world);
+  // Every permission approved by the open TUI (--auto), so the subagent's command runs.
+  const main = startTui(world, app, { key: 'main', options: { dangerouslySkipPermissions: true } });
+  model.plans.set(main.launchId, 'subagent');
+  model.otherPlan = 'shell';
+  const opencodeHarness = require('../harnesses').getHarness('opencode');
+  const active = async () => Object.keys((await service.request('GET', '/api/session/active')).body?.data ?? {});
+  const childId = await until(async () => (await active()).find(id => id !== main.launchId && opencodeHarness.parentSessionId(id) === main.launchId),
+    'the subagent runs its command', 120_000);
+  await until(() => model.requests.some(request => request.sessionId === childId && JSON.stringify(request.body).includes(model.command)), 'its command was asked for');
+  await sleep(2000); // the command runs
+  assertPtyWorks(world);
+  const stopped = await app.tools.stop('main', main.session);
+  assert.equal(stopped.stopped, true, JSON.stringify(stopped));
+  assert.ok(stopped.automations === 'not checked' || Number.isInteger(stopped.automations), JSON.stringify(stopped));
+  const left = await active();
+  assert.equal(left.includes(main.launchId) || left.includes(childId), false, `still active: ${left}`);
+  for (const id of [main.launchId, childId]) assert.equal((await service.request('GET', `/api/session/${id}`)).status, 200, `${id} is still there`);
+  const sleeping = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout.split('\n').filter(line => line.trim() === model.command);
+  t.diagnostic(`the subagent's command after the stop: ${sleeping.length ? 'still running' : 'gone'}`);
+  endTui(world, app, main);
+});
+
+test('model and effort: a new session gets them in its one POST, a resumed one before its TUI opens, and wrong names are refused', { skip: skipTui, timeout: 240_000 }, async (t) => {
+  const model = await startFakeModel(t);
+  const world = isolate(t, model.port);
+  model.serverName = require('../opencode-tools').serverName(world.at('app-data'), world.env.HOME);
+  const app = appSide(world);
+  t.after(() => app.tools.close());
+  const service = serviceOf(world);
+  assert.equal(world.opencode(['service', 'start']).status, 0);
+  await until(async () => (await service.discover()).ok, 'the service');
+  const folder = world.at('repo');
+  const opencodeHarness = require('../harnesses').getHarness('opencode');
+  const check = (options, more = {}) => app.tools.checkChoice({ launchId: opencodeHarness.newSessionId(), projectPath: folder, isNew: true, options, shell: '/bin/sh', ...more });
+  assert.deepEqual(await check({ opencodeModel: 'fake/nope' }), { error: 'OpenCode has no model named "fake/nope" for this folder. Available: fake/fake, fake/fake2.' });
+  const wrongEffort = await check({ opencodeModel: 'fake/fake2', opencodeEffort: 'nope' });
+  assert.match(wrongEffort.error, /^The model "fake\/fake2" has no effort named "nope"\. Available: (quick, deep|deep, quick)\.$/);
+  // A new session: checked before its start, then created with them.
+  const options = { opencodeModel: 'fake/fake2', opencodeEffort: 'deep' };
+  const launchId = opencodeHarness.newSessionId();
+  const choice = await check(options, { launchId });
+  assert.deepEqual(choice, { model: 'fake/fake2', variant: 'deep', isChecked: true });
+  const created = startTui(world, app, { key: 'new', options, launchId, choice });
+  model.plans.set(launchId, 'text');
+  assert.deepEqual(await created.prepared, { ok: true });
+  await until(() => model.requests.some(request => request.sessionId === launchId), 'its first request', 90_000);
+  assert.equal(model.requests.find(request => request.sessionId === launchId).body.model, 'fake2');
+  const info = async id => (await service.request('GET', `/api/session/${id}`)).body?.data?.model;
+  assert.deepEqual(await info(launchId), { providerID: 'fake', id: 'fake2', variant: 'deep' });
+  await until(async () => (await app.tools.state('new')) === 'idle', 'its turn is over');
+  endTui(world, app, created);
+  // Resumed with an effort alone: its own model, set before the TUI opens.
+  const resumeChoice = await check({ opencodeEffort: 'quick' }, { launchId, isNew: false });
+  assert.deepEqual(resumeChoice, { model: 'fake/fake2', variant: 'quick', isChecked: true });
+  const resumed = startTui(world, app, { key: launchId, options: { opencodeEffort: 'quick' }, launchId, isNew: false, choice: resumeChoice });
+  assert.deepEqual(await resumed.prepared, { ok: true });
+  assert.deepEqual(await info(launchId), { providerID: 'fake', id: 'fake2', variant: 'quick' });
+  endTui(world, app, resumed);
+  // While it works, its model is not changed.
+  const busy = startTui(world, app, { key: 'busy', options: { dangerouslySkipPermissions: true } });
+  model.plans.set(busy.launchId, 'shell');
+  await until(async () => (await app.tools.state('busy')) === 'working', 'it works', 120_000);
+  assert.deepEqual(await check({ opencodeModel: 'fake/fake2' }, { launchId: busy.launchId, isNew: false }),
+    { error: 'Switchboard could not set the model for this OpenCode session, so it was not started.' });
+  assert.notEqual((await info(busy.launchId))?.id, 'fake2', 'its model is as it was');
+  await app.tools.stop('busy', busy.session);
+  endTui(world, app, busy);
 });

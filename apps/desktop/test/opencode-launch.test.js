@@ -473,7 +473,10 @@ function fakeTimers() {
 }
 
 /** What connect(stateHome) gives prepareOpencodeLaunch, recording each step in `steps`. */
-function fakeLink(steps, { support = 'yes', discovered = true, isReady = true, created = true, put = true, slow = {} } = {}) {
+function fakeLink(steps, {
+  support = 'yes', discovered = true, isReady = true, created = true, put = true, slow = {},
+  chosen = ({ model, variant }) => ({ ok: true, model: model ?? 'p/default', variant }), now = 'idle', modelSet = true,
+} = {}) {
   const later = async (what) => { if (slow[what]) await slow[what](); };
   return {
     service: {
@@ -483,6 +486,9 @@ function fakeLink(steps, { support = 'yes', discovered = true, isReady = true, c
     sessions: {
       async create(input) { steps.push(['POST', input]); await later('create'); return created ? { ok: true } : { ok: false, error: 'refused' }; },
       async setInstructions(id, folder, text) { steps.push(['PUT', id, folder, text]); await later('put'); return put ? { ok: true } : { ok: false, error: 'refused' }; },
+      async choose(input) { const { waitMs, signal, ...asked } = input; steps.push(['choose', asked]); return chosen(input); },
+      async state(id, folder) { steps.push(['state', id, folder]); return now; },
+      async setModel(id, folder, choice) { steps.push(['model', id, folder, choice]); return modelSet ? { ok: true } : { ok: false, error: 'not set' }; },
     },
     attach(folder) { steps.push(['attach', folder]); return `${folder}-real`; },
     async ready(folder) { steps.push(['ready?', folder]); await later('ready'); return isReady; },
@@ -530,9 +536,68 @@ test('a resumed session is not created: the instructions are written again, then
 });
 
 test('the model and the effort go in the one POST; without the tools there is no connection and no instructions', async () => {
-  const run = prepare({ input: { tools: false, model: 'p/m', variant: 'high', deadlineMs: 9500 } });
+  // Their names were checked with the service before the start (opencode-tools.js checkChoice).
+  const run = prepare({ input: { tools: false, model: 'p/m', variant: 'high', isChecked: true, deadlineMs: 9500 } });
   assert.deepEqual(await run.result, { ok: true });
   assert.deepEqual(run.steps, ['connect', 'discover', ['POST', { id: 'ses_a', directory: '/Users/demo/app-real', model: 'p/m', variant: 'high' }]]);
+});
+
+test('names that could not be checked before the start are checked before the session is created, and an effort alone gets its model', async () => {
+  const run = prepare({ input: { tools: false, model: 'p/m', variant: 'high', deadlineMs: 9500 } });
+  assert.deepEqual(await run.result, { ok: true });
+  assert.deepEqual(run.steps, ['connect', 'discover',
+    ['choose', { id: 'ses_a', directory: '/Users/demo/app-real', isNew: true, model: 'p/m', variant: 'high' }],
+    ['POST', { id: 'ses_a', directory: '/Users/demo/app-real', model: 'p/m', variant: 'high' }]]);
+  const alone = prepare({ input: { variant: 'high', deadlineMs: 9500 } });
+  assert.deepEqual(await alone.result, { ok: true });
+  assert.deepEqual(alone.steps.find(step => step[0] === 'POST')[1], { id: 'ses_a', directory: '/Users/demo/app-real', model: 'p/default', variant: 'high' });
+  assert.ok(alone.steps.findIndex(step => step[0] === 'choose') > alone.steps.findIndex(step => step[0] === 'ready?'), 'after the tools are ready');
+  // Neither: nothing is asked about the model, and a resumed session keeps its own.
+  for (const isNew of [true, false]) {
+    const plain = prepare({ input: { isNew } });
+    assert.deepEqual(await plain.result, { ok: true });
+    assert.deepEqual(plain.steps.filter(step => ['choose', 'state', 'model'].includes(step[0])), [], `new: ${isNew}`);
+  }
+});
+
+test('a wrong name gives the sentence for its caller, and nothing is created or changed', async () => {
+  const refusal = 'OpenCode has no model named "p/nope" for this folder. Available: p/m.';
+  for (const isNew of [true, false]) {
+    const run = prepare({ input: { isNew, model: 'p/nope', deadlineMs: 9500 }, link: { chosen: () => ({ ok: false, error: 'the model is not in the list', refusal }) } });
+    assert.deepEqual(await run.result, { ok: false, error: 'the model is not in the list', refusal }, `new: ${isNew}`);
+    assert.equal(run.steps.some(step => ['POST', 'model', 'PUT'].includes(step[0])), false);
+    assert.deepEqual(run.fs.writes, [], 'no ready');
+  }
+  const unlisted = prepare({ input: { model: 'p/m', deadlineMs: 9500 }, link: { chosen: () => ({ ok: false, error: 'the service did not list its models' }) } });
+  assert.deepEqual(await unlisted.result, { ok: false, error: 'the service did not list its models' }, 'no sentence when no name was wrong');
+});
+
+test('a resumed session gets its model before OpenCode opens it, and only while it is idle', async () => {
+  const run = prepare({ input: { isNew: false, variant: 'deep', deadlineMs: 9500 } });
+  assert.deepEqual(await run.result, { ok: true });
+  assert.deepEqual(run.steps.slice(-4), [
+    ['choose', { id: 'ses_a', directory: '/Users/demo/app-real', isNew: false, model: undefined, variant: 'deep' }],
+    ['state', 'ses_a', '/Users/demo/app-real'],
+    ['model', 'ses_a', '/Users/demo/app-real', { model: 'p/default', variant: 'deep' }],
+    ['PUT', 'ses_a', '/Users/demo/app-real', 'Instructions for /Users/demo/app-real'],
+  ]);
+  assert.deepEqual(run.fs.writes, [[READY, 0o600]]);
+  // Checked before the start: set as it was checked.
+  const checked = prepare({ input: { isNew: false, tools: false, model: 'p/m', variant: 'high', isChecked: true, deadlineMs: 9500 } });
+  assert.deepEqual(await checked.result, { ok: true });
+  assert.deepEqual(checked.steps, ['connect', 'discover', ['state', 'ses_a', '/Users/demo/app-real'], ['model', 'ses_a', '/Users/demo/app-real', { model: 'p/m', variant: 'high' }]]);
+  // At work, waiting for the user, or not known: it is not changed, and OpenCode does not open it.
+  for (const now of ['working', 'waiting', 'unknown']) {
+    const busy = prepare({ input: { isNew: false, model: 'p/m', deadlineMs: 9500 }, link: { now } });
+    const result = await busy.result;
+    assert.equal(result.ok, false, now);
+    assert.equal(result.refusal, undefined, now);
+    assert.equal(busy.steps.some(step => step[0] === 'model'), false, now);
+    assert.deepEqual(busy.fs.writes, [], now);
+  }
+  const unset = prepare({ input: { isNew: false, model: 'p/m', deadlineMs: 9500 }, link: { modelSet: false } });
+  assert.deepEqual(await unset.result, { ok: false, error: 'not set' });
+  assert.deepEqual(unset.fs.writes, []);
 });
 
 test('if any step fails, ready is never created', async () => {

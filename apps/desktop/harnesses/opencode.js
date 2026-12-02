@@ -488,7 +488,9 @@ function readEntriesSince(row, cursor = 0) {
 //
 // state is idle | working | blocked | clear, kind (when blocked) permission or
 // question, and title / msg are base64 UTF-8. `clear` drops a session's record
-// when it stops being pending, and the root's when the TUI quits.
+// when it stops being pending, and the root's when the TUI quits. The TUI's
+// tabs share a folder's sessions, so the root record can be about another
+// session: only a session's own records say what it does (main.js).
 
 const TITLE_RE = /^OC \| (.+)$/;
 
@@ -550,6 +552,17 @@ function parseStatusReport(payload) {
     title: decodeField(fields.title),
     message: decodeField(fields.msg) || fallback,
   };
+}
+
+/**
+ * The id OpenCode's TUI puts in a session's status records: the session's own
+ * when it is up to 32 letters, digits and _ . + -, else ses_ and 16 hex digits
+ * of its SHA-256. Null for no id.
+ */
+function statusId(sessionId) {
+  if (!sessionId || typeof sessionId !== 'string') return null;
+  if (/^[\w.+-]{1,32}$/.test(sessionId)) return sessionId;
+  return `ses_${require('crypto').createHash('sha256').update(sessionId).digest('hex').slice(0, 16)}`;
 }
 
 // --- Launch ---
@@ -626,8 +639,9 @@ const canFork = false;
 /**
  * Argv for the opencode binary. The project directory is the PTY's cwd, so it
  * is not repeated. Claude's and Codex's options (permission modes, extra
- * directories, model) have no OpenCode flag at the root and are ignored; the
- * model is chosen in OpenCode itself.
+ * directories, model) have no OpenCode flag at the root and are ignored.
+ * OpenCode's own model and effort have no flag either: the app sets them
+ * through OpenCode's service before the TUI opens the session (opencode-tools.js).
  */
 function buildLaunchArgs({ sessionId, isNew, options }) {
   const args = ['--session', String(sessionId)];
@@ -640,7 +654,7 @@ module.exports = {
   id, label, binary, folderPrefix, groupsByProject,
   buildLaunchArgs, newSessionId, needsIdDetection, readLaunchSignals, matchesLaunch, canFork,
   parentSessionId, sessionFolder,
-  parseTitleState, titleFromTerminal, classifyNotification, parseStatusReport,
+  parseTitleState, titleFromTerminal, classifyNotification, parseStatusReport, statusId,
   available, dataDir, dbPath, sessionsRoot, watchPaths, closeDb,
   listFolders, folderPath, folderForProject, deriveProjectPath,
   listTranscripts, sessionIdFromPath, transcriptPath,

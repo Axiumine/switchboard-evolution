@@ -20,10 +20,10 @@ const { readViewerEntriesSince, conversationTail, conversationBefore } = require
 const { createPromptImprover } = require('./prompt-improver');
 const { createPromptImproverWindows } = require('./prompt-improver-windows');
 const PromptImproverModel = require('./public/prompt-improver-model');
-const { markBusy, markIdle, applyStatusReport, takeStatusRecords } = require('./cli-state');
+const { markBusy, markIdle, applyStatusReport, isOwnStatusReport, takeStatusRecords } = require('./cli-state');
 const { createTerminalFanout } = require('./terminal-fanout');
 const { createSessionLauncher } = require('./remote-launch');
-const { createSessionControl, lastMessages } = require('./session-control');
+const { createSessionControl, lastMessages, STOP_NOT_CONFIRMED } = require('./session-control');
 const { createControlTokens } = require('./session-control-tokens');
 const { createMcpHttpServer, createRpcHandler } = require('./session-control-mcp');
 const { createOpencodeTools } = require('./opencode-tools');
@@ -2261,12 +2261,30 @@ ipcMain.handle('get-active-terminals', async () => {
 });
 
 // --- IPC: stop-session ---
+// The window's Stop and the stop_session tool. An OpenCode session's agent and
+// its subagents run in OpenCode's service, where closing the terminal does not
+// stop them: they are stopped there first (opencode-tools.js), and then the
+// terminal closes, as for any session, even when that stop is not confirmed.
 ipcMain.handle('stop-session', (_event, sessionId) => {
   const session = activeSessions.get(sessionId);
   if (!session || session.exited) return { ok: false, error: 'not running' };
   session.stopRequested = true;
-  session.pty.kill();
-  return { ok: true };
+  const stopping = session.runtime === 'opencode' ? opencodeTools.stop(sessionId, session) : null;
+  if (!stopping) {
+    session.pty.kill();
+    return { ok: true };
+  }
+  const closeTerminal = () => { if (!session.exited) session.pty.kill(); };
+  return stopping.then((agent) => {
+    closeTerminal();
+    if (!agent) return { ok: true };
+    if (agent.stopped) return { ok: true, automations: agent.automations };
+    return { ok: false, error: STOP_NOT_CONFIRMED, unconfirmed: true, automations: agent.automations };
+  }, (err) => {
+    log.error('[opencode] could not stop a session through its service', err);
+    closeTerminal();
+    return { ok: false, error: STOP_NOT_CONFIRMED, unconfirmed: true };
+  });
 });
 
 // --- IPC: RAM task manager ---
@@ -3304,6 +3322,8 @@ const sessionControl = createSessionControl({
   liveState: id => sessionStates(activeSessions).find(session => session.sessionId === id) || null,
   readTail: readLastMessages,
   stopSession: async id => getHandler('stop-session').fn(null, id),
+  // What OpenCode's service says a session does, for the waits (opencode-tools.js).
+  agentState: id => opencodeTools.state(id),
   settingsFor: effectiveSettings,
   isCliEnabled: cli => !disabledHarnessIds().has(cli),
   newId: () => require('crypto').randomUUID(),
@@ -3652,17 +3672,21 @@ function wireSessionPty(sessionId, session, harness) {
       if (busy !== null) sendTerminalBusy(session, currentId, busy);
     }
 
-    // OpenCode's status records (OSC 7501): one for the whole TUI, with no id,
-    // and one per session it has open; the TUI's own is the PTY's state. A
-    // record is sent only when it changes, so one cut by a chunk boundary
-    // would never come again: the unfinished end of a chunk is kept and read
-    // with the next one (only here, never sent twice to the terminal).
+    // OpenCode's status records (OSC 7501): one per session the TUI has open,
+    // its tabs share the folder's, and one with no id that sums them up. Only
+    // this session's own records say what it does, under the id OpenCode has
+    // for it (the one its launch chose, for a new one), and the summary's idle
+    // (isOwnStatusReport). A record is sent only when it changes, so one cut
+    // by a chunk boundary would never come again: the unfinished end of a
+    // chunk is kept and read with the next one (only here, never sent twice to
+    // the terminal).
     if (harness?.parseStatusReport && (session._statusCarry || data.includes('\x1b'))) {
       const { reports, rest } = takeStatusRecords((session._statusCarry || '') + data);
       session._statusCarry = rest;
+      const ownId = session.opencode ? session.opencode.openCodeId : (session.pendingLaunch?.tag || currentId);
       for (const payload of reports) {
         const report = harness.parseStatusReport(payload);
-        if (!report || report.id) continue;
+        if (!report || !isOwnStatusReport(report, harness.statusId(ownId))) continue;
         log.debug(`[OSC 7501] session=${currentId} state=${report.state} wasBusy=${!!session._cliBusy}`);
         for (const [channel, ...args] of applyStatusReport(session, report)) {
           if (channel === 'terminal-notification') log.info(`[OSC 7501] session=${currentId} → ATTENTION "${args[0]}"`);
@@ -4465,6 +4489,19 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         }
       }
 
+      // A model or effort chosen for OpenCode is checked with its service now,
+      // when one runs (opencode-tools.js checkChoice). For a session that
+      // another one asked for, the folder's OpenCode settings are checked first,
+      // before any request names the folder; the other checks come below.
+      let opencodeChoice = null;
+      if (harness.id === 'opencode' && (sessionOptions?.opencodeModel || sessionOptions?.opencodeEffort)) {
+        opencodeChoice = await opencodeTools.checkChoice({ launchId, projectPath, isNew: startFresh, options: sessionOptions, shell });
+        if (opencodeChoice?.error) {
+          undoLaunch();
+          return { ok: false, error: opencodeChoice.error };
+        }
+      }
+
       // Nothing may be awaited from here until the process starts.
       const reattached = reattachIfOpened();
       if (reattached) return reattached;
@@ -4483,7 +4520,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       // OpenCode gets them from the app once it has started; with them, or with
       // a model chosen, it starts through its launch script (opencode-tools.js).
       if (harness.id === 'opencode') {
-        opencodeLaunch = opencodeTools.plan({ launchId, projectPath, isNew: startFresh, options: sessionOptions, shell });
+        opencodeLaunch = opencodeTools.plan({ launchId, projectPath, isNew: startFresh, options: sessionOptions, shell, choice: opencodeChoice });
         if (opencodeLaunch.error) {
           undoLaunch();
           return { ok: false, error: opencodeLaunch.error };

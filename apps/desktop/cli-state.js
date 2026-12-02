@@ -47,6 +47,18 @@ function applyStatusReport(session, report) {
   return events;
 }
 
+/**
+ * Does a status record (OpenCode's OSC 7501) say what this session does? A
+ * record with an id is that session's: only `ownId`'s counts, and none while
+ * the id is not known. The TUI's own record, with no id, sums up every session
+ * it has open, so its work or its question may be another session's; only its
+ * idle counts, since then nothing is pending at all.
+ */
+function isOwnStatusReport(report, ownId) {
+  if (report.id) return !!ownId && report.id === ownId;
+  return report.state === 'idle';
+}
+
 const STATUS_OPEN = '\x1b]7501;';
 const STATUS_RECORD_RE = /\x1b\]7501;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 // A record is at most a few hundred bytes (title 192, message 2048): an
@@ -78,4 +90,4 @@ function takeStatusRecords(text) {
   return { reports, rest: rest.length > MAX_STATUS_CARRY ? '' : rest };
 }
 
-module.exports = { markBusy, markIdle, applyStatusReport, takeStatusRecords };
+module.exports = { markBusy, markIdle, applyStatusReport, isOwnStatusReport, takeStatusRecords };

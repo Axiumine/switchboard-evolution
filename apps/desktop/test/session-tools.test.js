@@ -2752,8 +2752,12 @@ inApp('a required OpenCode start (a model chosen) is refused before it starts wh
   const terminals = [];
   const { spawnSessionPty } = app.context;
   app.context.spawnSessionPty = (...args) => { terminals.push(spawnSessionPty(...args)); return terminals.at(-1); };
+  // An effort alone for a new session is for the folder's model, which no service gave before the start: refused at once.
+  const before2 = app.started.length;
+  assert.deepEqual(world.plain(await app.open('m-alone', { runtime: 'opencode', projectId: 'p1', opencodeEffort: 'high' })), { ok: false, error: NOT_STARTED });
+  assert.equal(app.started.length, before2, 'nothing started');
   tools.started = (...args) => { started(...args); return Promise.resolve({ ok: false, error: NOT_STARTED }); };
-  assert.deepEqual(world.plain(await app.open('m2', { runtime: 'opencode', projectId: 'p1', opencodeEffort: 'high' })), { ok: false, error: NOT_STARTED });
+  assert.deepEqual(world.plain(await app.open('m2', { runtime: 'opencode', projectId: 'p1', opencodeModel: 'p/m', opencodeEffort: 'high' })), { ok: false, error: NOT_STARTED });
   assert.ok(app.started.at(-1).args.at(-1).includes("' required "), 'the script waits for the model');
   const [terminal] = terminals;
   assert.equal(terminal.kills, 1, 'its process is ended');
@@ -2767,6 +2771,56 @@ inApp('a required OpenCode start (a model chosen) is refused before it starts wh
   assert.equal((await app.open('m3', { runtime: 'opencode', projectId: 'p1', opencodeModel: 'p/m' })).ok, true);
   assert.equal(db.getMeta('m3').projectId, 'p1', 'one that could be set is filed as usual');
   assert.ok(app.sessionOf('m3').opencode);
+  assert.deepEqual(app.errors, []);
+});
+
+inApp('a chosen OpenCode model is checked with its service before the start: a wrong name is refused, and nothing is started or left', async (world) => {
+  const { db, folders, fs, path } = world;
+  const app = await world.start();
+  const tools = app.read('opencodeTools');
+  const { checkChoice } = tools;
+  const sentence = 'OpenCode has no model named "p/nope" for this folder. Available: p/m.';
+  const asked = [];
+  tools.checkChoice = async (input) => { asked.push(world.plain(input)); return { error: sentence }; };
+  const launchDir = path.join(db.DATA_DIR, 'opencode-launch');
+  const launchFolders = () => (fs.existsSync(launchDir) ? fs.readdirSync(launchDir).filter(name => name !== 'opencode-launch.sh') : []);
+  const before = app.started.length;
+  const refused = await app.handlers['open-terminal'](null, 'm-wrong', folders.app, true, { runtime: 'opencode', projectId: 'p1', opencodeModel: 'p/nope' });
+  assert.deepEqual(world.plain(refused), { ok: false, error: sentence });
+  assert.equal(app.started.length, before, 'nothing started');
+  assert.deepEqual([app.activeSessions.has('m-wrong'), launchFolders(), db.getMeta('m-wrong')?.projectId ?? null], [false, [], null]);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0].launchId, /^ses_/, 'the id OpenCode will have');
+  assert.deepEqual([asked[0].projectPath, asked[0].isNew, asked[0].options.opencodeModel, asked[0].shell], [folders.app, true, 'p/nope', '/bin/sh']);
+
+  // Checked: plan gets what the service said, and the start waits for it.
+  tools.checkChoice = async (input) => { asked.push(world.plain(input)); return { model: 'p/m', variant: 'high', isChecked: true }; };
+  const { plan, started } = tools;
+  const planned = [];
+  tools.plan = (input) => { planned.push(world.plain(input)); return plan(input); };
+  tools.started = (...args) => { started(...args); return Promise.resolve({ ok: true }); };
+  assert.equal((await app.open('m-ok', { runtime: 'opencode', projectId: 'p1', opencodeEffort: 'high' })).ok, true);
+  assert.deepEqual(planned.at(-1).choice, { model: 'p/m', variant: 'high', isChecked: true });
+  assert.ok(app.started.at(-1).args.at(-1).includes("' required "));
+
+  // Without a model or an effort, nothing is asked, as before.
+  const count = asked.length;
+  assert.equal((await app.open('m-none', { runtime: 'opencode', projectId: 'p1' })).ok, true);
+  assert.equal(asked.length, count);
+  assert.equal(planned.at(-1).choice, null);
+
+  // A start by another session in a folder with OpenCode settings: R81's sentence, from the check before the start
+  // (opencode-tools.test.js: before any request names the folder), and nothing started.
+  tools.checkChoice = checkChoice;
+  fs.writeFileSync(path.join(folders.app, 'opencode.json'), '{}');
+  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
+  const startedBefore = app.started.length;
+  const r81 = await app.handlers['open-terminal'](null, 'm-r81', folders.app, true, { runtime: 'opencode', launch, opencodeModel: 'p/m' });
+  assert.deepEqual(world.plain(r81), { ok: false, error: `The folder ${folders.app} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.` });
+  assert.deepEqual([app.started.length, app.activeSessions.has('m-r81'), launchFolders().length], [startedBefore, false, 2], 'only the two that run');
+  fs.rmSync(path.join(folders.app, 'opencode.json'));
+  for (const id of ['m-ok', 'm-none']) await app.exit(id);
+  assert.deepEqual(launchFolders(), []);
   assert.deepEqual(app.errors, []);
 });
 

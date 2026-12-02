@@ -28,12 +28,15 @@ const TURNED_OFF = 'Starting sessions is turned off for this folder.';
 const NOT_IN_SQUAD = 'That session is not in your squad.';
 const NOT_YOURS_TO_STOP = 'You can only stop sessions you started, or that they started.';
 const STOP_NOT_CONFIRMED = 'Switchboard could not confirm that this session stopped.';
-const NO_OPENCODE_MODEL = 'Switchboard could not set the model for this OpenCode session, so it was not started.';
 const CODEX_RESTRICTED = 'Codex asks the user to open this folder as restricted, because the project has Codex settings. The session starts after the user answers.';
 const CANCELLED = 'The call was cancelled.';
 const FAILED = 'Switchboard could not complete this call.';
 
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\/@[\]-]{0,199}$/;
+// OpenCode's model is "provider/model", and its effort one of that model's
+// variants, which only its service lists (opencode-tools.js checks them there).
+const PROVIDER_MODEL = /^[^/]+\/.+$/;
+const VARIANT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 // Where each CLI's options keep the model and the effort, and its efforts.
 // The empty effort is the form's "Default": an agent leaves the effort out.
@@ -41,6 +44,7 @@ const effortNames = efforts => efforts.map(effort => effort.value).filter(Boolea
 const MODEL_OPTIONS = {
   claude: { model: 'model', effort: 'effort', efforts: effortNames(sessionConfig.CLAUDE_EFFORTS) },
   codex: { model: 'codexModel', effort: 'codexEffort', efforts: effortNames(sessionConfig.CODEX_EFFORTS) },
+  opencode: { model: 'opencodeModel', effort: 'opencodeEffort', efforts: null },
 };
 
 /** A call that ends with a sentence for the agent. Any other error is a bug: it is logged. */
@@ -74,13 +78,17 @@ function launchOptions(cli, settings, { model, effort }) {
   const options = sessionConfig.resolveOptions(cli, settings, {});
   if (model === undefined && effort === undefined) return options;
   const keys = MODEL_OPTIONS[cli];
-  if (!keys) refuse(NO_OPENCODE_MODEL);
   if (model !== undefined) {
     if (!MODEL_NAME.test(model)) refuse('"model" must be a model name: letters, digits and . _ : / @ [ ] -, starting with a letter or a digit.');
+    if (!keys.efforts && !PROVIDER_MODEL.test(model)) refuse(`"model" must be "provider/model" for ${cli}.`);
     options[keys.model] = model;
   }
   if (effort !== undefined) {
-    if (!keys.efforts.includes(effort)) refuse(`"effort" must be one of ${keys.efforts.join(', ')} for ${cli}.`);
+    if (!keys.efforts) {
+      if (!VARIANT_NAME.test(effort)) refuse(`"effort" must be the name of one of the model's variants for ${cli}: letters, digits and . _ -, starting with a letter or a digit.`);
+    } else if (!keys.efforts.includes(effort)) {
+      refuse(`"effort" must be one of ${keys.efforts.join(', ')} for ${cli}.`);
+    }
     options[keys.effort] = effort;
   }
   return options;
@@ -112,7 +120,12 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *   readTail(id, n)         resolves { messages: [{ role, text }] } with the
  *                           last `n` (lastMessages, below), none when there is no
  *                           transcript yet, or { error }
- *   stopSession(id)         resolves { ok: true, automations? } or { ok: false, error? }
+ *   stopSession(id)         resolves { ok: true, automations? } or { ok: false, error?, unconfirmed? }:
+ *                           `unconfirmed` when the agent may still run even if its
+ *                           terminal has closed (OpenCode's, in its service)
+ *   agentState(id)          what OpenCode's service says a live session does, for the
+ *                           waits: a promise of 'working', 'waiting', 'idle', 'unknown'
+ *                           or null, or null at once for a session it does not cover
  *   settingsFor(folder)     the settings that apply in a folder (effectiveSettings),
  *                           with agentSessions and its three limits
  *   isCliEnabled(cli)       whether a CLI ('claude', 'codex', 'opencode') is turned
@@ -133,10 +146,10 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *                           the start of the app
  */
 function createSessionControl({
-  launcher, db, projects, liveState, liveStates, readTail, stopSession, settingsFor, isCliEnabled, newId, log,
+  launcher, db, projects, liveState, liveStates, readTail, stopSession, agentState, settingsFor, isCliEnabled, newId, log,
   setTimer, clearTimer,
 }) {
-  const live = createLiveSessions({ liveState, setTimer, clearTimer });
+  const live = createLiveSessions({ liveState, agentState, setTimer, clearTimer });
 
   // --- Who may call ---
 
@@ -453,8 +466,8 @@ function createSessionControl({
     if (!live.isRunning(id)) return { stopped: true };
     const session = live.follow(id); // its id may change while it stops
     try {
-      const { ok, automations } = await tryToStop(id);
-      if (!ok && live.isRunning(session.id)) refuse(STOP_NOT_CONFIRMED);
+      const { ok, automations, unconfirmed } = await tryToStop(id);
+      if (!ok && (unconfirmed || live.isRunning(session.id))) refuse(STOP_NOT_CONFIRMED);
       return automations === undefined ? { stopped: true } : { stopped: true, automations };
     } finally {
       session.release();
@@ -617,4 +630,4 @@ function lastMessages(entries, n, cli) {
   return n > 0 ? messages.slice(-n).map(({ role, text }) => ({ role, text })) : [];
 }
 
-module.exports = { createSessionControl, lastMessages };
+module.exports = { createSessionControl, lastMessages, STOP_NOT_CONFIRMED };

@@ -164,3 +164,9 @@ test('start_session says what a session started by a session does not get, true 
     'If the result has a "note", it says what the new session waits for.',
   ].join(' '));
 });
+
+test("model and effort say how each CLI names them, OpenCode's too", () => {
+  const { model, effort } = properties('start_session');
+  assert.equal(model.description, 'The model, as the CLI names it; for OpenCode, "provider/model". If left out, the one in the folder\'s settings, or the CLI\'s own.');
+  assert.equal(effort.description, 'The reasoning effort: low, medium, high, xhigh or max; Codex also takes ultra. For OpenCode, one of the model\'s variants. If left out, the one in the folder\'s settings, or the CLI\'s own.');
+});

@@ -1,8 +1,10 @@
-// Switchboard's tools for OpenCode sessions, as the app runs them (design 5b).
-// main.js only calls this: open-terminal (plan, command, discard, started),
-// the sessions herdr-core kept (adopted), their ends (exited), their new ids
-// (rekey), their moves (checkMoves), the settings (settingsChanged) and the
-// quit (close). The parts are in opencode-service.js, opencode-mcp-host.js,
+// Switchboard's tools for OpenCode sessions, as the app runs them (design 5b),
+// and what the app asks OpenCode's service about them (5c). main.js only calls
+// this: open-terminal (checkChoice, plan, command, discard, started), the
+// sessions herdr-core kept (adopted), their ends (exited), their new ids
+// (rekey), their moves (checkMoves), the settings (settingsChanged), the Stop
+// of a session (stop), what a session does for the waits (state) and the quit
+// (close). The parts are in opencode-service.js, opencode-mcp-host.js,
 // opencode-caller.js, opencode-sessions.js and opencode-launch.js.
 //
 // Each OpenCode session that is open in the app has `session.opencode`:
@@ -17,6 +19,10 @@
 //   isProtected   another session started it: its folder is checked again right
 //                 before the app's first request that names it (recheck)
 //   refused       the sentence, when that check found OpenCode settings
+//   usesModel     a model or effort was chosen for this start
+// Only for a session with the tools, or a chosen model, does the app ask the
+// service what it does and stop it there (usesService); any other is shown and
+// stopped by its terminal alone, as before.
 // The database also records which sessions have the app's instructions
 // (`texts`, db.js opencodeText), over restarts: only those are ever asked to
 // drop them. The service is never contacted for a session that has no record
@@ -74,12 +80,15 @@ function instructionsFor(name) {
  *   refuse(key, session, sentence)  end a session that another one started, whose folder
  *                         has OpenCode settings at the second check, after its start is over
  *   checkFolder(folder)   that check (protected-launch.js): its sentence, or null
+ *   hasRegistration(stateHome)  whether a service is registered there at all: without
+ *                         one, a TUI runs its own server, which ends with it
  */
 function createOpencodeTools({
   dataDir, home, env = process.env, platform = process.platform, harness, handleRpc, checkCaller, settingsFor, sessions, emit,
   texts, log, refuse, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
   makeService = createOpencodeService, makeHost = createOpencodeMcpHost, prepare = prepareOpencodeLaunch,
   checkFolder = folder => opencodeSettingsError({ folder, fs, paths: path }),
+  hasRegistration = stateHome => fs.existsSync(path.join(stateHome, 'opencode', 'service.json')),
 }) {
   const name = serverName(dataDir, home);
   const launchDir = path.join(dataDir, 'opencode-launch');
@@ -124,7 +133,7 @@ function createOpencodeTools({
     if (!link) {
       const service = makeService({ stateHome, log });
       const host = makeHost({ service, handleRpc, callerOf: resolveCaller, name, WebSocket, realpath, timers, log });
-      link = { service, sessions: createOpencodeSessions({ service }), host, isTold: false };
+      link = { service, sessions: createOpencodeSessions({ service, timers }), host, isTold: false };
       links.set(stateHome, link);
     }
     return link;
@@ -244,11 +253,12 @@ function createOpencodeTools({
     letGo(own);
   }
 
-  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32', isProtected = false } = {}) {
+  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32', isProtected = false, usesModel = false } = {}) {
     holders += 1;
     return {
       openCodeId, key, holder: `opencode-${holders}`, stateHome, folders: [], tools: false, hasText: false,
       launchFolder, canHaveTools, isMoving: false, isTooOld: false, ended: new AbortController(), isProtected, refused: null, isChecked: false,
+      usesModel,
     };
   }
 
@@ -279,21 +289,56 @@ function createOpencodeTools({
 
   // --- The launch ---
 
+  const chosenIn = options => ({ model: options?.opencodeModel || undefined, variant: options?.opencodeEffort || undefined });
+
+  /**
+   * The model and effort chosen for a start, checked with the service before
+   * the process starts, when one runs: null when none was chosen (nothing is
+   * asked), { error } to refuse the start with, or { model, variant,
+   * isChecked } for plan. An effort alone gets the session's model, or the
+   * folder's for a new one. When the service cannot answer yet, the
+   * preparation checks them (isChecked false). A resumed session must be idle.
+   * A session that another one asked for is refused first for its folder's
+   * OpenCode settings, before any request names the folder.
+   */
+  async function checkChoice({ launchId, projectPath, isNew, options, shell }) {
+    const { model, variant } = chosenIn(options);
+    if (!model && !variant) return null;
+    const unchecked = { model, variant, isChecked: false };
+    if (!canUseScript({ shell, platform, customArgs: options?.customArgs })) return unchecked; // plan refuses it
+    if (options?.launch) {
+      const refused = checkFolder(projectPath);
+      if (refused) return { error: refused };
+    }
+    const link = linkFor(defaultStateHome);
+    if (!(await link.service.discover()).ok) return unchecked;
+    const directory = realOrNull(projectPath) ?? projectPath;
+    const chosen = await link.sessions.choose({ id: launchId, directory, isNew, model, variant });
+    if (!chosen.ok) return chosen.refusal ? { error: chosen.refusal } : unchecked;
+    if (!isNew && await link.sessions.state(launchId, directory) !== 'idle') return { error: NOT_STARTED };
+    return { model: chosen.model, variant: chosen.variant, isChecked: true };
+  }
+
   /**
    * How an OpenCode session starts, decided right before its process: { error }
    * when it must not start, or the plan for command and started. Only a session
    * with the tools, or with a model or effort, starts through the script.
+   * `choice` is checkChoice's.
    */
-  function plan({ launchId, projectPath, isNew, options, shell }) {
-    const model = options?.opencodeModel || undefined;
-    const variant = options?.opencodeEffort || undefined;
-    const mode = model || variant ? 'required' : 'optional';
+  function plan({ launchId, projectPath, isNew, options, shell, choice = null }) {
+    const asked = chosenIn(options);
+    const mode = asked.model || asked.variant ? 'required' : 'optional';
+    const { model, variant } = choice?.isChecked ? choice : asked;
     const canHaveTools = platform !== 'win32' && !runsOwnServer(options?.customArgs);
     const tools = canHaveTools && !!settingsFor(projectPath).agentSessions;
     // Only main.js sets `launch`, for a session that another one asked for.
     const isProtected = !!options?.launch;
-    const decided = { openCodeId: launchId, isNew, tools, canHaveTools, mode, model, variant, script: null, launchFolder: null, isProtected };
+    const decided = {
+      openCodeId: launchId, isNew, tools, canHaveTools, mode, model, variant, isChecked: !!choice?.isChecked, script: null, launchFolder: null, isProtected,
+    };
     if (!tools && mode === 'optional') return decided;
+    // An effort alone is for a model: a new session's would be the folder's, which the service did not give.
+    if (mode === 'required' && isNew && !model) return { error: NOT_STARTED };
     if (!canUseScript({ shell, platform, customArgs: options?.customArgs })) return mode === 'required' ? { error: NOT_STARTED } : decided;
     try {
       return { ...decided, script: ensureWrapper(launchDir), launchFolder: createLaunchFolder(launchDir) };
@@ -322,6 +367,10 @@ function createOpencodeTools({
       service: link.service,
       sessions: {
         create: input => (recheck(session, own) ? { ok: false, error: own.refused } : link.sessions.create(input)),
+        // The list of models names the folder: without the tools, it is the first request that does.
+        choose: input => (recheck(session, own) ? { ok: false, error: own.refused } : link.sessions.choose(input)),
+        state: (id, folder) => link.sessions.state(id, folder),
+        setModel: (id, folder, choice) => link.sessions.setModel(id, folder, choice),
         async setInstructions(openCodeId, folder, text) {
           const written = await setText(link, openCodeId, folder, text);
           own.hasText = written.ok;
@@ -342,7 +391,9 @@ function createOpencodeTools({
    * without the script that recheck refuses at once; null for any other.
    */
   function started(key, session, decided) {
-    const own = makeOwn(key, decided.openCodeId, { launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools, isProtected: decided.isProtected });
+    const own = makeOwn(key, decided.openCodeId, {
+      launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools, isProtected: decided.isProtected, usesModel: decided.mode === 'required',
+    });
     session.opencode = own;
     if (decided.tools) giveTools(own);
     else if (!decided.isNew && decided.canHaveTools && hasRecordedText(decided.openCodeId)) takeAwayOldText(session, own);
@@ -355,7 +406,7 @@ function createOpencodeTools({
     }
     const done = prepare({
       launchFolder: decided.launchFolder, openCodeId: decided.openCodeId, directory: session.projectPath,
-      isNew: decided.isNew, tools: decided.tools, model: decided.model, variant: decided.variant,
+      isNew: decided.isNew, tools: decided.tools, model: decided.model, variant: decided.variant, isChecked: decided.isChecked,
       deadlineMs: decided.mode === 'required' ? REQUIRED_DEADLINE_MS : OPTIONAL_DEADLINE_MS, signal: own.ended.signal,
     }, { timers, realpath, connect: stateHome => connectFor(session, own, stateHome) }).then((result) => {
       if (own.refused) {
@@ -368,9 +419,56 @@ function createOpencodeTools({
       // An optional start goes on without the guarantee: the tools, and the text of a
       // resumed session, can still come at a later step. Not where they cannot work.
       if (decided.mode === 'optional' && decided.tools && session.opencode === own && !own.isTooOld) attachLater(session, own);
-      return { ok: false, error: NOT_STARTED };
+      // A name the service does not have is said as it is; any other failure as the design says.
+      return { ok: false, error: result.refusal || NOT_STARTED };
     });
     return decided.mode === 'required' ? done : null;
+  }
+
+  // --- What a session does, and its stop (design 5c) ---
+
+  /** Does the app ask the service about this session? Only with the tools or a chosen model, and where they can work. */
+  const usesService = own => !!own && own.canHaveTools && !own.isTooOld && !own.refused && (own.tools || own.usesModel);
+  const folderOf = session => realOrNull(session.projectPath) ?? session.projectPath;
+
+  /** Does the app ask the service about this session now? Not without a service registered: the TUI then runs its own. */
+  const asksService = own => usesService(own) && hasRegistration(own.stateHome);
+
+  /** An answer the service could not give, when its registration went meanwhile. */
+  async function withoutService(link, answer) {
+    return (await link.service.discover()).reason === 'missing' ? null : answer;
+  }
+
+  /**
+   * What an open session does, by the id the app has for it now, its subagents
+   * included: a promise of 'working', 'waiting', 'idle' or 'unknown' (an error
+   * of the service, never idle), or of null when no service is registered.
+   * Null at once for a session the app does not ask the service about.
+   */
+  function state(id) {
+    const session = sessionWith(id);
+    const own = session?.opencode;
+    if (!asksService(own)) return null;
+    const link = linkFor(own.stateHome);
+    return link.sessions.state(own.openCodeId, folderOf(session))
+      .then(now => (now === 'unknown' ? withoutService(link, now) : now));
+  }
+
+  /**
+   * Stop a session's agent and its subagents in the service, before its
+   * terminal closes: closing the TUI does not stop them. A promise of
+   * { stopped, automations } (opencode-sessions.js), or of null when no service
+   * is registered; null at once for a session the app does not ask the service
+   * about, whose terminal alone stops it, as before. Another session of the
+   * app, one started with start_session, is never stopped with it.
+   */
+  function stop(key, session) {
+    const own = session?.opencode;
+    if (!asksService(own)) return null;
+    const link = linkFor(own.stateHome);
+    const spare = id => [...sessions.values()].some(other => other !== session && isOpen(other) && other.opencode?.openCodeId === id);
+    return link.sessions.stop(own.openCodeId, folderOf(session), { spare })
+      .then(result => (result.stopped ? result : withoutService(link, result)));
   }
 
   // --- Afterwards ---
@@ -467,7 +565,9 @@ function createOpencodeTools({
     for (const link of links.values()) link.host.close();
   }
 
-  return { plan, command, discard, started, adopted, exited, rekey, settingsChanged, checkMoves, removeOldLaunches, close };
+  return {
+    checkChoice, plan, command, discard, started, adopted, exited, rekey, settingsChanged, checkMoves, removeOldLaunches, close, state, stop,
+  };
 }
 
 module.exports = { createOpencodeTools, serverName, instructionsFor, NOT_STARTED, NEED_VERSION };

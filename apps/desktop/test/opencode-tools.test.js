@@ -45,7 +45,7 @@ function fakeTimers() {
 const liveSession = (projectPath = APP, extra = {}) => ({ projectPath, runtime: 'opencode', exited: false, pty: { relabel(labels) { this.labels = { ...this.labels, ...labels }; } }, ...extra });
 
 /** `texts` has the OpenCode ids whose text the app wrote, as the database keeps them (db.js opencodeText). */
-function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', folders = {}, discovered = () => true, texts = new Set() } = {}) {
+function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', folders = {}, discovered = () => true, texts = new Set(), answer = null } = {}) {
   const dataDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-tools-')));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const events = [];
@@ -61,6 +61,7 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
   const refused = []; // what open-terminal's caller is no longer there to hear: (key, session, sentence)
   const tools = createOpencodeTools({
     dataDir, home: HOME, env: {}, platform, timers, log, refuse: (...args) => refused.push(args),
+    hasRegistration: () => discovered(),
     texts: { has: id => texts.has(id), set: (id, written) => (written ? texts.add(id) : texts.delete(id)) },
     harness: () => ({
       parentSessionId: id => ({ ses_child: 'ses_a' }[id] ?? null),
@@ -78,7 +79,10 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
         discoveries: 0,
         async discover() { service.discoveries += 1; return discovered() ? { ok: true, id: 'svc' } : { ok: false, reason: 'missing' }; },
         async supportsClientMcp() { return support; },
-        async request(method, apiPath, { directory, body } = {}) { record.push([method, apiPath, directory, body?.value ?? null]); return { status: 204, body: null }; },
+        async request(method, apiPath, { directory, body } = {}) {
+          record.push([method, apiPath, directory, body?.value ?? null]);
+          return answer?.(method, apiPath, { directory, body }) ?? { status: 204, body: null };
+        },
       };
       services.push(service);
       return service;
@@ -106,8 +110,8 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
 }
 
 /** What open-terminal does for an OpenCode session: plan, start, then register it. */
-function launch(made, { key = 'temp-1', launchId = 'ses_new', projectPath = APP, isNew = true, options = {}, shell = '/bin/zsh' } = {}) {
-  const plan = made.tools.plan({ launchId, projectPath, isNew, options, shell });
+function launch(made, { key = 'temp-1', launchId = 'ses_new', projectPath = APP, isNew = true, options = {}, shell = '/bin/zsh', choice } = {}) {
+  const plan = made.tools.plan({ launchId, projectPath, isNew, options, shell, choice });
   if (plan.error) return { plan };
   // As open-terminal has it: a new session waits for OpenCode's row.
   const session = liveSession(projectPath, { pendingLaunch: isNew ? { tag: launchId } : null });
@@ -177,7 +181,7 @@ test('at the launch the id is tracked at once, before any re-key, and the prepar
   const [{ input, deps }] = made.prepared;
   assert.deepEqual({ ...input, signal: undefined }, {
     launchFolder: plan.launchFolder, openCodeId: 'ses_new', directory: APP, isNew: true, tools: true,
-    model: undefined, variant: undefined, deadlineMs: 2500, signal: undefined,
+    model: undefined, variant: undefined, isChecked: false, deadlineMs: 2500, signal: undefined,
   });
   // The call of a session that OpenCode knows by its chosen id, while the app still has it under its temporary key.
   const link = deps.connect('/Users/demo/.local/state');
@@ -588,4 +592,213 @@ test('a session that no session started is not checked: it starts as it always d
   made.prepared[0].finish({ ok: true });
   await settle();
   assert.deepEqual([made.record, made.refused, session.opencode.tools], [[['retain', folder]], [], true]);
+});
+
+// --- Model and effort, states and stops (design 5c) ---
+
+const modelInfo = (providerID, id, variants = []) => ({
+  id, modelID: id, providerID, name: id, variants: variants.map(variant => ({ id: variant })), status: 'active', enabled: true,
+});
+
+/** OpenCode's answers, in the shapes of opencode-sessions.test.js, over `world`, which changes as OpenCode would. */
+function opencodeAnswers(world) {
+  return (method, apiPath, { directory }) => {
+    const url = new URL(apiPath, 'http://service');
+    const at = url.pathname;
+    let match;
+    if (world.down) return { status: 0, body: null };
+    if (method === 'GET' && at === '/api/model') return { status: 200, body: { location: { directory }, data: world.models } };
+    if (method === 'GET' && at === '/api/model/default') return { status: 200, body: { location: { directory }, data: world.models[0] ?? null } };
+    if (method === 'GET' && at === '/api/session/active') {
+      return { status: 200, body: { data: Object.fromEntries([...world.active].map(id => [id, { type: 'running' }])) } };
+    }
+    if (method === 'GET' && at === '/api/session') {
+      const parentID = url.searchParams.get('parentID');
+      return { status: 200, body: { data: Object.entries(world.parents).filter(([, parent]) => parent === parentID).map(([id]) => ({ id, parentID })), cursor: {} } };
+    }
+    if ((match = /^\/api\/session\/(ses_\w+)\/interrupt$/.exec(at)) && method === 'POST') {
+      return { status: 200, body: { interrupted: world.active.delete(match[1]) } };
+    }
+    if (method === 'GET' && (at === '/api/permission/request' || at === '/api/form')) return { status: 200, body: { location: { directory }, data: [] } };
+    if (method === 'GET' && at === '/api/experimental/automation') return { status: 200, body: { data: world.automations } };
+    return { status: 404, body: null };
+  };
+}
+
+const openCodeWorld = (more = {}) => ({
+  models: [modelInfo('fake', 'fake', ['low', 'high']), modelInfo('fake', 'fake2', ['deep'])], active: new Set(), parents: {}, automations: [], ...more,
+});
+
+/** A promise's value, with the fake time moving meanwhile. */
+async function meanwhile(made, promise, ms = 60_000) {
+  await made.timers.advance(ms);
+  return promise;
+}
+
+test('a chosen model or effort is checked with the service before the start, when it runs; nothing is asked without one', async (t) => {
+  const made = makeTools(t, { answer: opencodeAnswers(openCodeWorld()) });
+  const check = (options, more = {}) => meanwhile(made, made.tools.checkChoice({ launchId: 'ses_new', projectPath: APP, isNew: true, options, shell: '/bin/zsh', ...more }));
+  assert.equal(await check({}), null);
+  assert.equal(await check({ opencodeModel: '', opencodeEffort: '' }), null);
+  assert.deepEqual([made.services, made.record], [[], []], 'no service, no request');
+  assert.deepEqual(await check({ opencodeModel: 'fake/fake2', opencodeEffort: 'deep' }), { model: 'fake/fake2', variant: 'deep', isChecked: true });
+  assert.deepEqual(await check({ opencodeEffort: 'high' }), { model: 'fake/fake', variant: 'high', isChecked: true }, "an effort alone: the folder's model");
+  assert.deepEqual(await check({ opencodeModel: 'fake/nope' }), { error: 'OpenCode has no model named "fake/nope" for this folder. Available: fake/fake, fake/fake2.' });
+  assert.deepEqual(await check({ opencodeModel: 'fake/fake', opencodeEffort: 'max' }), { error: 'The model "fake/fake" has no effort named "max". Available: low, high.' });
+  assert.deepEqual(made.record.filter(([method]) => method !== 'GET'), [], 'nothing is created or changed');
+  assert.deepEqual([...new Set(made.record.map(([, apiPath, directory]) => `${apiPath} ${directory}`))].sort(),
+    [`/api/model ${APP}`, `/api/model/default ${APP}`], 'only the lists, for the folder');
+  assert.equal(made.services[0].stateHome, path.join(HOME, '.local', 'state'), "the app's own idea of where the service is");
+});
+
+test('without a service before the start, the names wait for it; an effort alone for a new session is then refused before it starts', async (t) => {
+  const made = makeTools(t, { discovered: () => false });
+  const check = (options, more = {}) => made.tools.checkChoice({ launchId: 'ses_new', projectPath: APP, isNew: true, options, shell: '/bin/zsh', ...more });
+  const model = await check({ opencodeModel: 'p/m' });
+  assert.deepEqual(model, { model: 'p/m', variant: undefined, isChecked: false });
+  assert.deepEqual(made.record, [], 'only the registration was looked for');
+  const planned = launch(made, { options: { opencodeModel: 'p/m' }, choice: model });
+  assert.deepEqual([planned.plan.mode, planned.plan.model, planned.plan.isChecked], ['required', 'p/m', false]);
+  assert.equal(made.prepared.at(-1).input.isChecked, false, 'the preparation checks them');
+  const alone = await check({ opencodeEffort: 'high' });
+  assert.deepEqual(alone, { model: undefined, variant: 'high', isChecked: false });
+  const launchDir = path.join(made.dataDir, 'opencode-launch');
+  const before = fs.readdirSync(launchDir).length;
+  assert.deepEqual(made.tools.plan({ launchId: 'ses_e', projectPath: APP, isNew: true, options: { opencodeEffort: 'high' }, shell: '/bin/zsh', choice: alone }), { error: NOT_STARTED });
+  assert.equal(fs.readdirSync(launchDir).length, before, 'nothing is made');
+  // A resumed session has a model of its own: the preparation reads it.
+  const resumed = await check({ opencodeEffort: 'high' }, { launchId: 'ses_old', isNew: false });
+  assert.equal(made.tools.plan({ launchId: 'ses_old', projectPath: APP, isNew: false, options: { opencodeEffort: 'high' }, shell: '/bin/zsh', choice: resumed }).mode, 'required');
+  // Where the script cannot be used, nothing is asked: plan refuses it.
+  for (const [platform, shell, customArgs] of [['win32', 'C:\\x\\powershell.exe', ''], ['darwin', '/opt/none/fish', ''], ['darwin', '/bin/zsh', '--standalone']]) {
+    const nowhere = makeTools(t, { platform, answer: opencodeAnswers(openCodeWorld()) });
+    const result = await nowhere.tools.checkChoice({ launchId: 'ses_new', projectPath: APP, isNew: true, options: { opencodeModel: 'fake/fake', customArgs }, shell });
+    assert.deepEqual([result, nowhere.services], [{ model: 'fake/fake', variant: undefined, isChecked: false }, []], shell);
+  }
+});
+
+test('plan takes what was checked: the preparation does not check again, and an effort alone gets the folder\'s model', async (t) => {
+  const made = makeTools(t);
+  const choice = { model: 'fake/fake', variant: 'high', isChecked: true };
+  const { plan } = launch(made, { options: { opencodeEffort: 'high' }, choice });
+  assert.deepEqual([plan.mode, plan.model, plan.variant, plan.isChecked], ['required', 'fake/fake', 'high', true]);
+  const { input } = made.prepared[0];
+  assert.deepEqual([input.model, input.variant, input.isChecked, input.deadlineMs], ['fake/fake', 'high', true, 9500]);
+});
+
+test('a resumed session at work is not changed: refused before it starts', async (t) => {
+  const world = openCodeWorld({ active: new Set(['ses_kid']), parents: { ses_kid: 'ses_old' } });
+  const made = makeTools(t, { answer: opencodeAnswers(world) });
+  const check = () => meanwhile(made, made.tools.checkChoice({ launchId: 'ses_old', projectPath: APP, isNew: false, options: { opencodeModel: 'fake/fake' }, shell: '/bin/zsh' }));
+  assert.deepEqual(await check(), { error: NOT_STARTED }, 'its subagent works');
+  world.active.clear();
+  assert.deepEqual(await check(), { model: 'fake/fake', variant: undefined, isChecked: true });
+  assert.deepEqual(made.record.filter(([method]) => method !== 'GET'), []);
+});
+
+test('a session that another one asks for is refused for its folder first, before any request names it', async (t) => {
+  const folder = projectFolder(t);
+  fs.writeFileSync(path.join(folder, 'opencode.json'), '{}');
+  const made = makeTools(t, { answer: opencodeAnswers(openCodeWorld()) });
+  const result = await made.tools.checkChoice({ launchId: 'ses_new', projectPath: folder, isNew: true, options: { ...BY_A_SESSION, opencodeModel: 'fake/fake' }, shell: '/bin/zsh' });
+  assert.deepEqual([result, made.services, made.record], [{ error: SETTINGS(folder) }, [], []]);
+  // During the preparation, the list of models is the first request that names the folder: it is checked again before it.
+  const later = makeTools(t, { settings: { [folder]: false }, answer: opencodeAnswers(openCodeWorld()) });
+  fs.rmSync(path.join(folder, 'opencode.json'));
+  const { waited } = launch(later, { projectPath: folder, options: { ...BY_A_SESSION, opencodeModel: 'fake/fake' } });
+  fs.writeFileSync(path.join(folder, 'opencode.json'), '{}');
+  const chosen = await later.prepared[0].deps.connect('/Users/demo/.local/state').sessions.choose({ id: 'ses_new', directory: folder, isNew: true, model: 'fake/fake' });
+  assert.deepEqual(chosen, { ok: false, error: SETTINGS(folder) });
+  later.prepared[0].finish({ ok: false, error: chosen.error });
+  assert.deepEqual(await waited, { ok: false, error: SETTINGS(folder) });
+  assert.deepEqual(later.record, []);
+});
+
+test('a wrong name found during the preparation reaches the caller in its own words; any other failure as the design says', async (t) => {
+  const made = makeTools(t);
+  const refusal = 'OpenCode has no model named "p/nope" for this folder. Available: p/m.';
+  const first = launch(made, { options: { opencodeModel: 'p/nope' } });
+  made.prepared[0].finish({ ok: false, error: 'the model is not in the list', refusal });
+  assert.deepEqual(await first.waited, { ok: false, error: refusal });
+  const second = launch(made, { key: 'temp-2', launchId: 'ses_two', options: { opencodeModel: 'p/m' } });
+  made.prepared[1].finish({ ok: false, error: 'the session is working' });
+  assert.deepEqual(await second.waited, { ok: false, error: NOT_STARTED });
+});
+
+test('stop goes through the service for a session with the tools or a chosen model, the deepest subagent first', async (t) => {
+  const world = openCodeWorld({
+    active: new Set(['ses_new', 'ses_kid', 'ses_other']), parents: { ses_kid: 'ses_new' },
+    automations: [{ id: 'aut_1', sessionID: 'ses_kid', status: 'active' }, { id: 'aut_2', sessionID: 'ses_other', status: 'active' }],
+  });
+  const made = makeTools(t, { answer: opencodeAnswers(world) });
+  const { session } = launch(made);
+  const stopping = made.tools.stop('temp-1', session);
+  assert.ok(stopping instanceof Promise);
+  assert.deepEqual(await meanwhile(made, stopping), { stopped: true, automations: 1 });
+  assert.deepEqual([...world.active], ['ses_other']);
+  assert.deepEqual(made.record.filter(([method]) => method === 'POST').map(([, apiPath]) => apiPath),
+    ['/api/session/ses_kid/interrupt', '/api/session/ses_new/interrupt']);
+  // The tools off, but a model chosen: through the service too.
+  const chosen = makeTools(t, { settings: { [APP]: false }, answer: opencodeAnswers(openCodeWorld({ active: new Set(['ses_new']) })) });
+  const withModel = launch(chosen, { options: { opencodeModel: 'fake/fake' } });
+  assert.deepEqual(await meanwhile(chosen, chosen.tools.stop('temp-1', withModel.session)), { stopped: true, automations: 0 });
+});
+
+test('stop leaves the terminal alone to decide, as before, where the app does not use the service', async (t) => {
+  // The tools off and no model chosen: nothing is asked of the service.
+  const off = makeTools(t, { settings: { [APP]: false }, answer: opencodeAnswers(openCodeWorld()) });
+  const plain = launch(off);
+  assert.equal(off.tools.stop('temp-1', plain.session), null);
+  assert.deepEqual([off.services, off.record], [[], []]);
+  // Its own server (--server) or Windows, a session the app does not know as OpenCode's, an OpenCode too old.
+  const own = makeTools(t, { answer: opencodeAnswers(openCodeWorld()) });
+  assert.equal(own.tools.stop('temp-1', launch(own, { options: { customArgs: '--server' } }).session), null);
+  const windows = makeTools(t, { platform: 'win32' });
+  assert.equal(windows.tools.stop('temp-1', launch(windows, { shell: 'C:\\x\\powershell.exe' }).session), null);
+  assert.equal(own.tools.stop('x', liveSession()), null);
+  const old = makeTools(t);
+  const tooOld = launch(old);
+  old.prepared[0].deps.connect('/Users/demo/.local/state').tooOld();
+  assert.equal(old.tools.stop('temp-1', tooOld.session), null);
+  // No service registered at all: the TUI runs its own server, which ends with it. Nothing is asked, at once.
+  const missing = makeTools(t, { discovered: () => false });
+  assert.equal(missing.tools.stop('temp-1', launch(missing).session), null);
+  assert.equal(missing.services.reduce((sum, service) => sum + service.discoveries, 0), 0);
+  // Registered when the stop began, gone when it could not confirm: as without one.
+  let registered = true;
+  const gone = makeTools(t, { discovered: () => registered, answer: () => { registered = false; return { status: 0, body: null }; } });
+  assert.equal(await meanwhile(gone, gone.tools.stop('temp-1', launch(gone).session)), null);
+});
+
+test('stop says when it could not confirm, and never stops a session that Switchboard started', async (t) => {
+  const down = makeTools(t, { answer: opencodeAnswers(openCodeWorld({ down: true })) });
+  assert.deepEqual(await meanwhile(down, down.tools.stop('temp-1', launch(down).session)), { stopped: false, automations: 'not checked' });
+  // A subagent's id that is also another open session of the app (started with start_session) is left as it is.
+  const world = openCodeWorld({ active: new Set(['ses_new', 'ses_started']), parents: { ses_started: 'ses_new' } });
+  const made = makeTools(t, { answer: opencodeAnswers(world) });
+  const { session } = launch(made);
+  launch(made, { key: 'temp-2', launchId: 'ses_started' });
+  assert.deepEqual(await meanwhile(made, made.tools.stop('temp-1', session)), { stopped: true, automations: 0 });
+  assert.deepEqual([...world.active], ['ses_started']);
+});
+
+test("state: what a session the app uses the service for does, by the id the app has for it now", async (t) => {
+  const world = openCodeWorld({ parents: { ses_kid: 'ses_new' } });
+  const made = makeTools(t, { answer: opencodeAnswers(world) });
+  const { session } = launch(made);
+  assert.equal(await meanwhile(made, made.tools.state('temp-1')), 'idle');
+  world.active.add('ses_kid');
+  assert.equal(await meanwhile(made, made.tools.state('temp-1')), 'working', 'its subagent works');
+  session.realSessionId = 'ses_new'; // re-keyed
+  assert.equal(await meanwhile(made, made.tools.state('ses_new')), 'working');
+  world.down = true;
+  assert.equal(await meanwhile(made, made.tools.state('ses_new')), 'unknown', 'an error of the API');
+  assert.equal(made.tools.state('nobody'), null);
+  // Where the app does not use the service, or there is none: the terminal's records alone.
+  const off = makeTools(t, { settings: { [APP]: false }, answer: opencodeAnswers(openCodeWorld()) });
+  launch(off);
+  assert.equal(off.tools.state('temp-1'), null);
+  const missing = makeTools(t, { discovered: () => false });
+  launch(missing);
+  assert.equal(missing.tools.state('temp-1'), null);
 });
