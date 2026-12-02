@@ -28,8 +28,7 @@ const { createControlTokens } = require('./session-control-tokens');
 const { createMcpHttpServer, createRpcHandler } = require('./session-control-mcp');
 const { createOpencodeTools } = require('./opencode-tools');
 const { isTokenVar, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken } = require('./session-mcp-config');
-const { goesThroughLink } = require('./folder-links');
-const { findRepository, needsRepository, protectLaunch, CODEX_RESTRICTED_NOTICE } = require('./protected-launch');
+const { launchedClaudeSettings } = require('./launched-settings');
 const { createSessionNotices } = require('./session-notices');
 const { createSessionAlerts } = require('./session-alerts');
 const { createLookingCheck, createDesktopNotifications } = require('./desktop-notifications');
@@ -99,7 +98,7 @@ const { shouldStartFresh, shouldBlockArchivedSession, findOpenSession } = requir
 const { createTerminalActivity } = require('./terminal-activity');
 
 // Shell profiles → shell-profiles.js
-const { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgvForShell, envSourcePrefix, envExportPrefix, loopbackProxyPrefix } = require('./shell-profiles');
+const { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgvForShell, envSourcePrefix, loopbackProxyPrefix } = require('./shell-profiles');
 const { scanSchedules } = require('./schedule-runner');
 const shellEnv = require('./shell-env');
 const { encodeProjectPath } = require('./encode-project-path');
@@ -3353,7 +3352,6 @@ const opencodeTools = createOpencodeTools({
   emit,
   texts: { has: id => !!getMeta(id)?.opencodeText, set: (id, written) => dbModule.setOpencodeText(id, written) },
   log,
-  refuse: (key, session, sentence) => refusedAfterStart(key, session, sentence),
 });
 addSink((channel, args) => {
   if (channel === 'session-detected') opencodeTools.rekey(...args);
@@ -4141,79 +4139,23 @@ function recordLaunchLink(sessionId, { startFresh, isPlainTerminal, sessionOptio
 
 /**
  * Why a session that another one asked for (`launch` in its options) cannot
- * start now, or null. The folders are the ones its CLI gets, split as the
- * harnesses do. Their settings were found by their paths, so an agent must not
- * be able to lead it elsewhere with a link (folder-links.js). And herdr-core
- * would only start it once it is reconnected, long after this check.
- *
- * A folder replaced after this is not noticed. That includes the moment until
- * herdr-core gets the request, or longer if the connection drops right now.
+ * start now, or null. herdr-core would only start it once it is reconnected,
+ * long after this check. Otherwise it starts as the user's own session in the
+ * same folder would.
  */
-function launchedSessionError(projectPath, sessionOptions) {
+function launchedSessionError(sessionOptions) {
   if (!sessionOptions?.launch) return null;
-  const addDirs = String(sessionOptions.addDirs || '').split(',').map(d => d.trim()).filter(Boolean);
-  const linked = [projectPath, ...addDirs].find(folder => goesThroughLink(folder, projectPath, { fs, platform: process.platform }));
-  if (linked) return `The folder ${linked} goes through a symbolic link, so a session cannot start another one that uses it.`;
   if (hcEngine && !hcEngine.isConnected()) return 'Switchboard is reconnecting to herdr-core. Try again in a few seconds.';
   return null;
 }
 
 /**
- * The environment a session that another one asked for always has, over the
- * user's and the project's. Claude attaches any file that its prompt mentions
- * with @, also outside its folder, without asking. With this, it gets only the
- * paths, and has to use its tools, with their permissions. `protectedStart` is
- * what launchedSessionProtection gave: its variables come last too.
+ * The --settings of a Claude session that another one asked for: only the
+ * app's own hooks (launched-settings.js), and none yet. null for any other.
  */
-function launchedSessionEnv(harnessId, sessionOptions, protectedStart) {
-  if (!sessionOptions?.launch || harnessId !== 'claude') return {};
-  return { CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1', ...protectedStart?.env };
-}
-
-/**
- * The repository of a session that another one asked for, which its protected
- * start needs (protected-launch.js): { repository } or { error }. Found while
- * the launch may still wait, with a time limit. Not for any other session.
- */
-async function launchedSessionRepository(harness, projectPath, sessionOptions) {
-  if (!sessionOptions?.launch || !needsRepository(harness?.id)) return { repository: null };
-  return findRepository(projectPath);
-}
-
-/**
- * How a session that another one asked for starts (protected-launch.js): its
- * project's files are read here, as close to the start of the process as can
- * be. { protection, env, restricted } or { error }; null for the others, which
- * start as they always did.
- */
-function launchedSessionProtection(harness, projectPath, sessionOptions, { repository, isNew }) {
-  if (!sessionOptions?.launch) return null;
-  return protectLaunch({
-    cli: harness.id, folder: projectPath, repository, worktree: isNew && !!sessionOptions.worktree,
-    addDirs: sessionOptions.addDirs, customArgs: sessionOptions.customArgs,
-    codexHome: harness.codexHome?.(), home: os.homedir(), fs, paths: path, platform: process.platform,
-  });
-}
-
-/**
- * Codex asks the user whether to open the folder as restricted, and waits
- * (protected-launch.js). The session needs attention as for any question of
- * its CLI, until it starts working.
- */
-function askedToOpenRestricted(sessionId, session) {
-  session._needsAttention = true;
-  emit('terminal-notification', sessionId, CODEX_RESTRICTED_NOTICE, 'attention');
-}
-
-/**
- * An OpenCode session that another one started, whose folder had OpenCode
- * settings at the second check, after its start was over (opencode-tools.js):
- * it ends as a failed start does, and needs the user's attention, with why.
- */
-function refusedAfterStart(sessionId, session, sentence) {
-  session._needsAttention = true;
-  emit('terminal-notification', session.realSessionId || sessionId, sentence, 'attention');
-  endFailedStart(sessionId, session, sentence);
+function launchedSessionSettings(harnessId, sessionOptions) {
+  if (!sessionOptions?.launch || harnessId !== 'claude') return null;
+  return launchedClaudeSettings();
 }
 
 /**
@@ -4332,23 +4274,13 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
     if (/[\r\n]/.test(String(sessionOptions?.[key] || ''))) return { ok: false, error: `${key} must not contain newlines` };
   }
 
-  // A session that another one asked for starts protected (protected-launch.js).
-  // Its repository is found now, before anything is made.
-  let launchedRepository = null;
-  if (sessionOptions?.launch) {
-    const found = await launchedSessionRepository(harness, projectPath, sessionOptions);
-    if (found.error) return { ok: false, error: found.error };
-    launchedRepository = found.repository;
-  }
-
   // The local.env.sh files the session's shell sources before it starts: in
   // the project folder only the project's, in an attached folder the
   // project's and then the folder's (projects.envFilesFor). A file that
-  // cannot be read is logged and the session starts without it. None for a
-  // session that another one asked for: they could undo its protection.
+  // cannot be read is logged and the session starts without it.
   let envFiles = [];
   const envProjectId = sessionOptions?.projectId || getMeta(sessionId)?.projectId || null;
-  if (envProjectId && !sessionOptions?.launch) {
+  if (envProjectId) {
     try {
       envFiles = await projects.envFilesFor(envProjectId, projectPath);
     } catch (err) {
@@ -4423,7 +4355,6 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
   let ptyProcess;
   let mcpServer = null;
   let given = null; // Switchboard's tools (giveTools)
-  let protectedStart = null; // launchedSessionProtection's, for a session that another one asked for
   let opencodeLaunch = null; // opencodeTools.plan's, for an OpenCode session
   // Nothing this launch made may stay when its session does not start.
   const undoLaunch = () => {
@@ -4504,9 +4435,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       }
 
       // A model or effort chosen for OpenCode is checked with its service now,
-      // when one runs (opencode-tools.js checkChoice). For a session that
-      // another one asked for, the folder's OpenCode settings are checked first,
-      // before any request names the folder; the other checks come below.
+      // when one runs (opencode-tools.js checkChoice).
       let opencodeChoice = null;
       if (harness.id === 'opencode' && (sessionOptions?.opencodeModel || sessionOptions?.opencodeEffort)) {
         opencodeChoice = await opencodeTools.checkChoice({ launchId, projectPath, isNew: startFresh, options: sessionOptions, shell });
@@ -4520,15 +4449,10 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       const reattached = reattachIfOpened();
       if (reattached) return reattached;
       // The options are final (giveTools only adds MCP servers to them).
-      const launchError = launchedSessionError(projectPath, sessionOptions);
+      const launchError = launchedSessionError(sessionOptions);
       if (launchError) {
         undoLaunch();
         return { ok: false, error: launchError };
-      }
-      protectedStart = launchedSessionProtection(harness, projectPath, sessionOptions, { repository: launchedRepository, isNew: startFresh });
-      if (protectedStart?.error) {
-        undoLaunch();
-        return { ok: false, error: protectedStart.error };
       }
       given = giveTools(sessionId, { harnessId: harness.id, projectPath, graph });
       // OpenCode gets them from the app once it has started, and the code
@@ -4545,10 +4469,11 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
       }
 
       // Argv is built by the harness and quoted here, so a value can never be
-      // spliced into the command line as shell syntax. Only this code gives a
-      // protection: no option of a window, a phone or a schedule can.
+      // spliced into the command line as shell syntax. Only this code gives
+      // --settings: no option of a window, a phone or a schedule can.
       const launchInput = { sessionId: launchId, isNew: startFresh, options: given ? { ...sessionOptions, ...given.options } : sessionOptions };
-      if (protectedStart?.protection) launchInput.protection = protectedStart.protection;
+      const launchedSettings = launchedSessionSettings(harness.id, sessionOptions);
+      if (launchedSettings) launchInput.settings = launchedSettings;
       const cliArgs = harness.buildLaunchArgs(launchInput);
 
       let claudeCmd = harness.binary;
@@ -4564,12 +4489,11 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
 
       // The environment files come first, after the user's own startup files
       // (-l -i) and ahead of preLaunchCmd, so its wrapper and the CLI both see
-      // the variables. Only bash, zsh and sh (envSourcePrefix). What these must
-      // not change is set again after them.
-      const launchedEnv = launchedSessionEnv(harness.id, sessionOptions, protectedStart);
+      // the variables. Only bash, zsh and sh (envSourcePrefix). The proxy
+      // exclusions come after them.
       const envPrefix = envSourcePrefix(shell, envFiles);
       const proxyPrefix = given ? loopbackProxyPrefix(shell, given.proxyBypass) : '';
-      claudeCmd = envPrefix + envExportPrefix(shell, launchedEnv) + proxyPrefix + claudeCmd;
+      claudeCmd = envPrefix + proxyPrefix + claudeCmd;
       if (envPrefix) log.info(`[env] ${sessionId} sources ${envFiles.join(', ')}`);
 
       if (mcpServer) claudeCmd += ' --ide';
@@ -4587,7 +4511,6 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
         ptyEnv.CLAUDE_CODE_SSE_PORT = String(mcpServer.port);
       }
       // Only a session's own token, and only where its CLI looks for it.
-      Object.assign(ptyEnv, launchedEnv);
       for (const name of Object.keys(ptyEnv).filter(isTokenVar)) delete ptyEnv[name];
       Object.assign(ptyEnv, given?.env);
       if (given && !proxyPrefix) bypassLoopbackProxy(ptyEnv, given.proxyBypass);
@@ -4672,9 +4595,7 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
 
   // An OpenCode session gets the tools now, and the start its script waits for
   // is prepared (opencode-tools.js). Only one whose model was chosen waits for
-  // that here: it must not start without it, and then nothing of it stays. So
-  // does one that another session asked for whose folder has OpenCode settings
-  // by now, without the script.
+  // that here: it must not start without it, and then nothing of it stays.
   const opencodeRequired = opencodeLaunch ? opencodeTools.started(sessionId, session, opencodeLaunch) : null;
   if (opencodeRequired) {
     wireSessionPty(sessionId, session, harness);
@@ -4719,13 +4640,12 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
   }
 
   if (!opencodeRequired) wireSessionPty(sessionId, session, harness);
-  if (protectedStart?.restricted) askedToOpenRestricted(sessionId, session);
 
   if (sessionOptions?.forkFrom) {
     log.info(`[fork-spawn] id=${sessionId} forkFrom=${sessionOptions.forkFrom} folder=${projectFolder} knownFiles=${knownJsonlFiles.size}`);
   }
 
-  return { ok: true, reattached: false, mcpActive: !!mcpServer, ...(protectedStart?.restricted && { codexRestricted: true }) };
+  return { ok: true, reattached: false, mcpActive: !!mcpServer };
 });
 
 // --- IPC: terminal-input (fire-and-forget) ---

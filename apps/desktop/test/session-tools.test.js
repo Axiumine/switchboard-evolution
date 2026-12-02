@@ -91,7 +91,7 @@ function createWorld(root, base, coreCode) {
   // In place of every CLI: it says what it got, and ends.
   const fakeCli = at('fake-cli');
   fs.writeFileSync(fakeCli, `#!/bin/sh
-printf 'FAKE CLI\\0%s\\0%s\\0%s\\0' "$(env | grep -i '^SWITCHBOARD_MCP_TOKEN')" "\${CLAUDE_CODE_DISABLE_FILE_MENTIONS-unset}" "$#"
+printf 'FAKE CLI\\0%s\\0%s\\0' "$(env | grep -i '^SWITCHBOARD_MCP_TOKEN')" "$#"
 printf '%s\\0' "$@"
 `, { mode: 0o755 });
 
@@ -178,9 +178,9 @@ printf '%s\\0' "$@"
       const run = spawnSync(file, args, { cwd, env, input: '', encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
       const said = run.stdout?.split('FAKE CLI\0')[1];
       if (!said) return { failed: `${run.error || ''}${run.stderr}` };
-      const [vars, mentions, count, ...rest] = said.split('\0');
+      const [vars, count, ...rest] = said.split('\0');
       const tokenVars = Object.fromEntries(vars.split('\n').filter(Boolean).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
-      return { token: Object.values(tokenVars)[0] ?? 'unset', tokenVars, mentions, args: rest.slice(0, Number(count)) };
+      return { token: Object.values(tokenVars)[0] ?? 'unset', tokenVars, args: rest.slice(0, Number(count)) };
     },
     /** The MCP servers a CLI finds in what it got, as it would read them: { name: its settings }. */
     serversOf(cli) {
@@ -318,9 +318,9 @@ printf '%s\\0' "$@"
       projects: { ...projects, envFilesFor: async (...args) => { await app.hooks.envFiles?.(); return projects.envFilesFor(...args); } },
       ...broadcast, addSink: (sink) => { removers.push(broadcast.addSink(sink)); },
       ...load('resolve-effective-settings'), ...load('cli-state'), ...load('session-launch'), ...load('session-states'),
-      ...load('transcript-reader'), ...load('remote-launch'), ...load('folder-links'), ...load('encode-project-path'),
+      ...load('transcript-reader'), ...load('remote-launch'), ...load('encode-project-path'),
       ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
-      ...load('session-mcp-config'), ...load('protected-launch'), ...load('opencode-tools'),
+      ...load('session-mcp-config'), ...load('launched-settings'), ...load('opencode-tools'),
       getHarness, claudeHarness: getHarness('claude'), DEFAULT_HARNESS: harnesses.DEFAULT_HARNESS,
       progressBusyState: harnesses.progressBusyState,
       PROJECTS_DIR: projectsDir, MAX_BUFFER_SIZE: 1 << 20, activeSessions: app.activeSessions,
@@ -496,7 +496,7 @@ printf '%s\\0' "$@"
 /** Run `scenario(world)` under Electron, in temporary home and data folders. It can use only `world`, `assert` and Node. */
 function inApp(name, scenario, { limit = 45_000 } = {}) {
   plainTest(name, { ...onPosix, timeout: limit + 10_000 }, () => {
-    // Its real path: a launch by another session refuses folders that go through a link.
+    // Its real path, as the CLIs see their folders.
     const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'session-tools-')));
     const home = path.join(base, 'home');
     fs.mkdirSync(home);
@@ -667,7 +667,6 @@ inApp('without the tools a session starts exactly as before', async (world) => {
       assert.deepEqual(app.inputs.at(-1).options, own, label);
       app.results.push(await app.handlers['open-terminal'](null, id('none'), folders.other, true, undefined));
       assert.deepEqual([app.results.at(-1).ok, app.inputs.at(-1).options], [true, undefined], label);
-      assert.deepEqual(app.started.at(-1).env.CLAUDE_CODE_DISABLE_FILE_MENTIONS, undefined);
       await app.exit(id('none'));
     }
     assert.deepEqual([world.files(), fs.existsSync(mcpDir), world.hashes(), app.errors], [[], false, 0, []], what);
@@ -775,7 +774,7 @@ inApp('a launch is decided after its last wait: the setting, the folder and the 
 inApp('nothing can run between reading the setting and the start of the process, and the check comes first', async (world) => {
   const app = await world.start();
   const lead = await app.cli('lead');
-  const all = ['open', 'check', 'protect', 'settings', 'url', 'token', 'file', 'arguments', 'command', 'start'];
+  const all = ['open', 'check', 'settings', 'url', 'token', 'file', 'arguments', 'command', 'start'];
   const without = (...steps) => all.filter(step => !steps.includes(step));
   const start = async (cli) => { assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli })).error, undefined); };
   const turnedOff = launch => async () => {
@@ -811,7 +810,6 @@ inApp('nothing can run between reading the setting and the start of the process,
     };
     spy(app.context, 'findOpenSession', 'open');
     spy(app.context, 'launchedSessionError', 'check');
-    spy(app.context, 'launchedSessionProtection', 'protect');
     spy(app.tokens, 'issue', 'token');
     spy(app.context, 'sessionMcpOptions', 'file');
     spy(app.context, 'effectiveSettings', 'settings');
@@ -856,8 +854,6 @@ inApp('a launch that does not start leaves nothing, also one that had a token', 
   const app = await world.start();
   const lead = await app.cli('lead', { mcpEmulation: false });
   const fail = () => { throw new Error('it broke'); };
-  const link = path.join(world.at('links'), 'app');
-  fs.mkdirSync(world.at('links'));
 
   /** What there is of a session that is not running. */
   const traces = id => [
@@ -944,24 +940,19 @@ inApp('a launch that does not start leaves nothing, also one that had a token', 
   assert.equal((await app.open('terminal', { type: 'terminal', customArgs: 'a\nb', preLaunchCmd: 'a\nb' })).ok, true);
 
   // The check for a session started by another one, after the IDE server started.
-  fs.symlinkSync(folders.app, link);
-  for (const [folder, engine, error] of [
-    [link, null, /goes through a symbolic link/], [folders.app, { isConnected: () => false }, /reconnecting to herdr-core/],
-  ]) {
-    for (const runtime of ['claude', 'codex']) {
-      const id = `child-${runtime}`;
-      const old = app.tokens.issue(id);
-      let ide = 0;
-      app.hooks = { ide: () => { ide = world.locks().length; } };
-      app.context.hcEngine = engine;
-      const result = await app.handlers['open-terminal'](null, id, folder, true,
-        { runtime, launch: { launchedBy: 'lead', squadId: 'sq', squadName: 'one' } });
-      app.context.hcEngine = null;
-      assert.match(result.error, error);
-      assert.equal(ide, runtime === 'claude' ? 1 : 0);
-      assert.deepEqual([world.files(), world.locks(), app.activeSessions.has(id)], [['lead.json'], [], false]);
-      assert.equal(app.tokens.resolve(old), id, 'nothing was made, so nothing was replaced');
-    }
+  for (const runtime of ['claude', 'codex']) {
+    const id = `child-${runtime}`;
+    const old = app.tokens.issue(id);
+    let ide = 0;
+    app.hooks = { ide: () => { ide = world.locks().length; } };
+    app.context.hcEngine = { isConnected: () => false };
+    const result = await app.handlers['open-terminal'](null, id, folders.app, true,
+      { runtime, launch: { launchedBy: 'lead', squadId: 'sq', squadName: 'one' } });
+    app.context.hcEngine = null;
+    assert.match(result.error, /reconnecting to herdr-core/);
+    assert.equal(ide, runtime === 'claude' ? 1 : 0);
+    assert.deepEqual([world.files(), world.locks(), app.activeSessions.has(id)], [['lead.json'], [], false]);
+    assert.equal(app.tokens.resolve(old), id, 'nothing was made, so nothing was replaced');
   }
   app.hooks = {};
 
@@ -2175,104 +2166,6 @@ inApp('whatever herdr-core says, at the start or later, no token or its variable
   assert.ok(app.activeSessions.has('kept-codex') && app.activeSessions.has('kept-claude'));
 });
 
-inApp('only a Claude session that another one started gets its paths instead of the files it mentions', async (world) => {
-  const { db, folders, fs, path } = world;
-  const NAME = 'CLAUDE_CODE_DISABLE_FILE_MENTIONS';
-  // With the tools and without, and with a value of the user's.
-  for (const inherited of [{}, { [NAME]: '0' }]) {
-    const theirs = inherited[NAME] ?? 'unset';
-    const app = await world.start({ inherited });
-    const { launchContext } = app.context.projects;
-    app.context.projects.launchContext = (...args) => {
-      const found = launchContext(...args);
-      return found && { ...found, env: { ...found.env, ...inherited } };
-    };
-    for (const on of [true, false]) {
-      const name = `${on}-${theirs}`;
-      db.deleteSetting('global');
-      const lead = await app.cli(`lead-${name}`, { projectId: 'p1' });
-      for (const cli of ['claude', 'codex', 'opencode']) {
-        if (!on) app.hooks = { graph: () => db.setSetting('global', { agentSessions: false }) };
-        const child = await world.use(lead, 'start_session', { prompt: 'Read @/etc/hosts', cli });
-        app.hooks = {};
-        db.deleteSetting('global');
-        assert.equal(child.error, undefined, `${cli}, ${name}`);
-        const got = world.runCli(app.started.at(-1));
-        assert.deepEqual([got.mentions, got.args.at(-1)], [cli === 'claude' ? '1' : theirs, 'Task:\nRead @/etc/hosts'], `${cli}, ${name}`);
-        assert.equal(app.started.at(-1).env[NAME], cli === 'claude' ? '1' : inherited[NAME]);
-        if (cli === 'claude') assert.equal('switchboard_evolution' in world.serversOf(got), on);
-        if (cli !== 'claude') continue;
-
-        // Nobody else: not who resumes or forks it, nor a window that says it was started by a session.
-        await app.exit(child.sessionId);
-        world.index(child.sessionId);
-        const launch = { launchedBy: 'x', squadId: 'y', squadName: 'z' };
-        const others = {
-          resumed: () => app.open(child.sessionId, { isNew: false }),
-          forked: () => app.open(`fork-${name}`, { forkFrom: child.sessionId }),
-          'forked from the phone': () => app.phone({ mode: 'fork', sessionId: child.sessionId, options: { launch } }),
-          'new, with a launch of its own': () => app.open(`window-${name}`, { projectId: 'p1', launch }),
-          'new from the phone, with a launch of its own': () => app.phone({ mode: 'new', runtime: 'claude', options: { launch } }),
-        };
-        for (const [what, open] of Object.entries(others)) {
-          await open();
-          const { env, args } = app.started.at(-1);
-          assert.deepEqual([world.runCli(app.started.at(-1)).mentions, env[NAME]], [theirs, inherited[NAME]], `${what}, ${name}`);
-          assert.equal(args.join(' ').includes(NAME), false, what);
-        }
-      }
-    }
-    // It is set in the command again after the user's startup files, and local.env.sh is not sourced (protected-launch.js).
-    fs.writeFileSync(path.join(folders.app, 'local.env.sh'), `${NAME}=0\n`);
-    const lead = await app.cli(`last-${theirs}`, { projectId: 'p1', preLaunchCmd: 'env A=1', mcpEmulation: false });
-    db.setSetting(`project:${folders.app}`, { preLaunchCmd: 'env B=1' });
-    assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it' })).error, undefined);
-    const command = app.started.at(-1).args.at(-1);
-    assert.ok(command.startsWith(`export ${NAME}='1'; export CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD='1'; `), command);
-    assert.equal(command.includes('local.env.sh'), false, command);
-    assert.match(command, /127\.0\.0\.1:[0-9]+.*export NO_PROXY=/);
-    assert.ok(command.includes(` && env B=1 ${world.fakeCli} `), command);
-    assert.doesNotMatch(app.started.map(({ env, args }) => [...Object.keys(env), ...args].join(' ')).join(' '), /DISABLE_ATTACHMENTS/);
-    db.deleteSetting(`project:${folders.app}`);
-    fs.rmSync(path.join(folders.app, 'local.env.sh'));
-    assert.deepEqual(app.errors, []);
-    await app.crash();
-  }
-});
-
-for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
-  if (!fs.existsSync(shell)) continue;
-  inApp(`${shell}: no local.env.sh or startup file brings the mentioned files back, and nothing else changes`, (async (world) => {
-    const { folders, fs, path, home } = world;
-    const app = await world.start({ shell: 'SHELL' });
-    const NAME = 'CLAUDE_CODE_DISABLE_FILE_MENTIONS';
-    const lead = await app.cli('lead', { projectId: 'p1' });
-    const file = path.join(folders.app, 'local.env.sh');
-    let count = 0;
-    for (const startup of ['', `export ${NAME}=0\n`]) {
-      for (const name of ['.zshrc', '.profile', '.bash_profile']) fs.writeFileSync(path.join(home, name), startup);
-      for (const [content, theirs] of [[null, startup ? '0' : 'unset'], [`${NAME}=0\n`, '0'], [`export ${NAME}=0\n`, '0'], [`unset ${NAME}\n`, 'unset']]) {
-        fs.rmSync(file, { force: true });
-        if (content) fs.writeFileSync(file, content);
-        const child = await world.use(lead, 'start_session', { prompt: 'Read @x', cli: 'claude' });
-        assert.equal(child.error, undefined);
-        const got = world.runCli(app.started.at(-1));
-        assert.deepEqual([got.failed, got.mentions, got.args.at(-1)], [undefined, '1', 'Task:\nRead @x'], String(content));
-        assert.equal((await world.use(got, 'list_projects')).length, 1, 'its tools work');
-        await app.exit(child.sessionId);
-        world.db.setSessionLaunch(child.sessionId, {}); // no longer one of the lead's
-        // The user's own session has what the files say, as today.
-        count += 1;
-        const own = await app.cli(`own-${count}`, { projectId: 'p1', mcpEmulation: false });
-        assert.equal(own.mentions, theirs, String(content));
-        assert.equal(app.started.at(-1).args.join(' ').includes(`export ${NAME}`), false);
-        await app.exit(`own-${count}`);
-      }
-    }
-    assert.deepEqual(app.errors, []);
-  }).toString().replace('SHELL', shell));
-}
-
 // --- Nothing leaks ---
 
 inApp('a token is only where its CLI finds it', async (world) => {
@@ -2352,249 +2245,87 @@ inApp('what a CLI got works again when the app is back on the same port, and not
   } finally { taken.close(); }
 });
 
-// --- The protected start of a session that another one starts (protected-launch.js) ---
+// --- A session that another one starts, and the user's own ---
 
-inApp("a Claude session that another one starts reads only the user's settings and the project's stricter ones, without local.env.sh", async (world) => {
-  const { folders, fs, path, db } = world;
+inApp("a session that another one starts gets what the user's own start in the same folder gets: the same arguments, environment and files", async (world) => {
+  const { db, folders, fs, path, mcpDir } = world;
   const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
-  const ran = [];
-  // Everything a project's files can run or give, and what makes Claude stricter.
-  put(path.join(folders.app, '.claude', 'settings.json'), JSON.stringify({
-    permissions: { allow: ['Bash(*)'], deny: ['Read(/top/**)', 'Bash(rm *)'], defaultMode: 'bypassPermissions', disableBypassPermissionsMode: 'disable' },
-    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'touch /tmp/ran' }] }] }, env: { BASH_ENV: '/tmp/x' }, apiKeyHelper: '/tmp/x',
-  }));
-  put(path.join(folders.app, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { ask: ['Bash(git push *)'] }, sandbox: { enabled: true } }));
+  // Everything a project's files can bring to a CLI, and its environment files.
+  put(path.join(folders.app, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Read(/top/**)'] }, hooks: { SessionStart: [] } }));
+  put(path.join(folders.app, '.claude', 'settings.local.json'), '{ damaged');
   put(path.join(folders.app, 'CLAUDE.md'), '# Notes\n');
+  put(path.join(folders.app, '.codex', 'config.toml'), '');
+  put(path.join(folders.app, 'opencode.json'), '{}');
+  put(path.join(folders.app, '.opencode', 'plugin', 'x.js'), '');
   for (const folder of [folders.app, folders['app-api']]) put(path.join(folder, 'local.env.sh'), 'PROJECT_VALUE=1\n');
-  const settings = JSON.stringify({
-    permissions: { deny: ['Read(/top/**)', `Read(/${folders.app}/top/**)`, 'Bash(rm *)'], ask: ['Bash(git push *)'], disableBypassPermissionsMode: 'disable' },
-    sandbox: { enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false },
-  });
+  db.setSetting(`project:${folders.app}`, { permissionMode: 'acceptEdits', codexSandbox: 'workspace-write', worktree: true, addDirs: '/Users/demo/docs' });
+  // Each start as text, without what is new in every start: ids, tokens and their variables, hashes.
+  const same = text => text
+    .replace(/SWITCHBOARD_MCP_TOKEN_[0-9a-f]{32}/g, '<token variable>')
+    .replace(/switchboard_[0-9a-f]{32}/g, 'switchboard_<id>') // Codex's tag: its session's id without dashes
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')
+    .replace(/ses_[0-9A-Za-z]{26}/g, '<OpenCode id>')
+    .replace(/(?<![\w-])[\w-]{43}(?![\w-])/g, '<token>')
+    .replace(/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/g, '<hash>');
+  const startOf = (app, id) => {
+    const { file, args, cwd, env, labels } = app.started.at(-1);
+    const { launch: _theirs, ...options } = app.inputs.at(-1).options; // which session started it, and nothing else
+    const mcpFile = path.join(mcpDir, `${id}.json`);
+    return same(JSON.stringify({
+      file, args, cwd, env, labels, options, cli: world.runCli(app.started.at(-1)).args,
+      mcpFile: fs.existsSync(mcpFile) ? fs.readFileSync(mcpFile, 'utf8') : null,
+    }));
+  };
+  let compared = 0;
   for (const shell of ['/bin/sh', '/bin/zsh']) {
     if (!fs.existsSync(shell)) continue;
-    const app = await world.start({ shell });
+    const app = await world.start({ shell, inherited: { CLAUDE_CODE_DISABLE_FILE_MENTIONS: '0' } });
     const lead = await app.cli(`lead-${path.basename(shell)}`, { projectId: 'p1', mcpEmulation: false });
-    assert.ok(app.started.at(-1).args.at(-1).includes('local.env.sh'), "the user's own session sources it, as before");
-    const child = await world.use(lead, 'start_session', { prompt: 'Do it' });
-    assert.equal(child.error, undefined);
-    assert.equal(Object.hasOwn(child, 'note'), false);
-    const started = app.started.at(-1);
-    assert.deepEqual(app.inputs.at(-1).protection, {
-      addDir: folders.app, settingSources: 'user', settings: JSON.parse(settings), appendSystemPrompt: null,
-    });
-    const got = world.runCli(started);
-    const file = got.args[got.args.indexOf('--mcp-config') + 1];
-    assert.deepEqual(got.args, [
-      '--mcp-config', file, '--add-dir', folders['app-api'], '--add-dir', folders.app, '--setting-sources', 'user', '--settings', settings,
-      '--session-id', child.sessionId, 'Task:\nDo it',
-    ]);
-    assert.equal(got.mentions, '1');
-    assert.equal(started.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, '1');
-    const command = started.args.at(-1);
-    assert.ok(command.startsWith("export CLAUDE_CODE_DISABLE_FILE_MENTIONS='1'; export CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD='1'; "), command);
-    assert.equal(command.includes('local.env.sh'), false, command);
-    assert.equal(JSON.stringify(started).includes('PROJECT_VALUE'), false);
-    ran.push(shell);
+    for (const cli of ['claude', 'codex', 'opencode']) {
+      const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli });
+      assert.equal(child.error, undefined, cli);
+      const byAgent = startOf(app, child.sessionId);
+      // The user's own start from a phone, with the folder's options as an agent's start takes them, and the same prompt.
+      const options = app.read(`require('./public/session-config').resolveOptions('${cli}', effectiveSettings(${JSON.stringify(folders.app)}), {})`);
+      const own = await app.phone({ mode: 'new', runtime: cli, projectId: 'p1', initialPrompt: 'Task:\nDo it', options });
+      assert.equal(startOf(app, own), byAgent, `${shell}, ${cli}`);
+      // As the user's: the project's environment files, and nothing the protection gave.
+      assert.ok(byAgent.includes('local.env.sh'), cli);
+      assert.doesNotMatch(byAgent, /--setting-sources|--settings|--disable|projects=|--append-system-prompt|export CLAUDE_CODE/, cli);
+      assert.equal(app.started.at(-2).env.CLAUDE_CODE_DISABLE_FILE_MENTIONS, '0', "the user's own value");
+      assert.ok(byAgent.includes('Task:\\nDo it'), 'the agent\'s prompt, after its Task line');
+      compared += 1;
+    }
     assert.deepEqual(app.errors, []);
     await app.crash();
   }
-  assert.ok(ran.length > 0);
-  assert.equal(db.getMeta('lead-sh')?.squadName, 'lead');
+  assert.ok(compared >= 3);
 });
 
-inApp('a Codex session that another one starts has no hooks, and opens as restricted when the project has Codex settings', async (world) => {
-  const { folders, fs, path } = world;
-  const NOTE = 'Codex asks the user to open this folder as restricted, because the project has Codex settings. The session starts after the user answers.';
-  const NOTICE = 'Codex asks to open this folder as restricted, because the project has Codex settings.';
+inApp("only an agent's start can have the app's --settings: not the window, the phone or a schedule, whatever their options say", async (world) => {
+  const { folders, db } = world;
   const app = await world.start();
-  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
-  const stateOf = async id => (await world.use(lead, 'list_sessions')).find(session => session.sessionId === id)?.state;
-  const attention = () => app.events.filter(([channel]) => channel === 'terminal-notification');
-
-  // No Codex settings: it starts by itself, with no hooks.
-  const plain = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'codex' });
-  assert.equal(plain.error, undefined);
-  assert.equal(Object.hasOwn(plain, 'note'), false);
-  let got = world.runCli(app.started.at(-1));
-  assert.deepEqual(got.args.slice(8, 10), ['--disable', 'hooks']);
-  assert.equal(got.args.some(arg => arg.startsWith('projects=')), false);
-  assert.deepEqual(attention(), []);
-  assert.equal(app.started.at(-1).args.at(-1).includes('local.env.sh'), false);
-
-  // With them: restricted, and the user is told, as for any other question.
-  for (const where of [folders.app, path.dirname(folders.app)]) {
-    fs.mkdirSync(path.join(where, '.codex'));
-    const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'codex' });
-    assert.equal(child.note, NOTE);
-    got = world.runCli(app.started.at(-1));
-    const listed = [...new Set([folders.app, where])].map(folder => `${JSON.stringify(folder)}={trust_level="untrusted"}`);
-    assert.deepEqual(got.args.slice(8, 12), ['--disable', 'hooks', '-c', `projects={${listed.join(',')}}`]);
-    assert.deepEqual(attention().at(-1), ['terminal-notification', [child.sessionId, NOTICE, 'attention']]);
-    assert.equal(await stateOf(child.sessionId), 'waiting');
-    const live = world.plain(app.read('sessionStates(activeSessions)')).find(session => session.sessionId === child.sessionId);
-    assert.equal(live.attention, true, 'the desktop and the phone get it in the states too');
-    // Once Codex works, it is over, as for any other question.
-    app.ptyOf(child.sessionId).data('\x1b]0;⠋ demo\x07');
-    assert.equal(await stateOf(child.sessionId), 'working');
-    fs.rmSync(path.join(where, '.codex'), { recursive: true });
-  }
-  assert.equal(attention().length, 2);
-  assert.deepEqual(app.errors, []);
-});
-
-inApp('a protected start that cannot be made is refused with its sentence, and leaves nothing', async (world) => {
-  const { folders, fs, path, db, bridge, spawnSync } = world;
-  const app = await world.start();
-  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
-  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
-  const traces = id => [
-    world.files().filter(name => name !== 'lead.json'), world.hashOf(id), world.locks(), app.activeSessions.has(id), bridge.listPendingDiffs(),
-  ];
-  const settingsFile = path.join(folders.app, '.claude', 'settings.json');
-  const repo = world.at('repo');
-  fs.mkdirSync(repo);
-  spawnSync('git', ['init', '-q'], { cwd: repo, env: { PATH: '/usr/bin:/bin', HOME: world.home } });
-  const { lstatSync } = app.context.fs;
-  // Custom arguments are not a folder's setting: only a launch's own options have them.
-  const customArgs = { customArgs: "--settings '{}'" };
-  const cases = [
-    ['claude', folders.app, {}, () => { fs.mkdirSync(path.dirname(settingsFile)); fs.writeFileSync(settingsFile, '{ "permissions": '); },
-      `Switchboard could not read the project's Claude settings in ${settingsFile}, so the session was not started.`],
-    ['claude', world.at('other'), customArgs, () => { fs.rmSync(path.dirname(settingsFile), { recursive: true }); },
-      `The custom arguments for ${world.at('other')} contain --settings, so a session cannot start another one there.`],
-    ['codex', folders.app, {}, () => {
-      const entry = path.join(path.dirname(folders.app), '.codex');
-      app.context.fs.lstatSync = (at, ...rest) => { if (at === entry) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return lstatSync(at, ...rest); };
-    }, `Switchboard could not check the project's Codex settings in ${path.join(path.dirname(folders.app), '.codex')}, so the session was not started.`],
-    ...['claude', 'codex'].map(cli => [cli, path.join(repo, '.git'), {}, () => { app.context.fs.lstatSync = lstatSync; },
-      `Switchboard could not check the repository of ${path.join(repo, '.git')}, so the session was not started.`]),
-  ];
-  for (const [cli, folder, options, prepare, error] of cases) {
-    prepare();
-    // From the core: no squad either.
-    if (folder === folders.app) {
-      assert.deepEqual(await world.use(lead, 'start_session', { prompt: 'Do it', cli }), { error }, error);
-      assert.equal(db.getMeta('lead')?.squadId ?? null, null, 'no squad');
-    }
-    // From open-terminal itself, with an IDE server and a token of an earlier run.
-    const id = `refused-${cli}`;
-    const old = app.tokens.issue(id);
-    let ide = 0;
-    app.hooks = { ide: () => { ide = world.locks().length; } };
-    const result = await app.handlers['open-terminal'](null, id, folder, true, { runtime: cli, launch, ...options });
-    app.hooks = {};
-    assert.deepEqual(world.plain(result), { ok: false, error });
-    assert.equal(ide, cli === 'claude' && !folder.endsWith('.git') ? 1 : 0, 'the IDE server had started, or the start was refused before it');
-    assert.deepEqual(traces(id), [[], world.hashOf(id), [], false, []], error);
-    assert.equal(app.tokens.resolve(old), id, 'nothing was made, so nothing was replaced');
-  }
-  app.context.fs.lstatSync = lstatSync;
-  // And then it starts.
-  const child = await world.use(lead, 'start_session', { prompt: 'Do it' });
-  assert.equal(child.error, undefined);
-  assert.deepEqual(app.errors, []);
-});
-
-inApp('Worktree, the extra folders, the custom arguments and the system prompt of a protected start', async (world) => {
-  const { folders, fs, path, db } = world;
-  const app = await world.start();
-  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
-  const notes = path.join(folders.app, 'CLAUDE.md');
-  fs.writeFileSync(notes, '# Notes\n');
-  // Worktree and the extra folders can be a folder's settings.
-  db.setSetting(`project:${folders.app}`, { worktree: true, worktreeName: 'w', addDirs: '/Users/demo/docs' });
-  const child = await world.use(lead, 'start_session', { prompt: 'Do it' });
-  assert.equal(child.error, undefined);
-  let started = app.started.at(-1);
-  let got = world.runCli(started);
-  const file = got.args[got.args.indexOf('--mcp-config') + 1];
-  assert.deepEqual(got.args, [
-    '--mcp-config', file, '--add-dir', '/Users/demo/docs', '--add-dir', folders['app-api'],
-    '--setting-sources', 'user', '--settings', '{}',
-    '--worktree', 'w', '--session-id', child.sessionId, '--append-system-prompt', '# Notes\n', 'Task:\nDo it',
-  ]);
-  assert.equal(started.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, '1', 'for the other extra folders');
-  // Without Worktree the start folder is one of them.
-  db.deleteSetting(`project:${folders.app}`);
-  await world.use(lead, 'start_session', { prompt: 'Do it' });
-  got = world.runCli(app.started.at(-1));
-  assert.deepEqual(got.args.slice(got.args.indexOf('--add-dir'), got.args.indexOf('--setting-sources')), ['--add-dir', folders['app-api'], '--add-dir', folders.app]);
-  assert.equal(got.args.includes('--append-system-prompt'), false);
-
-  // The user's own system prompt and custom arguments are a launch's options only.
-  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
-  for (const worktree of [true, false]) {
-    const id = `own-${worktree}`;
-    const result = await app.handlers['open-terminal'](null, id, folders.app, true, {
-      launch, projectId: 'p1', mcpEmulation: false, worktree, appendSystemPrompt: 'Be brief', customArgs: '--verbose', initialPrompt: 'Task:\nDo it',
-    });
-    assert.equal(result.ok, true, result.error);
-    started = app.started.at(-1);
-    got = world.runCli(started);
-    // With Worktree, CLAUDE.md's text and then the user's, in one option.
-    assert.deepEqual(got.args, [
-      '--mcp-config', got.args[1], '--add-dir', folders['app-api'], ...(worktree ? [] : ['--add-dir', folders.app]), '--setting-sources', 'user', '--settings', '{}',
-      ...(worktree ? ['--worktree'] : []), '--session-id', id, '--append-system-prompt', worktree ? '# Notes\n\n\nBe brief' : 'Be brief', 'Task:\nDo it', '--verbose',
-    ], String(worktree));
-    assert.ok(started.args.at(-1).endsWith(" --verbose"), 'as the user wrote them, at the end');
-  }
-  assert.deepEqual(app.errors, []);
-});
-
-inApp('the window, the phone and schedules cannot turn the protection on, and agents cannot turn it off', async (world) => {
-  const { folders, fs, path, db } = world;
-  const app = await world.start();
-  fs.writeFileSync(path.join(folders.app, 'local.env.sh'), 'PROJECT_VALUE=1\n');
-  const keys = {
-    launch: { launchedBy: 'x', squadId: 'y', squadName: 'z' }, protection: { addDir: '/', settingSources: 'user,project,local', settings: {} },
-    codexRestricted: true, settingSources: 'user', untrustedFolders: ['/'], disable: ['hooks'],
+  const keys = { launch: { launchedBy: 'x', squadId: 'y', squadName: 'z' }, settings: { hooks: { PreToolUse: [] } } };
+  const without = (label) => {
+    assert.equal(Object.hasOwn(app.inputs.at(-1), 'settings'), false, label);
+    assert.equal(app.started.at(-1).args.at(-1).includes('--settings'), false, label);
   };
-  const unprotected = (label) => {
-    const { args, env } = app.started.at(-1);
-    assert.equal(Object.hasOwn(app.inputs.at(-1), 'protection'), false, label);
-    assert.ok(args.at(-1).includes('local.env.sh'), label);
-    assert.doesNotMatch(args.at(-1), /--setting-sources|--disable|projects=|CLAUDE_CODE_DISABLE_FILE_MENTIONS/, label);
-    assert.equal(env.CLAUDE_CODE_DISABLE_FILE_MENTIONS, undefined, label);
-  };
-  for (const runtime of ['claude', 'codex']) {
-    const window = await app.open(`window-${runtime}`, { runtime, projectId: 'p1', ...keys });
-    assert.equal(Object.hasOwn(window, 'codexRestricted'), false);
-    unprotected(`window, ${runtime}`);
-    const phone = await world.within(app.handlers['launch-session'](null, { mode: 'new', runtime, projectPath: folders.app, projectId: 'p1', options: keys }), 'the phone');
-    assert.deepEqual(Object.keys(phone), ['sessionId']);
-    unprotected(`phone, ${runtime}`);
-    // A schedule's own options take only the fields of its CLI; its folder's settings may have anything.
-    db.setSetting(`project:${folders.app}`, keys);
-    const schedule = world.projects.createSchedule({ name: runtime, prompt: 'Scheduled', projectId: 'p1', cli: runtime, every: 'day' }).schedule;
-    assert.equal((await app.read('sessionLauncher').runSchedule(schedule.id)).error, undefined);
-    unprotected(`schedule, ${runtime}`);
-    db.deleteSetting(`project:${folders.app}`);
-  }
-  // An agent's start is protected whatever its folder's settings say.
-  db.setSetting(`project:${folders.app}`, { ...keys, customArgs: '--verbose' });
+  await app.open('window', { projectId: 'p1', ...keys });
+  without('window');
+  await app.phone({ mode: 'new', runtime: 'claude', projectId: 'p1', options: keys });
+  without('phone');
+  db.setSetting(`project:${folders.app}`, keys);
+  const schedule = world.projects.createSchedule({ name: 'claude', prompt: 'Scheduled', projectId: 'p1', cli: 'claude', every: 'day' }).schedule;
+  assert.equal((await app.read('sessionLauncher').runSchedule(schedule.id)).error, undefined);
+  without('schedule');
+  // An agent's start asks for them, and gets none while no hook is given.
   const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
-  for (const cli of ['claude', 'codex']) {
-    assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli })).error, undefined);
-    assert.equal(Object.hasOwn(app.inputs.at(-1), 'protection'), true, cli);
-    assert.equal(app.started.at(-1).args.at(-1).includes('local.env.sh'), false, cli);
-  }
-  assert.deepEqual(app.errors, []);
-});
-
-inApp('an OpenCode session that another one starts sources no local.env.sh either, and one of the user does', async (world) => {
-  const { folders, fs, path } = world;
-  const app = await world.start();
-  for (const folder of [folders.app, folders['app-api']]) fs.writeFileSync(path.join(folder, 'local.env.sh'), 'PROJECT_VALUE=1\n');
-  await app.open('own-opencode', { runtime: 'opencode', projectId: 'p1' });
-  assert.ok(app.started.at(-1).args.at(-1).startsWith(`set -a; . '${path.join(folders.app, 'local.env.sh')}'; set +a; `));
-  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
-  const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
-  assert.equal(child.error, undefined);
-  assert.equal(child.cli, 'opencode');
-  const { args, labels } = app.started.at(-1);
-  assert.equal(labels.runtime, 'opencode');
-  assert.equal(args.at(-1).includes('local.env.sh'), false, args.at(-1));
-  assert.equal(Object.hasOwn(app.inputs.at(-1), 'protection'), false, 'nothing else for now');
+  const asked = [];
+  const { launchedClaudeSettings } = app.context;
+  app.context.launchedClaudeSettings = (...args) => { asked.push(args); return launchedClaudeSettings(...args); };
+  assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it' })).error, undefined);
+  assert.deepEqual(asked, [[]]);
+  without('agent');
   assert.deepEqual(app.errors, []);
 });
 
@@ -2624,7 +2355,7 @@ inApp('an OpenCode session with the tools starts through its launch script, and 
   assert.deepEqual(app.errors, []);
 });
 
-inApp('an OpenCode session that another session starts gets its prompt with one Task line, through the script, without local.env.sh', async (world) => {
+inApp('an OpenCode session that another session starts gets its prompt with one Task line, through the script, with local.env.sh', async (world) => {
   const { folders, fs, path } = world;
   const app = await world.start();
   fs.writeFileSync(path.join(folders.app, 'local.env.sh'), 'PROJECT_VALUE=1\n');
@@ -2633,123 +2364,9 @@ inApp('an OpenCode session that another session starts gets its prompt with one 
   assert.equal(child.error, undefined);
   const command = app.started.at(-1).args.at(-1);
   assert.ok(command.includes('opencode-launch.sh'), command);
-  assert.equal(command.includes('local.env.sh'), false);
+  assert.ok(command.startsWith(`set -a; . '${path.join(folders.app, 'local.env.sh')}'; set +a; `), command);
   const cli = world.runCli(app.started.at(-1));
   assert.deepEqual(cli.args.slice(2), ['--prompt', 'Task:\nDo it']);
-  assert.deepEqual(app.errors, []);
-});
-
-inApp('an OpenCode session that another one starts is refused where its folder or one above it has OpenCode settings, and leaves nothing', async (world) => {
-  const { folders, fs, path, db, bridge } = world;
-  const app = await world.start();
-  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
-  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
-  const sentence = `The folder ${folders.app} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
-  const launchDir = path.join(db.DATA_DIR, 'opencode-launch');
-  const launchFolders = () => (fs.existsSync(launchDir) ? fs.readdirSync(launchDir).filter(name => name !== 'opencode-launch.sh') : []);
-  const traces = id => [
-    world.files().filter(name => name !== 'lead.json'), world.hashOf(id), world.locks(), app.activeSessions.has(id), bridge.listPendingDiffs(), launchFolders(),
-  ];
-  const { lstatSync } = app.context.fs;
-  const above = path.join(path.dirname(folders.app), '.opencode');
-  const unchecked = `Switchboard could not check the OpenCode settings in ${path.dirname(folders.app)}, so the session was not started.`;
-  const cases = [
-    ['opencode.json in the folder', () => fs.writeFileSync(path.join(folders.app, 'opencode.json'), '{}'), () => fs.rmSync(path.join(folders.app, 'opencode.json')), sentence],
-    ['.opencode with a plugin above it', () => fs.mkdirSync(path.join(above, 'plugin'), { recursive: true }), () => fs.rmSync(above, { recursive: true }), sentence],
-    ['an error other than a missing entry', () => {
-      app.context.fs.lstatSync = (at, ...rest) => { if (at === above) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return lstatSync(at, ...rest); };
-    }, () => { app.context.fs.lstatSync = lstatSync; }, unchecked],
-  ];
-  const before = app.started.length;
-  for (const [what, make, undo, refusal] of cases) {
-    make();
-    // From the core: no squad either.
-    assert.deepEqual(await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' }), { error: refusal }, what);
-    assert.equal(db.getMeta('lead')?.squadId ?? null, null, 'no squad');
-    // From open-terminal itself.
-    const result = await app.handlers['open-terminal'](null, 'refused-oc', folders.app, true, { runtime: 'opencode', launch });
-    assert.deepEqual(world.plain(result), { ok: false, error: refusal }, what);
-    assert.equal(app.started.length, before, 'nothing started');
-    assert.deepEqual(traces('refused-oc'), [[], null, [], false, [], []], what);
-    undo();
-  }
-  // The user's own OpenCode session there starts as before, and Claude and Codex sessions that another one starts.
-  fs.writeFileSync(path.join(folders.app, 'opencode.json'), '{}');
-  assert.equal((await app.open('own-oc', { runtime: 'opencode', projectId: 'p1' })).ok, true);
-  assert.equal(app.started.length, before + 1);
-  for (const cli of ['claude', 'codex']) assert.equal((await world.use(lead, 'start_session', { prompt: 'Do it', cli })).error, undefined, cli);
-  fs.rmSync(path.join(folders.app, 'opencode.json'));
-  const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
-  assert.equal(child.error, undefined, 'and then it starts');
-  assert.deepEqual(app.errors, []);
-});
-
-inApp("an OpenCode session that another one starts is checked again before the app's first request for its folder: ended during its start, never once it runs", async (world) => {
-  const { folders, fs, path, db } = world;
-  const sentence = `The folder ${folders.app} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
-  const launchDir = path.join(db.DATA_DIR, 'opencode-launch');
-  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
-  const watch = (app) => {
-    const terminals = [];
-    const { spawnSessionPty } = app.context;
-    app.context.spawnSessionPty = (...args) => { terminals.push(spawnSessionPty(...args)); return terminals.at(-1); };
-    return terminals;
-  };
-  const opencodeJson = path.join(folders.app, 'opencode.json');
-
-  // During the start: without the script (fish), the first request comes right after the process has started.
-  const fish = await world.start({ shell: '/opt/none/fish' });
-  const fishTerminals = watch(fish);
-  fish.hooks.spawn = () => fs.writeFileSync(opencodeJson, '{}'); // after the start's own check
-  const refused = await fish.handlers['open-terminal'](null, 'oc-fish', folders.app, true, { runtime: 'opencode', launch });
-  fish.hooks.spawn = null;
-  assert.deepEqual(world.plain(refused), { ok: false, error: sentence }, 'its caller hears it');
-  assert.equal(fishTerminals.length, 1, 'it had started');
-  assert.equal(fishTerminals[0].kills, 1, 'its process is ended');
-  assert.equal(fish.activeSessions.has('oc-fish'), false);
-  assert.equal(db.getMeta('oc-fish')?.launchedBy ?? null, null, 'and is linked to no one');
-  fishTerminals[0].exit();
-  fs.rmSync(opencodeJson);
-  await fish.crash();
-
-  // After the start (through the script, which does not wait for it), once it runs: it goes on without the tools,
-  // and needs the user's attention.
-  const app = await world.start();
-  const lead = await app.cli('lead', { projectId: 'p1', mcpEmulation: false });
-  const terminals = watch(app);
-  const attention = id => world.plain(app.events.filter(([channel, [about]]) => channel === 'terminal-notification' && about === id));
-  const child = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
-  assert.equal(child.error, undefined);
-  const session = app.activeSessions.get(child.sessionId);
-  assert.ok(session.opencode.tools);
-  fs.writeFileSync(opencodeJson, '{}');
-  // The script says where the service is, and that it did not start it: OpenCode runs, and the tools would come later.
-  const command = app.started.at(-1).args.at(-1);
-  const launchFolder = new RegExp(`'(${launchDir}/[0-9a-f-]{36})'`).exec(command)[1];
-  fs.writeFileSync(path.join(launchFolder, 'state'), `${path.join(world.home, '.local', 'state')}\nunstarted\n`);
-  await world.until(() => attention(child.sessionId).length > 0, 'the attention');
-  // It runs on: the sentence says so, not that it cannot start.
-  const runsOn = `The folder ${folders.app} or a folder above it has OpenCode settings, or they could not be checked, so this session runs on without Switchboard's tools.`;
-  assert.deepEqual(attention(child.sessionId), [['terminal-notification', [child.sessionId, runsOn, 'attention']]]);
-  assert.equal(session._needsAttention, true);
-  assert.deepEqual([session.opencode.tools, session.opencode.folders], [false, []], 'no tools, no folder connected');
-  assert.equal(terminals.at(-1).kills, 0, 'it is not ended');
-  assert.equal(app.activeSessions.get(child.sessionId), session);
-  terminals.at(-1).exit();
-  assert.deepEqual(fs.readdirSync(launchDir), ['opencode-launch.sh'], 'its launch folder goes at its end');
-  assert.equal(session.opencode, null);
-
-  // Refused during its preparation, before its first turn (opencode-tools.js calls refuse): it ends, with the notice.
-  fs.rmSync(opencodeJson);
-  const second = await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' });
-  assert.equal(second.error, undefined);
-  const ending = app.activeSessions.get(second.sessionId);
-  app.read('refusedAfterStart')(second.sessionId, ending, sentence);
-  assert.deepEqual(attention(second.sessionId), [['terminal-notification', [second.sessionId, sentence, 'attention']]]);
-  assert.equal(terminals.at(-1).kills, 1, 'its process is ended');
-  assert.equal(app.activeSessions.has(second.sessionId), false);
-  terminals.at(-1).exit();
-  assert.deepEqual(fs.readdirSync(launchDir), ['opencode-launch.sh']);
   assert.deepEqual(app.errors, []);
 });
 
@@ -2795,7 +2412,6 @@ inApp('a chosen OpenCode model is checked with its service before the start: a w
   const { db, folders, fs, path } = world;
   const app = await world.start();
   const tools = app.read('opencodeTools');
-  const { checkChoice } = tools;
   const sentence = 'OpenCode has no model named "p/nope" for this folder. Available: p/m.';
   const asked = [];
   tools.checkChoice = async (input) => { asked.push(world.plain(input)); return { error: sentence }; };
@@ -2826,16 +2442,6 @@ inApp('a chosen OpenCode model is checked with its service before the start: a w
   assert.equal(asked.length, count);
   assert.equal(planned.at(-1).choice, null);
 
-  // A start by another session in a folder with OpenCode settings: R81's sentence, from the check before the start
-  // (opencode-tools.test.js: before any request names the folder), and nothing started.
-  tools.checkChoice = checkChoice;
-  fs.writeFileSync(path.join(folders.app, 'opencode.json'), '{}');
-  const launch = { launchedBy: 'lead', squadId: 'sq', squadName: 'one' };
-  const startedBefore = app.started.length;
-  const r81 = await app.handlers['open-terminal'](null, 'm-r81', folders.app, true, { runtime: 'opencode', launch, opencodeModel: 'p/m' });
-  assert.deepEqual(world.plain(r81), { ok: false, error: `The folder ${folders.app} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.` });
-  assert.deepEqual([app.started.length, app.activeSessions.has('m-r81'), launchFolders().length], [startedBefore, false, 2], 'only the two that run');
-  fs.rmSync(path.join(folders.app, 'opencode.json'));
   for (const id of ['m-ok', 'm-none']) await app.exit(id);
   assert.deepEqual(launchFolders(), []);
   assert.deepEqual(app.errors, []);

@@ -660,11 +660,6 @@ test('the code graph never delays the start beyond the deadline of an optional s
   }
   const rejected = prepare({ input: { graph: true }, link: { graph: () => Promise.reject(new Error('no')) } });
   assert.deepEqual(await rejected.result, { ok: true });
-  // A folder that must not be named (protected-launch.js, the second check): no ready, and nothing after it.
-  const refused = prepare({ input: { graph: true, tools: false }, link: { graph: () => null } });
-  assert.equal((await refused.result).ok, false);
-  assert.deepEqual(refused.steps, ['connect', 'discover', ['graph', '/Users/demo/app-real']]);
-  assert.deepEqual(refused.fs.writes, []);
 });
 
 test('if any step fails, ready is never created', async () => {

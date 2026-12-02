@@ -196,16 +196,3 @@ test('a launch that another one was faster than says which session is open, unde
   // It has ended since: there is only the id that was asked for.
   assert.deepEqual(await launchWhile([['two', { launchedAs: 'one', exited: true }]]), answer('one'));
 });
-
-test('a start that Codex asks the user about says so, and only that one', async () => {
-  for (const [openResult, expected] of [
-    [{ ok: true, reattached: false, mcpActive: false, codexRestricted: true }, { codexRestricted: true }],
-    [{ ok: true, reattached: false, mcpActive: false }, {}],
-    [{ ok: true, codexRestricted: false }, {}],
-  ]) {
-    const { launcher } = setup({ openResult });
-    const { sessionId, ...rest } = await launcher.launch({ mode: 'new', projectPath: '/p/app', runtime: 'codex' }, { launch: { launchedBy: 'p1' } });
-    assert.match(sessionId, /^[0-9a-f-]{36}$/);
-    assert.deepEqual(rest, expected);
-  }
-});

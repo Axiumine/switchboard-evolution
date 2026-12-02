@@ -432,7 +432,7 @@ const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
  * Argv for the claude binary. Returned as an array so the caller can quote it
  * for the target shell rather than building a command string here.
  */
-function buildLaunchArgs({ sessionId, isNew, options, protection }) {
+function buildLaunchArgs({ sessionId, isNew, options, settings }) {
   const args = [];
   // These options accept multiple values. Keep them before the required
   // session selector so it ends their lists before the positional prompt.
@@ -448,13 +448,9 @@ function buildLaunchArgs({ sessionId, isNew, options, protection }) {
     const dirs = String(options.addDirs).split(',').map(d => d.trim()).filter(Boolean);
     for (const dir of dirs) args.push('--add-dir', dir);
   }
-  // A session that another one started (protected-launch.js): only the user's
-  // settings, and the project's stricter ones in one object. Its own folder
-  // comes as a path of its own, which a comma in it cannot split.
-  if (protection) {
-    if (protection.addDir) args.push('--add-dir', String(protection.addDir));
-    args.push('--setting-sources', String(protection.settingSources), '--settings', JSON.stringify(protection.settings));
-  }
+  // The app's own hooks for a session that another one started (main.js,
+  // launched-settings.js), along with the user's settings.
+  if (settings) args.push('--settings', JSON.stringify(settings));
   // --worktree only applies when STARTING a session — it creates a fresh
   // isolated git worktree. Resuming (isNew === false) must reuse the
   // session's existing directory, so ignore the worktree option on resume
@@ -494,11 +490,9 @@ function buildLaunchArgs({ sessionId, isNew, options, protection }) {
     }
   }
 
-  // A protected start's CLAUDE.md text comes first, then a blank line and the
-  // user's own: the order Claude gives a file's text and this option's. One
-  // option: Claude's documentation does not say what it does with two.
-  const appended = [protection?.appendSystemPrompt, options?.appendSystemPrompt].filter(Boolean).map(String);
-  if (appended.length) args.push('--append-system-prompt', appended.join('\n\n'));
+  if (options?.appendSystemPrompt) {
+    args.push('--append-system-prompt', String(options.appendSystemPrompt));
+  }
 
   // A first prompt, as the positional argument. Only for a brand-new session:
   // a resume continues where it was, and a fork carries its parent's prompt.

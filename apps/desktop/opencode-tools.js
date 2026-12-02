@@ -25,12 +25,6 @@
 //   isMoving      a move to another folder is being connected
 //   isTooOld      its service is older than 2.4.1, or has no route for the tools
 //   ended         aborted at its end, which stops its preparation
-//   isProtected   another session started it: its folder is checked again right
-//                 before the app's first request that names it (recheck), and
-//                 every folder it moves to before it is connected (move)
-//   isChecked     that check of its start folder was made (once)
-//   refused       the sentence, when that check found OpenCode settings
-//   refusedFolders  the real folders it moved to that the check refused
 //   usesModel     a model or effort was chosen for this start
 //   graph         the code graph's server to add for its folder (knowledge.js
 //                 sessionLaunch), or null
@@ -41,8 +35,7 @@
 // service what it does (usesService). The Stop button and stop_session are the
 // user's and the agents' own choice: they stop any OpenCode session the app
 // opened in a service of 2.4.1 or newer, when one is registered; without one,
-// its terminal alone, as before. Their requests name the session's folder only
-// once the checks of a session that another one started have accepted it.
+// its terminal alone, as before.
 // The database also records which sessions have the app's instructions
 // (`texts`, db.js opencodeText), over restarts: only those are ever asked to
 // drop them. Apart from a Stop, the service is never contacted for a session
@@ -61,7 +54,6 @@ const { createOpencodeCaller } = require('./opencode-caller');
 const { createOpencodeMcpHost } = require('./opencode-mcp-host');
 const { createOpencodeGraph } = require('./opencode-graph');
 const { opencodeRegistered } = require('./cbm-locator');
-const { opencodeSettingsError } = require('./protected-launch');
 const {
   OPTIONAL_DEADLINE_MS, REQUIRED_DEADLINE_MS, ensureWrapper, createLaunchFolder, removeLaunchFolder, removeLaunchFolders,
   runsOwnServer, canUseScript, launchCommand, prepareOpencodeLaunch,
@@ -69,8 +61,6 @@ const {
 
 const NOT_STARTED = 'Switchboard could not set the model for this OpenCode session, so it was not started.';
 const NEED_VERSION = "Switchboard's tools need OpenCode 2.4.1 or newer.";
-// A session that may run already is never ended for its folder's settings (R82): it goes on there without the tools.
-const runsOnWithoutTools = folder => `The folder ${folder} or a folder above it has OpenCode settings, or they could not be checked, so this session runs on without Switchboard's tools.`;
 // One deadline for a Stop, under the phone's 20 s: then its requests are aborted, and the terminal closes.
 const STOP_DEADLINE_MS = 15_000;
 const MOVE_TIME_LIMIT_MS = 30_000;
@@ -100,14 +90,9 @@ function instructionsFor(name) {
  *   checkCaller(id)       the core's, the last check of every call
  *   settingsFor(folder)   effectiveSettings
  *   sessions              the app's activeSessions
- *   emit                  broadcast.js's, for the one message about the version, and the
- *                         attention of a session whose folder has OpenCode settings
+ *   emit                  broadcast.js's, for the one message about the version
  *   texts                 { has(openCodeId), set(openCodeId, written) }: which sessions have the
  *                         app's instructions in OpenCode (db.js opencodeText)
- *   refuse(key, session, sentence)  end a session that another one started, whose folder
- *                         has OpenCode settings at the second check, during its preparation
- *                         (before its first turn) when open-terminal no longer waits for it
- *   checkFolder(folder)   that check (protected-launch.js): its sentence, or null
  *   hasRegistration(stateHome)  whether a service is registered there at all: without
  *                         one, a TUI runs its own server, which ends with it
  *   hasGraph(folder)      whether OpenCode's configuration has CBM for that folder
@@ -115,9 +100,8 @@ function instructionsFor(name) {
  */
 function createOpencodeTools({
   dataDir, home, env = process.env, platform = process.platform, harness, handleRpc, checkCaller, settingsFor, sessions, emit,
-  texts, log, refuse, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
+  texts, log, timers = { setTimeout, clearTimeout, now: Date.now }, realpath = fs.realpathSync, WebSocket = require('ws'),
   makeService = createOpencodeService, makeHost = createOpencodeMcpHost, makeGraph = createOpencodeGraph, prepare = prepareOpencodeLaunch,
-  checkFolder = folder => opencodeSettingsError({ folder, fs, paths: path }),
   hasRegistration = stateHome => fs.existsSync(path.join(stateHome, 'opencode', 'service.json')),
   hasGraph = folder => opencodeRegistered({ env, home, folder }),
 }) {
@@ -126,11 +110,8 @@ function createOpencodeTools({
   const defaultStateHome = path.isAbsolute(env.XDG_STATE_HOME || '') ? env.XDG_STATE_HOME : path.join(home, '.local', 'state');
   const links = new Map(); // state folder → { service, sessions, host, graph, isTold }
   const stateHomes = new Map(); // OpenCode id → where its launch script said its service is, for a stop after its end
-  // For a stop after a session's end: the OpenCode id of a key it ended under (a new one keeps its first key until its
-  // re-key), and the OpenCode ids of sessions whose folder no request may name (another session started them, and their
-  // folder was not accepted).
+  // For a stop after a session's end: the OpenCode id of a key it ended under (a new one keeps its first key until its re-key).
   const endedIds = new Map();
-  const unnamedFolders = new Set();
   let isClosed = false;
   let holders = 0;
 
@@ -239,11 +220,6 @@ function createOpencodeTools({
    * once the connection is there, unless it already was for this start.
    */
   async function attachLater(session, own) {
-    // After the preparation the session may run already: a refusal never ends it.
-    if (recheck(session, own)) {
-      askAttention(session, own, runsOnWithoutTools(session.projectPath));
-      return;
-    }
     const link = linkFor(own.stateHome);
     const folder = attach(own, link, session.projectPath);
     if (!folder) return;
@@ -292,12 +268,12 @@ function createOpencodeTools({
     letGo(own);
   }
 
-  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32', isProtected = false, usesModel = false, graph = null } = {}) {
+  function makeOwn(key, openCodeId, { stateHome = defaultStateHome, launchFolder = null, canHaveTools = platform !== 'win32', usesModel = false, graph = null } = {}) {
     holders += 1;
     return {
       openCodeId, key, holder: `opencode-${holders}`, stateHome, folders: [], tools: false, hasText: false,
-      launchFolder, canHaveTools, isMoving: false, isTooOld: false, ended: new AbortController(), isProtected, refused: null, isChecked: false,
-      refusedFolders: new Set(), usesModel, graph: canHaveTools ? graph : null, graphFolder: null,
+      launchFolder, canHaveTools, isMoving: false, isTooOld: false, ended: new AbortController(), usesModel,
+      graph: canHaveTools ? graph : null, graphFolder: null,
     };
   }
 
@@ -310,54 +286,15 @@ function createOpencodeTools({
     return link.graph.ensure(folder, own.graph);
   }
 
-  /**
-   * After the start: without the script, picked up again, or a preparation
-   * that did not get to it. Like the tools, never for a folder the second
-   * check of a session that another one started refuses.
-   */
+  /** After the start: without the script, picked up again, or a preparation that did not get to it. */
   function graphLater(session, own) {
-    if (!own.graph || own.graphFolder || own.isTooOld || isClosed || recheck(session, own)) return;
+    if (!own.graph || own.graphFolder || own.isTooOld || isClosed) return;
     ensureGraph(own, linkFor(own.stateHome), session.projectPath);
   }
 
   function letGraphGo(own) {
     if (own.graphFolder) links.get(own.stateHome)?.graph.release(own.graphFolder);
     own.graphFolder = null;
-  }
-
-  // --- A session that another one started (protected-launch.js) ---
-
-  /**
-   * Its folder was checked in open-terminal; a file can come after that. Right
-   * before the app's first request that names the folder, it is checked again,
-   * once: the sentence when it now has OpenCode settings, and then the session
-   * has no tools and no request is sent. Null for any other session.
-   */
-  function recheck(session, own) {
-    if (own.isProtected && !own.isChecked) {
-      own.isChecked = true;
-      own.refused = checkFolder(session.projectPath);
-      if (own.refused) {
-        own.tools = false;
-        log.info(`[opencode] ${own.key}: no request names its folder: ${own.refused}`);
-      }
-    }
-    return own.refused;
-  }
-
-  /**
-   * Refused in its preparation, before its first turn, when open-terminal no
-   * longer waits: it ends, as a failed start, and the user is told why (main.js).
-   */
-  function endRefused(session, own) {
-    if (session.opencode === own && !session.exited) refuse(own.key, session, own.refused);
-  }
-
-  /** Refused once it may run: it goes on without the tools there, and needs the user's attention, with why. */
-  function askAttention(session, own, sentence) {
-    if (session.opencode !== own || session.exited) return;
-    session._needsAttention = true;
-    emit('terminal-notification', currentId(session, own.key), sentence, 'attention');
   }
 
   // --- The launch ---
@@ -372,18 +309,12 @@ function createOpencodeTools({
    * that was asked. An effort alone gets the session's model, or the folder's
    * for a new one. When the service cannot answer yet, the preparation checks
    * them (isChecked false). A resumed session must be idle.
-   * A session that another one asked for is refused first for its folder's
-   * OpenCode settings, before any request names the folder.
    */
   async function checkChoice({ launchId, projectPath, isNew, options, shell }) {
     const { model, variant } = chosenIn(options);
     if (!model && !variant) return null;
     const unchecked = { model, variant, isChecked: false };
     if (!canUseScript({ shell, platform, customArgs: options?.customArgs })) return unchecked; // plan refuses it
-    if (options?.launch) {
-      const refused = checkFolder(projectPath);
-      if (refused) return { error: refused };
-    }
     const link = linkFor(defaultStateHome);
     if (!(await link.service.discover()).ok) return unchecked;
     const directory = realOrNull(projectPath) ?? projectPath;
@@ -408,11 +339,9 @@ function createOpencodeTools({
     const tools = canHaveTools && !!settingsFor(projectPath).agentSessions;
     // A server of its own (--server, --standalone, Windows) is not the shared service.
     const graphServer = canHaveTools && graph ? graph : null;
-    // Only main.js sets `launch`, for a session that another one asked for.
-    const isProtected = !!options?.launch;
     const decided = {
       openCodeId: launchId, isNew, tools, graph: graphServer, canHaveTools, mode, model, variant, asked, isChecked: !!choice?.isChecked,
-      checkedIn: choice?.isChecked ? choice.stateHome ?? null : null, script: null, launchFolder: null, isProtected,
+      checkedIn: choice?.isChecked ? choice.stateHome ?? null : null, script: null, launchFolder: null,
     };
     if (!tools && !graphServer && mode === 'optional') return decided;
     // An effort alone is for a model: a new session's would be the folder's, which the service did not give.
@@ -445,9 +374,8 @@ function createOpencodeTools({
     return {
       service: link.service,
       sessions: {
-        create: input => (recheck(session, own) ? { ok: false, error: own.refused } : link.sessions.create(input)),
-        // The list of models names the folder: without the tools, it is the first request that does.
-        choose: input => (recheck(session, own) ? { ok: false, error: own.refused } : link.sessions.choose(input)),
+        create: input => link.sessions.create(input),
+        choose: input => link.sessions.choose(input),
         state: (id, folder) => link.sessions.state(id, folder),
         setModel: (id, folder, choice) => link.sessions.setModel(id, folder, choice),
         async setInstructions(openCodeId, folder, text) {
@@ -456,9 +384,8 @@ function createOpencodeTools({
           return written;
         },
       },
-      attach: directory => (recheck(session, own) ? null : attach(own, link, directory)),
-      // Its first request names the folder too: the check comes first.
-      graph: folder => (recheck(session, own) ? null : ensureGraph(own, link, folder)),
+      attach: directory => attach(own, link, directory),
+      graph: folder => ensureGraph(own, link, folder),
       ready: folder => link.host.ready(folder),
       instructions: folder => instructionsFor(link.host.serverName(folder) ?? name),
       tooOld: () => tooOld(link, session),
@@ -468,21 +395,16 @@ function createOpencodeTools({
   /**
    * The session's process has started, under `key`. Its id is tracked now, not
    * once OpenCode has written it. Returns the preparation's promise for a
-   * required start, which open-terminal waits for, and a failed one for a start
-   * without the script that recheck refuses at once; null for any other.
+   * required start, which open-terminal waits for; null for any other.
    */
   function started(key, session, decided) {
     const own = makeOwn(key, decided.openCodeId, {
-      launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools, isProtected: decided.isProtected, usesModel: decided.mode === 'required',
-      graph: decided.graph,
+      launchFolder: decided.launchFolder, canHaveTools: decided.canHaveTools, usesModel: decided.mode === 'required', graph: decided.graph,
     });
     session.opencode = own;
     if (decided.tools) giveTools(own);
     else if (!decided.isNew && decided.canHaveTools && hasRecordedText(decided.openCodeId)) takeAwayOldText(session, own);
     if (!decided.script) {
-      if (!decided.tools && !own.graph) return null;
-      // The first request comes now, while open-terminal still waits for this: it tells the caller.
-      if (recheck(session, own)) return Promise.resolve({ ok: false, error: own.refused });
       if (decided.tools) attachLater(session, own);
       graphLater(session, own);
       return null;
@@ -493,11 +415,6 @@ function createOpencodeTools({
       isChecked: decided.isChecked, checkedIn: decided.checkedIn,
       deadlineMs: decided.mode === 'required' ? REQUIRED_DEADLINE_MS : OPTIONAL_DEADLINE_MS, signal: own.ended.signal,
     }, { timers, realpath, connect: stateHome => connectFor(session, own, stateHome) }).then((result) => {
-      if (own.refused) {
-        // A required start is still on, and open-terminal tells its caller; an optional one is over.
-        if (decided.mode === 'optional') endRefused(session, own);
-        return { ok: false, error: own.refused };
-      }
       if (result.ok) return result;
       log.info(`[opencode] ${key}: ${decided.mode === 'required' ? 'not started' : 'started without waiting for its tools'}: ${result.error}`);
       // An optional start goes on without the guarantee: the tools, and the text of a
@@ -514,7 +431,7 @@ function createOpencodeTools({
   // --- What a session does, and its stop (design 5c) ---
 
   /** Does the app ask the service about this session? Only with the tools or a chosen model, and where they can work. */
-  const usesService = own => !!own && own.canHaveTools && !own.isTooOld && !own.refused && (own.tools || own.usesModel);
+  const usesService = own => !!own && own.canHaveTools && !own.isTooOld && (own.tools || own.usesModel);
   const folderOf = session => realOrNull(session.projectPath) ?? session.projectPath;
 
   /** Does the app ask the service about this session now? Not without a service registered: the TUI then runs its own. */
@@ -571,37 +488,30 @@ function createOpencodeTools({
   }
 
   /**
-   * May a request name this session's folder? Not for one that another session
-   * started until its second check has accepted the folder (R81): a refused one
-   * runs on (R82), and is still stopped, without its folder.
-   */
-  const mayNameFolder = own => !own.isProtected || (own.isChecked && !own.refused);
-
-  /**
    * The Stop of an open OpenCode session, its terminal closed afterwards: for
    * any session the app opened, with the tools or not (the user asked for it),
    * where a service can have it: not on Windows or with its own server, and
    * only under an id of OpenCode's. null at once for any other, whose terminal
-   * alone stops it. Without its folder, its automations are 'not checked'.
+   * alone stops it.
    */
   function stop(key, session) {
     const own = session?.opencode;
     if (!own?.canHaveTools || !SESSION_ID.test(String(own.openCodeId))) return null;
-    return stopThere(own.stateHome, own.openCodeId, mayNameFolder(own) ? folderOf(session) : null, id => isOtherOpen(id, session));
+    return stopThere(own.stateHome, own.openCodeId, folderOf(session), id => isOtherOpen(id, session));
   }
 
   /**
    * stop_session on a session whose terminal has already closed, by the core's
    * id for it: its agent may still work in the service. The same stop, by the
    * id OpenCode has for it (a new one ended before its re-key is known by its
-   * first key), in the service its launch script named (or the default one),
-   * and as the session's checks allowed its folder to be named. null at once
-   * where there can be none of 2.4.1 or newer to ask: today's answer then holds.
+   * first key), in the service its launch script named (or the default one).
+   * Without its folder, its automations are 'not checked'. null at once where
+   * there can be none of 2.4.1 or newer to ask: today's answer then holds.
    */
   function stopEnded(id, folder) {
     const openCodeId = endedIds.get(id) ?? id;
     if (platform === 'win32' || !SESSION_ID.test(String(openCodeId))) return null;
-    const directory = folder && !unnamedFolders.has(openCodeId) ? realOrNull(folder) ?? folder : null;
+    const directory = folder ? realOrNull(folder) ?? folder : null;
     return stopThere(stateHomes.get(openCodeId) ?? defaultStateHome, openCodeId, directory, other => isOtherOpen(other, null));
   }
 
@@ -633,10 +543,8 @@ function createOpencodeTools({
     if (!own) return;
     session.opencode = null;
     own.ended.abort();
-    // A stop_session after its end finds it by the key it ended under, and names its folder only if it could before.
+    // A stop_session after its end finds it by the key it ended under.
     endedIds.set(own.key, own.openCodeId);
-    if (mayNameFolder(own)) unnamedFolders.delete(own.openCodeId);
-    else unnamedFolders.add(own.openCodeId);
     letGo(own);
     letGraphGo(own);
     // Its id stays known: OpenCode may still make its calls, which are told that it is not open.
@@ -657,7 +565,6 @@ function createOpencodeTools({
   function settingsChanged() {
     for (const session of liveSessions()) {
       const own = session.opencode;
-      if (own.refused) continue; // its folder was refused: never the tools
       const isOn = own.canHaveTools && !!settingsFor(session.projectPath).agentSessions;
       if (isOn === own.tools) continue;
       if (isOn) {
@@ -669,21 +576,8 @@ function createOpencodeTools({
     }
   }
 
-  /**
-   * A session in another folder now (OpenCode's database says so): the new
-   * folder first, then the old one goes. For one that another session started,
-   * the new folder is checked first, as its start folder was: with OpenCode
-   * settings, or when it cannot be checked, it is not connected, and the
-   * session runs on there without the tools.
-   */
-  async function move(session, own, directory, real) {
-    const refused = own.isProtected ? checkFolder(directory) : null;
-    if (refused) {
-      own.refusedFolders.add(real);
-      log.info(`[opencode] ${own.key}: the folder it moved to is not connected: ${refused}`);
-      askAttention(session, own, runsOnWithoutTools(directory));
-      return;
-    }
+  /** A session in another folder now (OpenCode's database says so): the new folder first, then the old one goes. */
+  async function move(session, own, directory) {
     own.isMoving = true;
     const link = linkFor(own.stateHome);
     const before = [...own.folders];
@@ -707,7 +601,7 @@ function createOpencodeTools({
       let directory = null;
       try { directory = harness().sessionFolder(own.openCodeId); } catch {}
       const real = directory && realOrNull(directory);
-      if (real && !own.folders.includes(real) && !own.refusedFolders.has(real)) move(session, own, directory, real);
+      if (real && !own.folders.includes(real)) move(session, own, directory);
     }
   }
 

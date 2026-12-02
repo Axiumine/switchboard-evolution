@@ -283,7 +283,6 @@ function appSide(world, { waitMs = 0, agentSessions = true } = {}) {
   for (const level of ['info', 'warn', 'error', 'debug']) log[level] = (...args) => log.lines.push(`${level} ${args.map(String).join(' ')}`);
   const sessions = new Map();
   const texts = new Set(); // the database's record of which sessions have the instructions (db.js opencodeText)
-  const refused = []; // R81: sessions refused after their start (none here: no session is started by another one)
   const tools = createOpencodeTools({
     dataDir: world.at('app-data'), home: world.env.HOME, env: world.env,
     harness: () => require('../harnesses').getHarness('opencode'),
@@ -292,9 +291,8 @@ function appSide(world, { waitMs = 0, agentSessions = true } = {}) {
     settingsFor: () => ({ agentSessions }),
     sessions, emit: () => {}, log,
     texts: { has: id => texts.has(id), set: (id, written) => (written ? texts.add(id) : texts.delete(id)) },
-    refuse: (key, session, sentence) => refused.push([key, sentence]),
   });
-  return { tools, calls, sessions, log, texts, refused };
+  return { tools, calls, sessions, log, texts };
 }
 
 /**

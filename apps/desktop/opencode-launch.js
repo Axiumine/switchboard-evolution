@@ -304,7 +304,7 @@ function parseState(text) {
  * Nothing is created after the deadline, which starts when the script has spoken.
  *   connect(stateHome)  { service, sessions, attach(directory) → real folder | null,
  *                       ready(folder), instructions(folder), tooOld(),
- *                       graph(folder) → a promise, or null when the folder must not be named }
+ *                       graph(folder) → a promise }
  *   signal              aborted when the session ends
  */
 async function prepareOpencodeLaunch(
@@ -371,10 +371,7 @@ async function prepareOpencodeLaunch(
     if (!(await inTime(link.ready(folder)))) return failed('the tools were not ready in time');
   } else {
     try { folder = realpath(directory); } catch { return failed('the folder is not there'); }
-    if (graph) {
-      graphDone = link.graph(folder);
-      if (!graphDone) return failed('the folder must not be named');
-    }
+    if (graph) graphDone = link.graph(folder);
   }
   // A session that has ended meanwhile gets nothing more.
   if (signal?.aborted) return failed('the session ended');

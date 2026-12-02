@@ -208,16 +208,6 @@ function envSourcePrefix(shellPath, files, { windows = isWindows } = {}) {
   return `set -a; ${sources.join('; ')}; set +a; `;
 }
 
-/**
- * What goes after envSourcePrefix's, for variables that neither the environment
- * files nor the user's own startup files may change: `export ONE='1'; `. Empty
- * for the shells that do not source the files.
- */
-function envExportPrefix(shellPath, vars) {
-  if (!isPosixShell(shellPath)) return '';
-  return Object.entries(vars).map(([name, value]) => `export ${name}=${quoteArgForShell(shellPath, value)}; `).join('');
-}
-
 // Startup files can override the inherited proxy settings. Extend the final
 // values after sourcing those files, before starting the authenticated CLI.
 function loopbackProxyPrefix(shellPath, address) {
@@ -257,4 +247,4 @@ function shellArgs(shellPath, cmd, extraArgs) {
   return [];
 }
 
-module.exports = { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgForShell, quoteArgvForShell, isPosixShell, envSourcePrefix, envExportPrefix, loopbackProxyPrefix };
+module.exports = { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgForShell, quoteArgvForShell, isPosixShell, envSourcePrefix, loopbackProxyPrefix };

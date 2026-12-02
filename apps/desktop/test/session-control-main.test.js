@@ -634,9 +634,9 @@ async function startWholeApp(root, home) {
     ...db, dbModule: db, projects, buildProjectsFromCache,
     ...broadcast, getHandler: registry.getHandler,
     ...load('resolve-effective-settings'), ...load('cli-state'), ...load('session-launch'), ...load('session-states'),
-    ...load('transcript-reader'), ...load('remote-launch'), ...load('folder-links'), ...load('encode-project-path'),
+    ...load('transcript-reader'), ...load('remote-launch'), ...load('encode-project-path'),
     ...load('jsonl-scan'), ...load('session-control-tokens'), ...load('session-control-mcp'), ...load('session-control'),
-    ...load('session-mcp-config'), ...load('protected-launch'), ...load('opencode-tools'),
+    ...load('session-mcp-config'), ...load('launched-settings'), ...load('opencode-tools'),
     createSessionControl(deps) {
       captured.deps = deps;
       return load('session-control').createSessionControl(deps);
@@ -644,7 +644,7 @@ async function startWholeApp(root, home) {
     getHarness: harnesses.getHarness, DEFAULT_HARNESS: harnesses.DEFAULT_HARNESS, progressBusyState: harnesses.progressBusyState,
     PROJECTS_DIR: projectsDir, MAX_BUFFER_SIZE: 1 << 20,
     isWslShell: shells.isWslShell, shellArgs: shells.shellArgs, quoteArgvForShell: shells.quoteArgvForShell, envSourcePrefix: shells.envSourcePrefix,
-    envExportPrefix: shells.envExportPrefix, loopbackProxyPrefix: shells.loopbackProxyPrefix,
+    loopbackProxyPrefix: shells.loopbackProxyPrefix,
     resolveShell: () => ({ id: 'test', path: '/bin/zsh' }), effectiveShellProfileId: () => 'test',
     claimSessionId: quiet, notifyRendererProjectsChanged: quiet, closeMcpServer: quiet,
     createTerminalActivity: () => ({ feedData: () => null }), startTerminalActivitySweep: quiet,

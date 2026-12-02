@@ -45,7 +45,7 @@ const TOOLS = [
   },
   {
     name: 'start_session',
-    description: 'Start a new coding-agent session and give it a prompt. It runs in your project, track and folder and with your CLI, unless you choose others. Its permissions always come from the settings of its folder. It starts without the project\'s local.env.sh, and Claude and Codex sessions without the project\'s hooks. This returns once the session has started, not when its work is done: use wait_for_sessions for that. If the result has a "note", it says what the new session waits for.',
+    description: 'Start a new coding-agent session and give it a prompt. It runs in your project, track and folder and with your CLI, unless you choose others. Its permissions always come from the settings of its folder. This returns once the session has started, not when its work is done: use wait_for_sessions for that.',
     inputSchema: schema({
       prompt: text('What the session must do. It sees nothing of your conversation, so include everything it needs. It is sent as text, so commands such as /review are not run.', { minLength: 1, maxLength: 100000 }),
       projectId: text('The id of the project to start it in. Used instead of "project" if both are given.'),

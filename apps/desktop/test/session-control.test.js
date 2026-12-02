@@ -2012,24 +2012,3 @@ test('lastMessages: OpenCode has none of the texts of Claude and Codex', () => {
   });
 });
 
-// --- A Codex session that opens as restricted ---
-
-test('only a start that Codex must ask the user about has a note, which says so', async () => {
-  const NOTE = 'Codex asks the user to open this folder as restricted, because the project has Codex settings. The session starts after the user answers.';
-  const app = createApp();
-  const launch = app.launch;
-  let restricted = true;
-  app.launch = async (...args) => ({ ...(await launch(...args)), ...(restricted && { codexRestricted: true }) });
-  const value = await app.start({ cli: 'codex' });
-  assert.deepEqual(value, {
-    sessionId: 'new-2', name: 'codex-1', projectId: 'p1', projectName: 'App', folder: '/Users/demo/app', cli: 'codex', note: NOTE,
-  });
-  restricted = false;
-  const other = await app.start({ cli: 'codex' });
-  assert.equal(Object.hasOwn(other, 'note'), false);
-  // No other tool has one.
-  for (const [tool, args] of [['list_sessions', {}], ['list_projects', {}], ['read_session', { sessionId: 'new-2' }]]) {
-    const result = await app.call('lead', tool, args);
-    assert.equal(JSON.stringify(result).includes('"note"'), false, tool);
-  }
-});
