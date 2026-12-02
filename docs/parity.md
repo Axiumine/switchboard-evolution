@@ -76,7 +76,7 @@ The desktop app is a copy of the `master` branch of the Switchboard fork (upstre
 
 ## 3. New project dialog and project page header
 
-- [ ] The New project dialog takes a name (placeholder "Website redesign"), a "Works in" list of folders (Add folder opens the folder browser), shows a live "What you get" preview, and creates the project — `projects-view.js` (`showNewProjectDialog`, `#np-name`, `#np-preview`)
+- [ ] The New project dialog takes a name (placeholder "Website redesign"), a "Works in" list of folders (Add folder opens the folder browser, in the parent of the folder added last; Attach folder starts beside the project's last one, `folder-picker.js`), shows a live "What you get" preview, and creates the project — `projects-view.js` (`showNewProjectDialog`, `#np-name`, `#np-preview`)
 - [ ] For each folder that is a git repository the dialog asks "In place or new worktree" and shows what will be created before it creates anything — `projects-view.js` (`askRepoMode`, `#np-folders`)
 - [ ] When any folder works as a worktree, the dialog offers one worktree branch name (default from the project name), a "Same branch in every repo" switch, and tickable environment files (.env etc.) to copy into each new worktree, with Select all / Select none — `projects-view.js` (`#np-branch-name`, `#np-shared-branch`, `np-env-file`), `main.js` (`list-env-files`)
 - [ ] "Create project" stays disabled until each repository has a mode, and shows "Creating worktrees…" while it runs; errors show in the dialog — `projects-view.js` (`createBtn`, `#np-error`)

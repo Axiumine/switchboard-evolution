@@ -3744,9 +3744,15 @@ function showNewSessionMenu(project, track, anchor) {
   showContextMenu(items, { anchor });
 }
 
+/** The folder attached last, as it was picked (a worktree's is its repository), or null. */
+function lastAttachedFolder(project) {
+  const folder = project.folders?.at(-1);
+  return folder?.sourcePath || folder?.path || null;
+}
+
 /** One Attach: a plain folder attaches as it is; a repository asks how the project should work in it. */
 async function attachFolderAsk(project) {
-  const folder = await window.api.browseFolder();
+  const folder = await window.api.browseFolder(lastAttachedFolder(project));
   if (!folder) return;
   let info = { git: false };
   try { info = await window.api.getFolderGitStatus(folder); } catch {}
@@ -4045,7 +4051,7 @@ async function renameSessionFlow(session) {
 }
 
 async function attachFolderFlow(project, mode, folderPath = null) {
-  const folder = folderPath || await window.api.browseFolder();
+  const folder = folderPath || await window.api.browseFolder(lastAttachedFolder(project));
   if (!folder) return;
   let branch = null;
   if (mode === 'worktree' && !projectBranchName(project)) {
@@ -4900,7 +4906,7 @@ async function showNewProjectDialog({ name: initialName = '', folders: initialFo
     }
   }
 
-  q('#np-add-folder').onclick = async () => addFolder(await window.api.browseFolder());
+  q('#np-add-folder').onclick = async () => addFolder(await window.api.browseFolder(folders.at(-1)?.path));
   q('.add-project-cancel-btn').onclick = close;
   createBtn.onclick = create;
   nameInput.addEventListener('input', () => { renderBranchLine(); renderPreview(); });
