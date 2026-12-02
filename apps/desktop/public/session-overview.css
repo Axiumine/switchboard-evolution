@@ -209,7 +209,7 @@
   font-size: 10px;
   color: #8a8aa0;
   background: rgba(255,255,255,0.05);
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

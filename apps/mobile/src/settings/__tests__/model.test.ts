@@ -18,6 +18,8 @@ const info: GlobalSettingsInfo = {
     preLaunchCmd: '',
     appTheme: 'switchboard',
     accentColor: '#5b9dff',
+    uiFont: 'default',
+    codeFont: 'default',
     shellProfile: 'auto',
     visibleSessionCount: 5,
     sessionMaxAgeDays: 3,
@@ -57,7 +59,7 @@ describe('fieldsFor', () => {
   it('Application: the desktop\'s fields, in order', () => {
     expect(fieldsFor('application').map((s) => s.section)).toEqual(['Application']);
     expect(fieldsFor('application')[0].fields.map((f) => f.label)).toEqual([
-      'Theme', 'Accent Color', 'Shell Profile', 'Max Visible Sessions', 'Session Max Age (days)', 'Terminal Engine', 'Projects Folder', 'IDE Emulation', 'Desktop Notifications',
+      'Theme', 'Accent Color', 'Interface Font', 'Code Font', 'Shell Profile', 'Max Visible Sessions', 'Session Max Age (days)', 'Terminal Engine', 'Projects Folder', 'IDE Emulation', 'Desktop Notifications',
     ]);
   });
 

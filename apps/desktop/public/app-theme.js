@@ -22,8 +22,9 @@
 // 'app-theme-changed'.
 (function () {
   const KEY = 'switchboard-e.appTheme';
-  // The regions' rules, written for the themes: never recoloured.
-  const OWN_SHEET = 'app-theme.css';
+  // Never recoloured: the regions' rules, written for the themes, and the
+  // fonts' rules, which have no colours.
+  const OWN_SHEETS = new Set(['app-theme.css', 'app-font.css']);
   // The elements whose colours scripts set: stars, project and track marks,
   // repository colours, tool bullets, charts, the Git graph, risk levels.
   const INLINE = [
@@ -65,7 +66,7 @@
     const href = link.href || '';
     if (!href.startsWith(folder)) return null;
     const name = href.slice(folder.length).split(/[?#]/)[0];
-    return name.endsWith('.css') && !name.includes('/') && name !== OWN_SHEET ? name : null;
+    return name.endsWith('.css') && !name.includes('/') && !OWN_SHEETS.has(name) ? name : null;
   }
 
   /** A file's text, read at once (the page waits for it before its first paint); null when it cannot be. */

@@ -1,0 +1,25 @@
+/* app-font.css — the fonts the app carries for Settings > Application >
+   Interface Font and Code Font (app-font.js), each loaded only when text asks
+   for it, all under the SIL Open Font License; and the elements whose font the
+   browser chooses itself, which follow a chosen font too. Every rule has no
+   weight (:where), so any rule of the app's own sheets wins over it. This
+   sheet has no colours: app-theme.js leaves it as it is. */
+@import url('../node_modules/@fontsource-variable/inter/wght.css');
+@import url('../node_modules/@fontsource-variable/inter/wght-italic.css');
+@import url('../node_modules/@fontsource-variable/jetbrains-mono/wght.css');
+@import url('../node_modules/@fontsource-variable/jetbrains-mono/wght-italic.css');
+@import url('../node_modules/@fontsource-variable/fira-code/wght.css');
+@import url('../node_modules/@fontsource-variable/source-code-pro/wght.css');
+@import url('../node_modules/@fontsource-variable/source-code-pro/wght-italic.css');
+@import url('../node_modules/@fontsource-variable/inconsolata/wght.css');
+
+/* The browser gives form controls a font of their own. */
+:where(:root[data-ui-font]) :where(button, input, select, optgroup) { font-family: inherit; }
+
+/* And a fixed-width one to these. */
+:where(:root[data-code-font]) :where(pre, code, kbd, samp, tt, textarea) { font-family: var(--mono-font); }
+
+/* A chosen Code Font draws != and => as their characters, as WebStorm and
+   Visual Studio Code do unless told otherwise. The terminals stay as they are. */
+:where(:root[data-code-font]) { font-variant-ligatures: none; }
+:where(:root[data-code-font]) :where(.xterm) { font-variant-ligatures: normal; }

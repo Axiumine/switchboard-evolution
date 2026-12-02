@@ -9,7 +9,7 @@
 
 html, body {
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif;
+  font-family: var(--ui-font, -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif);
   background: #111118;
   color: #e0e0e0;
   overflow: hidden;
@@ -1317,7 +1317,7 @@ body { display: flex; flex-direction: column; }
   font-size: 10px;
   color: #707088;
   margin-top: 2px;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1645,7 +1645,7 @@ body { display: flex; flex-direction: column; }
 #terminal-header-id {
   font-size: 10px;
   color: #6a6a80;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1656,7 +1656,7 @@ body { display: flex; flex-direction: column; }
   background: rgba(255,255,255,0.06);
   padding: 1px 6px;
   border-radius: 3px;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1932,7 +1932,7 @@ body { display: flex; flex-direction: column; }
   gap: 2px;
   height: 22px;
   padding: 0 6px;
-  font: 11px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font: 11px/1 var(--ui-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   color: rgba(255,255,255,0.5);
   background: #1d1e26;
   border-top: 1px solid rgba(255,255,255,0.06);
@@ -1973,7 +1973,7 @@ button.cm-status-item:disabled { cursor: default; }
 .cm-symbol-row { display: flex; align-items: center; gap: 8px; height: 24px; padding-right: 8px; border-radius: 4px; font-size: 12px; color: #c8c8dc; cursor: pointer; white-space: nowrap; }
 .cm-symbol-row:hover { background: rgba(255,255,255,0.06); }
 .cm-symbol-row.active { background: rgb(from var(--accent) r g b / 0.22); color: #fff; }
-.cm-symbol-kind { width: 16px; flex-shrink: 0; text-align: center; font: 600 10px 'SF Mono', Menlo, monospace; color: #bd93f9; }
+.cm-symbol-kind { width: 16px; flex-shrink: 0; text-align: center; font: 600 10px var(--mono-font, 'SF Mono', Menlo, monospace); color: #bd93f9; }
 .cm-symbol-kind-function, .cm-symbol-kind-method { color: #50fa7b; }
 .cm-symbol-kind-heading { color: #8be9fd; }
 .cm-symbol-kind-key, .cm-symbol-kind-selector { color: #f1fa8c; }
@@ -2061,7 +2061,7 @@ button.cm-status-item:disabled { cursor: default; }
   font-size: 10px;
   color: #6a6a80;
   white-space: nowrap;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
 }
 
 .grid-card-stop-btn {
@@ -2111,7 +2111,7 @@ button.cm-status-item:disabled { cursor: default; }
   font-weight: 600;
   color: #c0c1d8;
   padding: 8px 10px;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   letter-spacing: 0.3px;
   background: rgba(255,255,255,0.06);
   border-radius: 6px;
@@ -2251,7 +2251,7 @@ button.cm-status-item:disabled { cursor: default; }
 .viewer-toolbar-path {
   font-size: 10px;
   color: #6a6a80;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2548,7 +2548,7 @@ button.cm-status-item:disabled { cursor: default; }
   color: var(--accent);
   padding: 1px 5px;
   border-radius: 4px;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 11px;
 }
 
@@ -2738,7 +2738,7 @@ button.cm-status-item:disabled { cursor: default; }
   overflow-y: auto;
   padding: 24px 32px;
   color: #f8f8f2;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: var(--ui-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   font-size: calc(14px + var(--viewer-font-step, 0) * 1px);
   line-height: 1.7;
   scrollbar-width: thin;
@@ -2764,7 +2764,7 @@ button.cm-status-item:disabled { cursor: default; }
   background: none;
   padding: 0;
   color: #7aa2f7;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 0.9em;
 }
 
@@ -2836,7 +2836,7 @@ button.cm-status-item:disabled { cursor: default; }
 #jsonl-viewer-session-id {
   font-size: 10px;
   color: #6a6a80;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
 }
 
 #jsonl-viewer-body {
@@ -2901,7 +2901,7 @@ button.cm-status-item:disabled { cursor: default; }
 .jsonl-text li { margin: 0.1em 0; }
 .jsonl-text hr { border: none; border-top: 1px solid rgba(255,255,255,0.06); margin: 0.5em 0; }
 .jsonl-text pre { background: rgba(0,0,0,0.3); border-radius: 4px; padding: 8px 10px; overflow-x: auto; font-size: 12px; line-height: 1.4; }
-.jsonl-text code { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 12px; }
+.jsonl-text code { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 12px; }
 .jsonl-text :not(pre) > code { background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 4px; color: #c8b0e0; }
 .jsonl-text a { color: #6cb6ff; }
 .jsonl-text a:hover { color: #8ccbff; }
@@ -2912,7 +2912,7 @@ button.cm-status-item:disabled { cursor: default; }
   padding: 8px 10px;
   margin: 4px 0;
   overflow-x: auto;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 12px;
   line-height: 1.4;
   color: #b0b8c8;
@@ -2922,7 +2922,7 @@ button.cm-status-item:disabled { cursor: default; }
   background: rgba(255,255,255,0.06);
   padding: 1px 5px;
   border-radius: 4px;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 12px;
   color: #c8b0e0;
 }
@@ -2975,7 +2975,7 @@ button.cm-status-item:disabled { cursor: default; }
 }
 
 .jsonl-tool-summary code {
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 11px;
   color: #909098;
   background: rgba(255,255,255,0.04);
@@ -2997,7 +2997,7 @@ button.cm-status-item:disabled { cursor: default; }
 }
 
 .jsonl-tool-cmd-block {
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 12px;
   line-height: 1.4;
   color: #909098;
@@ -3009,7 +3009,7 @@ button.cm-status-item:disabled { cursor: default; }
 }
 
 .jsonl-tool-diff {
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 12px;
   line-height: 1.4;
   margin: 0;
@@ -3115,7 +3115,7 @@ button.cm-status-item:disabled { cursor: default; }
 }
 
 .jsonl-tool-body {
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 11px;
   line-height: 1.4;
   color: #909098;
@@ -3438,7 +3438,7 @@ button.cm-status-item:disabled { cursor: default; }
   padding: 8px 10px;
   color: #d0d0e0;
   font-size: 13px;
-  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', monospace);
   outline: none;
 }
 
@@ -4503,7 +4503,7 @@ button.cm-status-item:disabled { cursor: default; }
   padding: 16px 20px;
   overflow: auto;
   color: #c4c4d8;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: 12px;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -5625,7 +5625,7 @@ button.cm-status-item:disabled { cursor: default; }
   font-family: inherit;
 }
 
-.ws-chip.mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 10.5px; }
+.ws-chip.mono { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 10.5px; }
 .ws-chip svg { flex-shrink: 0; }
 .ws-chip--worktree { color: #9fe0a8; }
 .ws-chip--status { height: 20px; font-weight: 600; }
@@ -5896,7 +5896,7 @@ button.cm-status-item:disabled { cursor: default; }
   min-width: 0;
 }
 
-.tcard-meta.mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 10.5px; }
+.tcard-meta.mono { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 10.5px; }
 
 .tcard-more {
   background: none;
@@ -5967,11 +5967,11 @@ button.cm-status-item:disabled { cursor: default; }
   text-overflow: ellipsis;
 }
 
-.ws-card-meta.mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 10.5px; }
+.ws-card-meta.mono { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 10.5px; }
 /* Remove project…: the word to type (projects-view.js, confirmRemoveProject) */
 .ws-remove-text { margin: 0 0 12px; font-size: 12.5px; line-height: 1.55; color: #b0b0c4; }
-.ws-remove-text .mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11.5px; color: #d6d6e4; word-break: break-all; }
-.gg-dialog-body .new-project-label strong { color: #f0f0f5; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; text-transform: none; letter-spacing: 0; }
+.ws-remove-text .mono { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11.5px; color: #d6d6e4; word-break: break-all; }
+.gg-dialog-body .new-project-label strong { color: #f0f0f5; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); text-transform: none; letter-spacing: 0; }
 
 .ws-card-text {
   padding: 0 14px 8px;
@@ -6045,7 +6045,7 @@ button.cm-status-item:disabled { cursor: default; }
 }
 
 .ws-input:focus { border-color: rgb(from var(--accent) r g b / 0.4); }
-.ws-input.mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11.5px; }
+.ws-input.mono { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11.5px; }
 .ws-todo-input { margin: 4px 14px 6px; width: calc(100% - 28px); }
 
 .ws-frow {
@@ -6156,7 +6156,7 @@ button.cm-status-item:disabled { cursor: default; }
 }
 
 .ws-inline .ws-input { flex: 1; }
-.ws-path { font-size: 11.5px; color: #9090a8; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; }
+.ws-path { font-size: 11.5px; color: #9090a8; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); }
 .ws-help { font-size: 11px; color: #6a6a80; line-height: 1.45; }
 
 .ws-check {
@@ -6350,7 +6350,7 @@ button.cm-status-item:disabled { cursor: default; }
   gap: 7px;
   min-width: 0;
   color: #d6d6e8;
-  font: 650 13px 'SF Mono', 'Fira Code', Menlo, monospace;
+  font: 650 13px var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
 }
 
 .git-branch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6373,7 +6373,7 @@ button.cm-status-item:disabled { cursor: default; }
   font-size: 11px;
 }
 
-.git-stat { display: inline-flex; gap: 6px; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; }
+.git-stat { display: inline-flex; gap: 6px; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); }
 .git-plus { color: #72c986; }
 .git-minus { color: #df7987; }
 
@@ -6532,7 +6532,7 @@ button.cm-status-item:disabled { cursor: default; }
   flex: 0 0 17px;
   padding-top: 1px;
   color: #d6a45e;
-  font: 700 10.5px 'SF Mono', 'Fira Code', Menlo, monospace;
+  font: 700 10.5px var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   text-align: center;
 }
 
@@ -6569,7 +6569,7 @@ button.cm-status-item:disabled { cursor: default; }
   margin: 0;
   padding: 8px 0 14px;
   color: #9999aa;
-  font: 10.5px/1.55 'SF Mono', 'Fira Code', Menlo, monospace;
+  font: 10.5px/1.55 var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   tab-size: 2;
 }
 
@@ -6645,14 +6645,14 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   border-radius: 4px;
   background: rgba(255,255,255,0.06);
   color: #a0a0b8;
-  font: 700 9px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font: 700 9px/1.6 var(--ui-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   letter-spacing: 0.05em;
   text-transform: uppercase;
 }
 .git-diff-side.staged { background: rgba(80,200,120,0.14); color: #8fd6a0; }
 .git-diff-side.merge { background: rgba(223,113,128,0.16); color: #e8a0aa; }
 .git-diff-actions { display: inline-flex; gap: 4px; flex-shrink: 0; }
-.git-diff-actions .ws-ghost { border-color: rgba(255,255,255,0.1); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+.git-diff-actions .ws-ghost { border-color: rgba(255,255,255,0.1); font-family: var(--ui-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif); }
 .git-diff-actions .ws-ghost[hidden] { display: none; }
 .git-pick-act:not([disabled]),
 .git-edit-save:not([disabled]) { color: #e4e4fa; background: rgb(from var(--accent) r g b / 0.2); border-color: rgb(from var(--accent) r g b / 0.5); }
@@ -6664,7 +6664,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 .git-diff-note { padding: 6px 12px; border-bottom: 1px solid rgba(255,255,255,0.05); color: #8a8aa0; font-size: 10.5px; }
 .git-diff-note.is-warning { color: #e6c07a; background: rgba(230,192,122,0.08); }
 
-.git-hunks { padding-bottom: 14px; color: #9999aa; font: 10.5px/1.55 'SF Mono', 'Fira Code', Menlo, monospace; tab-size: 2; }
+.git-hunks { padding-bottom: 14px; color: #9999aa; font: 10.5px/1.55 var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); tab-size: 2; }
 .git-hunk + .git-hunk { margin-top: 8px; }
 .git-hunk-head {
   display: flex;
@@ -6676,7 +6676,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   color: #8992dc;
 }
 .git-hunk-section { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #6f72a8; }
-.git-hunk-act.ws-ghost { flex-shrink: 0; border-color: rgba(255,255,255,0.1); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+.git-hunk-act.ws-ghost { flex-shrink: 0; border-color: rgba(255,255,255,0.1); font-family: var(--ui-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif); }
 .git-dl { display: flex; min-height: 1.55em; }
 .git-dl-gutter { flex-shrink: 0; display: inline-flex; color: #55556a; user-select: none; }
 .git-dl-num { width: 38px; padding-right: 6px; text-align: right; }
@@ -6869,7 +6869,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #d6d6e8;
-  font: 650 12.5px 'SF Mono', 'Fira Code', Menlo, monospace;
+  font: 650 12.5px var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
 }
 .wt-row-path {
   margin-top: 2px;
@@ -6905,7 +6905,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 .wt-state { border-radius: 5px; padding: 2px 6px; font-weight: 650; }
 .wt-state.clean { color: #74cf86; background: rgba(74,190,96,0.1); }
 .wt-state.changed { color: #e0aa63; background: rgba(224,170,99,0.1); }
-.wt-sync { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; color: #9a9ab0; }
+.wt-sync { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); color: #9a9ab0; }
 
 /* "N running": a button that lists the sessions running in the worktree. */
 .wt-live-btn {
@@ -6927,7 +6927,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 .wt-ch-top { display: flex; align-items: center; gap: 8px; }
 .wt-ch-top h3 { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; margin: 0; }
 .wt-ch-top h3 svg { flex-shrink: 0; color: color-mix(in srgb, var(--accent) 74%, rgb(168 168 168)); }
-.wt-ch-top h3 span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; }
+.wt-ch-top h3 span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); }
 .wt-ch-body { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; transition: opacity 0.15s; }
 .wt-ch-body.is-busy { opacity: 0.55; }
 .wt-ch-where { color: #9a9ab0; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6953,7 +6953,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   border-bottom: 1px solid rgba(255,255,255,0.05);
 }
 .wt-ch-title { color: #c8c8dc; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
-.wt-ch-meta { margin-left: auto; color: #77778d; font-size: 10.5px; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; }
+.wt-ch-meta { margin-left: auto; color: #77778d; font-size: 10.5px; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); }
 .wt-ch-list { display: flex; flex-direction: column; max-height: 340px; overflow-y: auto; }
 .wt-ch-empty { padding: 10px; color: #77778d; font-size: 12px; }
 .wt-ch-file {
@@ -7001,7 +7001,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 .wt-field { width: 100%; box-sizing: border-box; }
 .wt-textarea { height: auto; min-height: 52px; padding: 7px 9px; resize: vertical; line-height: 1.45; }
 .wt-hint { margin-top: 6px; }
-.wt-hint code, .wt-check code, .wt-dialog-body code { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11px; color: #c8c8dc; }
+.wt-hint code, .wt-check code, .wt-dialog-body code { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11px; color: #c8c8dc; }
 .wt-dialog-path { word-break: break-all; }
 .wt-dialog-error {
   margin-top: 12px;
@@ -7442,7 +7442,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   padding: 7px 10px;
   color: #d0d0e0;
   font-size: 13px;
-  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', monospace);
   outline: none;
 }
 .remote-field input:focus { border-color: rgb(from var(--accent) r g b / 0.4); }
@@ -7558,7 +7558,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   border-radius: 3px;
   background: rgba(255,255,255,0.07);
   color: #d7d7e8;
-  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-family: var(--mono-font, 'SFMono-Regular', Consolas, monospace);
   font-size: 0.92em;
 }
 .session-turn-preview-text pre {
@@ -7966,7 +7966,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   overflow: auto;
   padding: 14px 18px;
   color: #f8f8f2;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 12.5px;
   line-height: 1.6;
   scrollbar-width: thin;
@@ -7989,7 +7989,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 .json-reader-boolean { color: #ff79c6; }
 .json-reader-null { color: #ff79c6; font-style: italic; }
 .json-reader-count { margin-left: 8px; color: #6a6a80; font-size: 11px; }
-.json-reader-error { padding: 24px; color: #b0b0c4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 13px; }
+.json-reader-error { padding: 24px; color: #b0b0c4; font-family: var(--ui-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif); font-size: 13px; }
 .json-reader-jump { margin-top: 12px; padding: 5px 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; background: rgba(255,255,255,0.05); color: #d0d0e8; font: inherit; cursor: pointer; }
 .json-reader-jump:hover { background: rgba(255,255,255,0.1); }
 
@@ -8561,7 +8561,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   font-family: inherit;
   outline: none;
 }
-.np-input.mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; }
+.np-input.mono { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); }
 .np-input:focus { border-color: rgb(from var(--accent) r g b / 0.4); }
 .np-input:disabled { color: #555; }
 .np-input::placeholder { color: #555; }
@@ -9009,7 +9009,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
   background: #252530;
   color: #e4e4ed;
   box-shadow: 0 4px 16px #0006;
-  font: 12px/1.45 'SF Mono', 'Cascadia Code', Consolas, monospace;
+  font: 12px/1.45 var(--mono-font, 'SF Mono', 'Cascadia Code', Consolas, monospace);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   pointer-events: none;
@@ -9366,7 +9366,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 }
 
 .pm-mono {
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 11px;
   color: #7a7a90;
 }
@@ -9577,7 +9577,7 @@ div.git-file-row.tree { padding: 4px 8px 4px calc(10px + var(--depth, 0) * 14px)
 }
 
 .pm-proc-cmd {
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 11px;
   color: #6a6a80;
   white-space: nowrap;
@@ -10071,7 +10071,7 @@ body.file-window .markdown-preview { flex: 1; min-height: 0; }
 .viewer-toolbar-controls .tool-window-btn { margin-left: 2px; }
 
 /* ---- Node Knowledge tab (project-knowledge-view.js) ---- */
-.kn-body .mono, .kn-table td, .kn-mono { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11px; }
+.kn-body .mono, .kn-table td, .kn-mono { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11px; }
 .kn-subnav { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 /* A narrow window scrolls the views sideways, as the project's tabs (projects-view.js bindScrollingTabs). */
 .kn-nav { max-width: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
@@ -10148,7 +10148,7 @@ body.file-window .markdown-preview { flex: 1; min-height: 0; }
 .kn-cycle { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 11.5px; }
 .kn-sym-link {
   border: 0; background: none; padding: 0; font: inherit; color: color-mix(in srgb, var(--accent) 70%, white); cursor: pointer;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11px;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11px;
 }
 .kn-sym-link:hover { text-decoration: underline; }
 .kn-arrow { color: #5e5e74; }
@@ -10179,7 +10179,7 @@ body.file-window .markdown-preview { flex: 1; min-height: 0; }
 .kn-result-name { font-weight: 600; color: #d8d8ec; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 .kn-result--raw .kn-result-name { font-weight: 400; color: #b0b0c4; }
 .kn-result-meta { font-size: 11px; color: #8a8aa0; white-space: nowrap; }
-.kn-result-where { margin-left: auto; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 10.5px; color: #6a6a80; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; direction: rtl; text-align: left; }
+.kn-result-where { margin-left: auto; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 10.5px; color: #6a6a80; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; direction: rtl; text-align: left; }
 .kn-label { flex: 0 0 auto; font-size: 10px; font-weight: 600; letter-spacing: 0.03em; color: color-mix(in srgb, var(--accent) 77%, white); background: rgb(from var(--accent) r g b / 0.12); padding: 1px 6px; border-radius: 4px; }
 .kn-empty { font-size: 12.5px; color: #6f6f86; padding: 16px 2px; line-height: 1.55; max-width: 560px; }
 .kn-more { align-self: flex-start; margin: 6px 0 0 6px; }
@@ -10191,7 +10191,7 @@ body.file-window .markdown-preview { flex: 1; min-height: 0; }
 .kn-symbol-links b { font-weight: 600; color: #b8b8cc; margin-right: 4px; }
 .kn-source {
   margin: 4px 0 0; padding: 10px 0; border-radius: 8px; background: #121218; border: 1px solid rgba(255,255,255,0.05);
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11.5px; line-height: 1.55; color: #c8c8dc;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11.5px; line-height: 1.55; color: #c8c8dc;
   overflow: auto; max-height: 60vh; white-space: pre;
 }
 .kn-src-line { display: block; padding-right: 12px; }
@@ -10217,7 +10217,7 @@ body.file-window .markdown-preview { flex: 1; min-height: 0; }
 .kn-node.selected { box-shadow: 0 0 0 2px rgb(from var(--accent) r g b / 0.5); }
 .kn-node.loading { opacity: 0.6; cursor: progress; }
 .kn-node--root { background: rgb(from var(--accent) r g b / 0.16); border-color: rgb(from var(--accent) r g b / 0.5); color: #e8e8ff; font-weight: 700; }
-.kn-node-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11px; }
+.kn-node-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11px; }
 .kn-node-more { flex: 0 0 auto; color: color-mix(in srgb, var(--accent) 93%, white); font-weight: 700; }
 .kn-node-bar { display: flex; align-items: center; gap: 8px; min-height: 26px; }
 .kn-node-bar-name { color: #9a9ab0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -10250,7 +10250,7 @@ body.file-window .markdown-preview { flex: 1; min-height: 0; }
 .kn-adr-body { min-width: 0; font-size: 13px; line-height: 1.6; color: #c8c8dc; background: #18181f; border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 6px 22px 14px; }
 .kn-adr-body h1, .kn-adr-body h2, .kn-adr-body h3 { color: #e0e0f4; margin: 16px 0 6px; }
 .kn-adr-body h1 { font-size: 18px; } .kn-adr-body h2 { font-size: 15px; } .kn-adr-body h3 { font-size: 13.5px; }
-.kn-adr-body code { font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11.5px; background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 4px; }
+.kn-adr-body code { font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11.5px; background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 4px; }
 .kn-adr-edit { display: flex; flex-direction: column; gap: 8px; max-width: 980px; }
 .kn-adr-text { width: 100%; min-height: 360px; height: 55vh; padding: 10px 12px; line-height: 1.55; resize: vertical; }
 .kn-adr-text.kn-adr-editor { padding: 0; overflow: hidden; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background: #121218; }

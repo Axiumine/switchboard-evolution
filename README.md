@@ -14,6 +14,7 @@ Switchboard Evolution is a desktop app (macOS, Windows, Linux) and a phone app (
 - **Files**: an explorer for the project and its attached folders, project-wide search and replace, and an editor.
 - **A Task Manager** with the RAM each session uses, and disk space by project.
 - **Themes for the whole app**, on the computer and the phone: one Theme setting, with the app's own look, Visual Studio Code themes and Ghostty, light and high contrast ones included; side bar, editors, diffs and terminals follow. The accent color is yours to pick with the app's own look. Their sources and licences are in [packages/shared/THEME-LICENSES.md](packages/shared/THEME-LICENSES.md).
+- **Your fonts**, on the computer: an Interface Font (Inter, as in WebStorm, or the system's, as in VS Code) and a Code Font (JetBrains Mono, Fira Code, Source Code Pro, Inconsolata, or VS Code's Menlo and Consolas) for everything but the terminals. The app carries the open ones, under the SIL Open Font License.
 - **A command catalog in every terminal**: the slash commands, skills, custom commands, MCP servers, flags and keys of Claude Code, Codex and OpenCode, searchable, with what each one takes, to insert or run in the session; on the phone too, in the chat and in the terminal, where typing `/` suggests them.
 - **Your phone as a second seat**: see which session needs you, answer it, start new ones, review diffs, stage and commit. The phone talks to your computer over your local network or Tailscale, encrypted end to end, with no cloud relay. Cloudflare or ngrok tunnels are optional.
 

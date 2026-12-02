@@ -20,6 +20,9 @@ export interface GlobalSettingsValues {
   appTheme: string;
   /** Always '#rrggbb': the default accent when none was chosen. */
   accentColor: string;
+  /** The desktop app's fonts, its terminals apart: 'default' or a choice of the catalog. */
+  uiFont: string;
+  codeFont: string;
   shellProfile: string;
   visibleSessionCount: number;
   sessionMaxAgeDays: number;

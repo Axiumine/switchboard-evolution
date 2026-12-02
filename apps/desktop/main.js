@@ -1977,6 +1977,8 @@ const SETTING_DEFAULTS = {
   visibleSessionCount: 5,
   sidebarWidth: 340,
   appTheme: 'switchboard',
+  uiFont: 'default',
+  codeFont: 'default',
   mcpEmulation: false,
   desktopNotifications: true,
   shellProfile: 'auto',

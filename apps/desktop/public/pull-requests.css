@@ -145,7 +145,7 @@ mark.pr-hit { padding: 0 1px; border-radius: 2px; background: rgba(250, 204, 21,
   color: #6f6f86;
   font-size: 10.5px;
 }
-.pr-number { color: #8a8aa2; font-family: 'SF Mono', 'Fira Code', Menlo, monospace; }
+.pr-number { color: #8a8aa2; font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); }
 /* With several repositories in the list, the repository's name follows the number, in its own color. */
 .pr-repo {
   max-width: 160px;
@@ -525,7 +525,7 @@ mark.pr-hit { padding: 0 1px; border-radius: 2px; background: rgba(250, 204, 21,
 .pr-md h1 { font-size: 15px; }
 .pr-md a { color: #8fa7e8; text-decoration: none; }
 .pr-md a:hover { text-decoration: underline; }
-.pr-md code { padding: 1px 4px; border-radius: 4px; background: rgba(255,255,255,0.07); font-family: 'SF Mono', 'Fira Code', Menlo, monospace; font-size: 11px; }
+.pr-md code { padding: 1px 4px; border-radius: 4px; background: rgba(255,255,255,0.07); font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace); font-size: 11px; }
 .pr-md pre { padding: 8px 10px; border-radius: 6px; background: #14141a; overflow: auto; }
 .pr-md pre code { padding: 0; background: none; }
 .pr-md blockquote { padding-left: 10px; border-left: 3px solid rgba(255,255,255,0.12); color: #9a9ab0; }
@@ -754,7 +754,7 @@ mark.pr-hit { padding: 0 1px; border-radius: 2px; background: rgba(250, 204, 21,
   border-radius: 6px;
   background: #101015;
   color: #c8c8dc;
-  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--mono-font, 'SF Mono', 'Fira Code', Menlo, monospace);
   font-size: 10.5px;
   line-height: 1.45;
   white-space: pre;

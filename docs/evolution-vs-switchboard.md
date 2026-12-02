@@ -164,6 +164,7 @@ What "an app of its own" means:
 ### 7. Windows
 
 - Global Settings is a bar of tabs (Application, Agents, Editor, Node Knowledge, Prompt Improver) and every setting is saved as it changes, with a short "Saved" beside it, a refused value showing its error and going back to the saved one, and a Close button in place of Save Settings and Cancel. Folder Settings save as they change too. The editor's preferences (minimap, sticky scroll, whitespace, Vim, language servers) are the same in every window and on the phone.
+- In Settings › Application, an **Interface Font** and a **Code Font** for every desktop window but the terminals, with the fonts WebStorm and VS Code use: Inter or the system font for the interface; JetBrains Mono, Fira Code, Source Code Pro, Inconsolata or VS Code's own defaults for editors, diffs, code and logs.
 - One strip of sidebar tabs: Projects, Sessions, Plans, Files, Stats, Task Manager, Settings.
 - Stats and the Task Manager open in windows of their own, with a pin that keeps them on top.
 - Every project tab (Overview, Plan, Todos, Files, Git, Settings) can open in a window of its own, whose header has the other tabs to move it to one of them (on the phone too). Open windows come back at the next start.

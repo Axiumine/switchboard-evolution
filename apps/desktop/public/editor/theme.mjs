@@ -1,7 +1,8 @@
 // The editors' colours: Dracula with the app's own look, the app theme's
 // colours otherwise (window.AppTheme, public/app-theme.js; the palette is
 // app-themes.js's editorPalette). One compartment in every editor, which
-// follows a change of theme at once.
+// follows a change of theme at once. Their font is the app's Code Font
+// (app-font.js), which they measure again when it changes.
 import { EditorView, ViewPlugin } from '@codemirror/view';
 import { Compartment } from '@codemirror/state';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
@@ -9,14 +10,18 @@ import { dracula } from '@ddietr/codemirror-themes/theme/dracula';
 import { tags, tagHighlighter } from '@lezer/highlight';
 
 const THEME_EVENT = 'app-theme-changed';
+const FONT_EVENT = 'app-font-changed';
+// The editor and its list of suggestions: CodeMirror's own font, unless a Code Font is chosen.
+const CODE_FONT = 'var(--mono-font, monospace)';
 
 const appThemes = () => (typeof window !== 'undefined' ? window.AppThemes : null);
 
-/** What every editor's colours come with: its size, its padding and a thin scroll bar. */
+/** What every editor's colours come with: its font and size, its padding and a thin scroll bar. */
 const frame = scrollbar => ({
   '&': { height: '100%', fontSize: '12.5px' },
   '.cm-content': { padding: '20px 8px' },
-  '.cm-scroller': { scrollbarWidth: 'thin', scrollbarColor: `${scrollbar} transparent` },
+  '.cm-scroller': { fontFamily: CODE_FONT, scrollbarWidth: 'thin', scrollbarColor: `${scrollbar} transparent` },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: CODE_FONT },
 });
 
 // The app's own look.
@@ -84,14 +89,22 @@ function editorColours() {
 
 const coloursCompartment = new Compartment();
 
-/** Every open editor follows the app theme. */
+/** Every open editor follows the app theme and the Code Font. */
 const themeSync = ViewPlugin.fromClass(class {
   constructor(view) {
     if (typeof window === 'undefined' || !window.addEventListener) return;
     this.follow = () => view.dispatch({ effects: coloursCompartment.reconfigure(editorColours()) });
+    // The characters have another size: CodeMirror measures it once, as the
+    // first fonts load, so it is told to again.
+    this.measure = () => { view.viewState.mustMeasureContent = 'refresh'; view.requestMeasure(); };
     window.addEventListener(THEME_EVENT, this.follow);
+    window.addEventListener(FONT_EVENT, this.measure);
   }
-  destroy() { if (this.follow) window.removeEventListener(THEME_EVENT, this.follow); }
+  destroy() {
+    if (!this.follow) return;
+    window.removeEventListener(THEME_EVENT, this.follow);
+    window.removeEventListener(FONT_EVENT, this.measure);
+  }
 });
 
 /** An editor's colours and their sync, for its list of extensions. */

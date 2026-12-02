@@ -33,6 +33,22 @@
   ];
 
 
+  // The fonts of app-font.js (the desktop app, its terminals apart), the app's
+  // own first, each with the editor it comes from.
+  const UI_FONT_CHOICES = [
+    { value: 'default', label: 'Switchboard' },
+    { value: 'inter', label: 'Inter (WebStorm)' },
+    { value: 'vscode', label: 'System font (VS Code)' },
+  ];
+  const CODE_FONT_CHOICES = [
+    { value: 'default', label: 'Switchboard' },
+    { value: 'jetbrainsMono', label: 'JetBrains Mono (WebStorm default)' },
+    { value: 'firaCode', label: 'Fira Code (WebStorm)' },
+    { value: 'sourceCodePro', label: 'Source Code Pro (WebStorm)' },
+    { value: 'inconsolata', label: 'Inconsolata (WebStorm)' },
+    { value: 'vscode', label: 'Menlo / Consolas (VS Code default)' },
+  ];
+
   // The accent colours of accent.js.
   const ACCENT_DEFAULT = '#8088ff';
   const ACCENT_PRESETS = [
@@ -104,6 +120,10 @@
     // `onlyTheme`: shown only with that theme (isFieldShown).
     { key: 'accentColor', tab: 'application', section: 'Application', kind: 'color', label: 'Accent Color',
       help: 'The color of buttons, selections, active tabs and highlights across the app, in every window. It changes as you pick it. Only the Switchboard theme takes it: the others have their own.', default: null, folder: false, onlyTheme: AppThemes.DEFAULT_THEME_ID },
+    { key: 'uiFont', tab: 'application', section: 'Application', kind: 'choice', label: 'Interface Font',
+      help: 'The font of the text of the desktop app, in every window, terminals apart. It changes as you choose it.', default: 'default', folder: false, choices: UI_FONT_CHOICES },
+    { key: 'codeFont', tab: 'application', section: 'Application', kind: 'choice', label: 'Code Font',
+      help: 'The fixed-width font of the editors, diffs, code and logs of the desktop app, in every window, terminals apart. It changes as you choose it.', default: 'default', folder: false, choices: CODE_FONT_CHOICES },
     // The choices are 'auto' and the profiles of the computer (ctx.shellProfileIds).
     { key: 'shellProfile', tab: 'application', section: 'Application', kind: 'choice', label: 'Shell Profile',
       help: 'Shell used for terminal and Claude sessions. Changes take effect for new sessions only.', default: 'auto', folder: false, choices: [{ value: 'auto', label: 'Auto (detect)' }] },
@@ -222,6 +242,9 @@
     out.editorPrefs = prefs;
     out.accentColor = normalizeAccent(out.accentColor);
     if (!AppThemes.getAppTheme(out.appTheme)) out.appTheme = AppThemes.DEFAULT_THEME_ID;
+    for (const key of ['uiFont', 'codeFont']) {
+      if (!FIELD_BY_KEY.get(key).choices.some(c => c.value === out[key])) out[key] = 'default';
+    }
     out.terminalEngine = saved.terminalEngine === 'inside' ? 'inside' : 'hc';
     return out;
   }
@@ -354,7 +377,7 @@
     return count === 1 ? '1 setting found' : `${count} settings found`;
   }
 
-  const api = { DESKTOP_TABS, PHONE_TABS, FIELDS, EDITOR_PREFS, APP_THEME_CHOICES, ACCENT_DEFAULT, ACCENT_PRESETS,
+  const api = { DESKTOP_TABS, PHONE_TABS, FIELDS, EDITOR_PREFS, APP_THEME_CHOICES, UI_FONT_CHOICES, CODE_FONT_CHOICES, ACCENT_DEFAULT, ACCENT_PRESETS,
     KNOWLEDGE_CONFIG_FIELDS, KNOWLEDGE_SOURCE_LABELS, validateGlobalPatch, validateFolderPatch, effectiveGlobalValues, isFieldShown, migrateTheme, changedPatch, editorPrefsSync,
     SEARCH_GROUPS, searchSettings, searchParts, searchWhere, searchStatus };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

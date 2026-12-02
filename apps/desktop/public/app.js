@@ -1607,9 +1607,10 @@ setTimeout(() => {
 // --- Init: restore settings ---
 (async () => {
   const global = await window.api.getSetting('global');
-  // The saved app theme and accent colour win over the copies the page was painted with.
+  // The saved app theme, accent colour and fonts win over the copies the page was painted with.
   window.AccentColor?.sync(global || {});
   window.AppTheme?.sync(global || {});
+  window.AppFont?.sync(global || {});
   // The editor's choices (localStorage) meet the saved ones: the first time, they are saved.
   window.cmEditorPrefs?.sync(global || {});
   if (global) {
@@ -1633,6 +1634,7 @@ window.api.onGlobalSettingsChanged?.(({ settings, changed }) => {
   if (touched.has('sessionMaxAgeDays') && global.sessionMaxAgeDays) window._setSessionMaxAge(global.sessionMaxAgeDays);
   if (touched.has('accentColor')) window.AccentColor?.sync(global);
   if (touched.has('appTheme')) window.AppTheme?.sync(global);
+  if (touched.has('uiFont') || touched.has('codeFont')) window.AppFont?.sync(global);
   if (touched.has('editorPrefs')) window.cmEditorPrefs?.sync(global);
   if (['visibleSessionCount', 'sessionMaxAgeDays', 'disabledHarnesses'].some(k => touched.has(k))) refreshSidebar();
 });
