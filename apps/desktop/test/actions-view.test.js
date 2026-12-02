@@ -181,6 +181,28 @@ test('the graph draws a matrix as a group, its jobs on demand, and jobs not star
   assert.equal(ctx.actGraphHtml({ columns: [], edges: [], nodes: [] }), '');
 });
 
+test('Fit measures the graph\'s columns, so pressing it again keeps the same zoom', () => {
+  // A graph as Chromium lays it out: the columns keep their place at any zoom, the graph itself grows
+  // to fill its room (min-width: 100%) as it is zoomed out.
+  const scroller = (columnsEnd, zoom) => {
+    const graph = {
+      style: { zoom },
+      get scrollWidth() { return Math.max(columnsEnd, Math.round(888 / this.style.zoom)); },
+      // Away from zoom 1 the snapped borders move the last column's end.
+      lastElementChild: { offsetWidth: 220, get offsetLeft() { return columnsEnd - 220 - (graph.style.zoom === 1 ? 0 : 8); } },
+    };
+    return { clientWidth: 888, querySelector: () => graph };
+  };
+  for (const [columnsEnd, fit] of [[484, 1], [1386, 0.61], [4000, 0.4]]) {
+    for (const zoom of [1.6, 1, 0.7, fit, 0.4]) {
+      const room = scroller(columnsEnd, zoom);
+      assert.equal(ctx.actFitZoom(room), fit);
+      assert.equal(room.querySelector().style.zoom, zoom);
+    }
+  }
+  assert.equal(ctx.actFitZoom(null), 1);
+});
+
 test('annotations are counted by level and grouped by job; GitHub\'s own notices on .github have no file', () => {
   const jobs = [job(1, 'lint'), job(2, 'test')];
   const html = ctx.actAnnotationsHtml({

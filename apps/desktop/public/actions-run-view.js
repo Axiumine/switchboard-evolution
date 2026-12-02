@@ -266,6 +266,22 @@ function actGraphHtml(graph, { open = new Set(), zoom = 1, workflow = null } = {
     </div>`;
 }
 
+/** The zoom at which the graph's columns fit the room the graph scrolls in, never above 1. */
+function actFitZoom(scroller) {
+  const graph = scroller?.querySelector('.act-graph');
+  const last = graph?.lastElementChild;
+  if (!last) return 1;
+  // Measured at zoom 1: borders snap to whole screen pixels, so the width shifts a little with the zoom.
+  const zoom = graph.style.zoom;
+  graph.style.zoom = 1;
+  // Where the last column ends, not the graph's scrollWidth: min-width: 100% makes the graph wider the
+  // further it is zoomed out.
+  const natural = last.offsetLeft + last.offsetWidth;
+  graph.style.zoom = zoom;
+  if (!natural) return 1;
+  return Math.min(1, Math.max(0.4, Math.floor(((scroller.clientWidth - 32) / natural) * 100) / 100));
+}
+
 /** The lines between the graph's boxes, from a job to the jobs that need it. */
 function actDrawEdges(container, edges) {
   const graph = container.querySelector('.act-graph');
@@ -630,11 +646,7 @@ function actOnRunClick(project, state, data, target, e) {
     case 'zoom': {
       const by = Number(target.dataset.by);
       if (by === 0) {
-        // Fit to window: the graph's own width at zoom 1 into the room it has.
-        const scroller = target.closest('.act-graph-wrap')?.querySelector('.act-graph-scroll');
-        const graph = scroller?.querySelector('.act-graph');
-        const natural = graph ? graph.scrollWidth / (data.zoom || 1) : 0;
-        data.zoom = natural && scroller ? Math.min(1, Math.max(0.4, Math.floor(((scroller.clientWidth - 32) / natural) * 100) / 100)) : 1;
+        data.zoom = actFitZoom(target.closest('.act-graph-wrap')?.querySelector('.act-graph-scroll'));
       } else {
         data.zoom = Math.min(1.6, Math.max(0.4, Math.round((data.zoom + by * 0.1) * 10) / 10));
       }
