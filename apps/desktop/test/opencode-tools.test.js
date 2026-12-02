@@ -45,7 +45,10 @@ function fakeTimers() {
 const liveSession = (projectPath = APP, extra = {}) => ({ projectPath, runtime: 'opencode', exited: false, pty: { relabel(labels) { this.labels = { ...this.labels, ...labels }; } }, ...extra });
 
 /** `texts` has the OpenCode ids whose text the app wrote, as the database keeps them (db.js opencodeText). */
-function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', folders = {}, discovered = () => true, texts = new Set(), answer = null } = {}) {
+function makeTools(t, {
+  settings = {}, platform = 'darwin', support = 'yes', folders = {}, discovered = () => true, texts = new Set(), answer = null, version = '2.4.3',
+  reason = 'missing', registered = discovered,
+} = {}) {
   const dataDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-tools-')));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const events = [];
@@ -61,7 +64,7 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
   const refused = []; // what open-terminal's caller is no longer there to hear: (key, session, sentence)
   const tools = createOpencodeTools({
     dataDir, home: HOME, env: {}, platform, timers, log, refuse: (...args) => refused.push(args),
-    hasRegistration: () => discovered(),
+    hasRegistration: () => registered(),
     texts: { has: id => texts.has(id), set: (id, written) => (written ? texts.add(id) : texts.delete(id)) },
     harness: () => ({
       parentSessionId: id => ({ ses_child: 'ses_a' }[id] ?? null),
@@ -77,7 +80,7 @@ function makeTools(t, { settings = {}, platform = 'darwin', support = 'yes', fol
       const service = {
         stateHome,
         discoveries: 0,
-        async discover() { service.discoveries += 1; return discovered() ? { ok: true, id: 'svc' } : { ok: false, reason: 'missing' }; },
+        async discover() { service.discoveries += 1; return discovered() ? { ok: true, id: 'svc', version } : { ok: false, reason }; },
         async supportsClientMcp() { return support; },
         async request(method, apiPath, { directory, body } = {}) {
           record.push([method, apiPath, directory, body?.value ?? null]);
@@ -744,22 +747,52 @@ test('stop goes through the service for a session with the tools or a chosen mod
   assert.deepEqual(await meanwhile(chosen, chosen.tools.stop('temp-1', withModel.session)), { stopped: true, automations: 0 });
 });
 
-test('stop leaves the terminal alone to decide, as before, where the app does not use the service', async (t) => {
-  // The tools off and no model chosen: nothing is asked of the service.
-  const off = makeTools(t, { settings: { [APP]: false }, answer: opencodeAnswers(openCodeWorld()) });
+test("the Stop button stops a session with the tools off and no model in its service too: the user's own choice", async (t) => {
+  const world = openCodeWorld({ active: new Set(['ses_new', 'ses_kid', 'ses_other']), parents: { ses_kid: 'ses_new' } });
+  const off = makeTools(t, { settings: { [APP]: false }, answer: opencodeAnswers(world) });
   const plain = launch(off);
-  assert.equal(off.tools.stop('temp-1', plain.session), null);
-  assert.deepEqual([off.services, off.record], [[], []]);
+  assert.deepEqual([off.services, off.record], [[], []], 'nothing asked until the Stop');
+  assert.deepEqual(await meanwhile(off, off.tools.stop('temp-1', plain.session)), { stopped: true, automations: 0 });
+  assert.deepEqual(off.record.filter(([method]) => method === 'POST').map(([, apiPath]) => apiPath),
+    ['/api/session/ses_kid/interrupt', '/api/session/ses_new/interrupt']);
+  assert.deepEqual([...world.active], ['ses_other']);
+  assert.deepEqual(off.record.filter(([method]) => method !== 'GET' && method !== 'POST'), [], 'nothing deleted');
+  // Not confirmed: said, as for any other session.
+  const down = makeTools(t, { settings: { [APP]: false }, answer: () => ({ status: 0, body: null }) });
+  assert.deepEqual(await meanwhile(down, down.tools.stop('temp-1', launch(down).session)), { stopped: false, automations: 'not checked' });
+  // What it says the session does, and everything else, still waits for the tools or a chosen model.
+  assert.equal(off.tools.state('temp-1'), null);
+});
+
+test('without a service of 2.4.1 or newer to stop it in, the Stop button closes the terminal alone, as before', async (t) => {
+  // None registered: nothing is asked, and the answer comes at once.
+  const none = makeTools(t, { settings: { [APP]: false }, discovered: () => false });
+  assert.equal(none.tools.stop('temp-1', launch(none).session), null);
+  assert.equal(none.services.reduce((sum, service) => sum + service.discoveries, 0), 0);
+  // Registered, but not reachable, or older than 2.4.1: only its registration and /api/info were read.
+  for (const [what, more] of [
+    ['not reachable', { registered: () => true, discovered: () => false, reason: 'unreachable' }], ['2.4.0', { version: '2.4.0' }], ['no version', { version: null }],
+  ]) {
+    const made = makeTools(t, { settings: { [APP]: false }, answer: opencodeAnswers(openCodeWorld({ active: new Set(['ses_new']) })), ...more });
+    assert.equal(await meanwhile(made, made.tools.stop('temp-1', launch(made).session)), null, what);
+    assert.equal(made.services[0].discoveries, 1, `${what}: its registration was read`);
+    assert.deepEqual(made.record, [], `${what}: no request about the session`);
+  }
+});
+
+test('stop leaves the terminal alone to decide, as before, where the app does not use the service', async (t) => {
   // Its own server (--server) or Windows, a session the app does not know as OpenCode's, an OpenCode too old.
   const own = makeTools(t, { answer: opencodeAnswers(openCodeWorld()) });
   assert.equal(own.tools.stop('temp-1', launch(own, { options: { customArgs: '--server' } }).session), null);
   const windows = makeTools(t, { platform: 'win32' });
   assert.equal(windows.tools.stop('temp-1', launch(windows, { shell: 'C:\\x\\powershell.exe' }).session), null);
   assert.equal(own.tools.stop('x', liveSession()), null);
-  const old = makeTools(t);
-  const tooOld = launch(old);
-  old.prepared[0].deps.connect('/Users/demo/.local/state').tooOld();
-  assert.equal(old.tools.stop('temp-1', tooOld.session), null);
+  const old = makeTools(t, { version: '2.3.9' });
+  assert.equal(await meanwhile(old, old.tools.stop('temp-1', launch(old).session)), null);
+  // An id that is not one of OpenCode's cannot be a session of its service.
+  const odd = makeTools(t, { answer: opencodeAnswers(openCodeWorld()) });
+  assert.equal(odd.tools.stop('old-session', launch(odd, { key: 'old-session', launchId: 'old-session', isNew: false }).session), null);
+  assert.deepEqual([odd.services, odd.record], [[], []]);
   // No service registered at all: the TUI runs its own server, which ends with it. Nothing is asked, at once.
   const missing = makeTools(t, { discovered: () => false });
   assert.equal(missing.tools.stop('temp-1', launch(missing).session), null);

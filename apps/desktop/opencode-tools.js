@@ -21,8 +21,9 @@
 //   refused       the sentence, when that check found OpenCode settings
 //   usesModel     a model or effort was chosen for this start
 // Only for a session with the tools, or a chosen model, does the app ask the
-// service what it does and stop it there (usesService); any other is shown and
-// stopped by its terminal alone, as before.
+// service what it does (usesService). The Stop button is the user's own choice:
+// it stops any OpenCode session the app opened in a service of 2.4.1 or newer,
+// when one is registered; without one, its terminal alone, as before.
 // The database also records which sessions have the app's instructions
 // (`texts`, db.js opencodeText), over restarts: only those are ever asked to
 // drop them. The service is never contacted for a session that has no record
@@ -35,8 +36,8 @@ const fs = require('fs');
 const path = require('path');
 const { SERVER_NAME } = require('./session-mcp-config');
 const { INSTRUCTIONS } = require('./session-control-tools');
-const { createOpencodeService } = require('./opencode-service');
-const { createOpencodeSessions } = require('./opencode-sessions');
+const { createOpencodeService, isRecentVersion } = require('./opencode-service');
+const { createOpencodeSessions, SESSION_ID } = require('./opencode-sessions');
 const { createOpencodeCaller } = require('./opencode-caller');
 const { createOpencodeMcpHost } = require('./opencode-mcp-host');
 const { opencodeSettingsError } = require('./protected-launch');
@@ -456,19 +457,26 @@ function createOpencodeTools({
 
   /**
    * Stop a session's agent and its subagents in the service, before its
-   * terminal closes: closing the TUI does not stop them. A promise of
-   * { stopped, automations } (opencode-sessions.js), or of null when no service
-   * is registered; null at once for a session the app does not ask the service
-   * about, whose terminal alone stops it, as before. Another session of the
-   * app, one started with start_session, is never stopped with it.
+   * terminal closes: closing the TUI does not stop them. For any OpenCode
+   * session the app opened, with the tools or not (the user asked for it),
+   * where a service can have it: not on Windows or with its own server, not
+   * one refused for its folder's OpenCode settings, and only under an id of
+   * OpenCode's. A promise of { stopped, automations } (opencode-sessions.js),
+   * or of null when no service of 2.4.1 or newer answers; null at once when
+   * none is registered. With null its terminal alone stops it, as before.
+   * Another session of the app, one started with start_session, is never
+   * stopped with it.
    */
   function stop(key, session) {
     const own = session?.opencode;
-    if (!asksService(own)) return null;
+    if (!own?.canHaveTools || own.refused || !SESSION_ID.test(String(own.openCodeId)) || !hasRegistration(own.stateHome)) return null;
     const link = linkFor(own.stateHome);
     const spare = id => [...sessions.values()].some(other => other !== session && isOpen(other) && other.opencode?.openCodeId === id);
-    return link.sessions.stop(own.openCodeId, folderOf(session), { spare })
-      .then(result => (result.stopped ? result : withoutService(link, result)));
+    return link.service.discover().then((found) => {
+      if (!found.ok || !isRecentVersion(found.version)) return null;
+      return link.sessions.stop(own.openCodeId, folderOf(session), { spare })
+        .then(result => (result.stopped ? result : withoutService(link, result)));
+    });
   }
 
   // --- Afterwards ---
