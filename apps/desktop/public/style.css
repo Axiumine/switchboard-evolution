@@ -5696,6 +5696,8 @@ button.cm-status-item:disabled { cursor: default; }
 
 .ws-btn:hover { background: rgba(255,255,255,0.08); color: #e0e0f0; }
 .ws-btn svg { flex-shrink: 0; }
+/* After the word Note while the project's note has text. */
+.ws-note-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .ws-btn--primary { background: rgb(from var(--accent) r g b / 0.16); border-color: rgb(from var(--accent) r g b / 0.4); color: color-mix(in srgb, var(--accent) 70%, white); }
 .ws-btn--primary:hover { background: rgb(from var(--accent) r g b / 0.26); color: color-mix(in srgb, var(--accent) 50%, white); }
 .ws-btn--icon { width: 30px; padding: 0; justify-content: center; }

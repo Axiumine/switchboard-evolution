@@ -238,6 +238,7 @@ function briefRules(root) {
   const tracker = path.join(root, 'plan-tracker.md');
   const todos = path.join(root, 'todos.md');
   const memory = path.join(root, 'memory.md');
+  const note = path.join(root, NOTE_FILE);
   return `## Working rules
 - This folder is the project. Keep plans, notes and drafts here, not in the attached folders.
 - When the user asks for a plan, write it to ${plan} in whatever form fits the work.
@@ -249,6 +250,8 @@ function briefRules(root) {
   add a todo, append it there. Tick a todo when it is done. Work that is already
   a phase or an item in the tracker does not belong in the todos as well.
 - Anything you want to remember across sessions goes in ${memory}.
+- ${note} is the user's own notes pad. Do not write in it unless the user asks
+  you to.
 - Read ${plan}, ${tracker} or ${todos} only when the user brings up the plan or
   the todos. Not at the start of a session, and not again before each task.
   What you have already read stays current until you change it.
@@ -386,6 +389,12 @@ function applyTemplate(template, root, vars) {
 const NOTE_FILE = 'note.md';
 // What older versions wrote in a new note: its title and nothing else.
 const GENERATED_NOTE = /^# [^\n]* note\s*$/;
+
+/** True when the note holds something of the user's: not empty, and not only the title it was once made with. */
+function hasNote(root) {
+  const text = readTextOrEmpty(path.join(root, NOTE_FILE));
+  return !!text.trim() && !GENERATED_NOTE.test(text);
+}
 
 /** A note that still holds only the title it was made with is emptied: the pad is the user's. */
 function emptyUntouchedNote(filePath) {
@@ -884,6 +893,8 @@ function projectNode(row, folderRows = [], trackRows = [], scheduleRows = []) {
     lastActivity: null, sessionCount: 0,
     addedFilesPath: added.dirPath,
     addedFiles: added.files,
+    // The page marks its Note button while this holds.
+    hasNote: hasNote(row.root),
     folders: folderRows.map(f => ({
       path: f.path, mode: f.mode || 'in-place', sourcePath: f.sourcePath || null,
       branch: f.branch || null, sortOrder: f.sortOrder || 0,
@@ -2062,8 +2073,9 @@ function adoptPlan(projectId, filename, { replace = false } = {}) {
 }
 
 // The watcher: one fs.watch per project folder, looking only at the two
-// checklist files. When a tick appears that the page did not make, the most
-// recently started running session of that project gets the credit.
+// checklist files and the note. When a tick appears that the page did not make,
+// the most recently started running session of that project gets the credit.
+// A change of the note only tells the page whether it has text.
 const planWatchers = new Map(); // projectId → { watcher, snapshots: Map<name, content> }
 let planCtx = null;             // { activeSessions, send }
 
@@ -2096,7 +2108,7 @@ function startPlanWatcher(row) {
   try {
     watcher = fs.watch(row.root, (_event, filename) => {
       const name = String(filename || '');
-      if (name !== TRACKER_FILE && name !== TODOS_FILE) return;
+      if (name !== TRACKER_FILE && name !== TODOS_FILE && name !== NOTE_FILE) return;
       pending.add(name);
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
@@ -2104,7 +2116,10 @@ function startPlanWatcher(row) {
         const names = [...pending];
         pending.clear();
         for (const n of names) {
-          try { onPlanFileChanged(row.id, n); } catch (err) { log.error?.('[projects] plan watch failed', err); }
+          try {
+            if (n === NOTE_FILE) planCtx?.send?.('project-note-changed', row.id, hasNote(row.root));
+            else onPlanFileChanged(row.id, n);
+          } catch (err) { log.error?.('[projects] plan watch failed', err); }
         }
       }, 300);
     });
