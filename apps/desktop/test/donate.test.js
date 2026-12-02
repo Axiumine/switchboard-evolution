@@ -4,12 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  DONATE_AMOUNTS, DONATE_DEFAULT_AMOUNT, DONATE_EVERY_MS, DONATE_MAX_STEP_MS,
+  DONATE_AMOUNTS, DONATE_DEFAULT_AMOUNT, DONATE_EVERY_MS, DONATE_REAPPEAR_MS, DONATE_MAX_STEP_MS,
   donateUrl, donateLabel, donateState, donateBoxDue, addDonateUsage, closeDonateBox, markDonated,
 } = require('../public/donate');
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const NOW = Date.UTC(2026, 11, 1);
 /** `minutes` of use, counted a minute at a time as the apps do. */
 const use = (state, minutes) => {
   let s = state;
@@ -41,23 +43,35 @@ test('the combo shows each amount in euros', () => {
 test('the box under the projects list shows after an hour of use, not before', () => {
   assert.equal(DONATE_EVERY_MS, HOUR);
   const fresh = donateState(null);
-  assert.deepEqual(fresh, { usageMs: 0, showAtMs: HOUR, donated: false });
+  assert.deepEqual(fresh, { usageMs: 0, showAtMs: HOUR, hiddenUntil: 0, donated: false });
   assert.equal(donateBoxDue(fresh), false);
   assert.equal(donateBoxDue(use(fresh, 59)), false);
   assert.equal(donateBoxDue(use(fresh, 60)), true);
 });
 
-test('its X puts it away for another hour of use, every time', () => {
+test('its X puts it away for a month on the clock, every time', () => {
+  assert.equal(DONATE_REAPPEAR_MS, 30 * DAY);
   let s = use(donateState(null), 75);
-  assert.equal(donateBoxDue(s), true);
-  s = closeDonateBox(s);
-  assert.equal(donateBoxDue(s), false);
-  s = use(s, 59);
-  assert.equal(donateBoxDue(s), false);
-  s = use(s, 1);
-  assert.equal(donateBoxDue(s), true, 'back an hour after it was closed');
-  s = use(closeDonateBox(s), 60);
-  assert.equal(donateBoxDue(s), true, 'and again after the next hour');
+  assert.equal(donateBoxDue(s, NOW), true);
+  s = closeDonateBox(s, NOW);
+  assert.equal(s.hiddenUntil, NOW + 30 * DAY);
+  assert.equal(donateBoxDue(s, NOW), false);
+  assert.equal(donateBoxDue(s, NOW + 29 * DAY + 23 * HOUR), false, 'not before the month is out');
+  assert.equal(donateBoxDue(s, NOW + 30 * DAY), true, 'back when the month is out');
+  s = closeDonateBox(s, NOW + 31 * DAY);
+  assert.equal(donateBoxDue(s, NOW + 31 * DAY), false, 'and away for another month');
+  assert.equal(donateBoxDue(s, NOW + 61 * DAY), true);
+});
+
+test('use does not bring the box back inside the month', () => {
+  let s = closeDonateBox(use(donateState(null), 75), NOW);
+  s = use(s, 10 * 60);
+  assert.equal(donateBoxDue(s, NOW + 2 * DAY), false);
+});
+
+test('a clock set back does not keep the box away for longer than a month', () => {
+  const s = closeDonateBox(use(donateState(null), 75), NOW + 400 * DAY);
+  assert.equal(donateBoxDue(s, NOW), true);
 });
 
 test('once the user donated it never comes back', () => {
@@ -65,7 +79,7 @@ test('once the user donated it never comes back', () => {
   assert.equal(donateBoxDue(s), false);
   s = use(s, 10 * 60);
   assert.equal(donateBoxDue(s), false);
-  assert.equal(donateBoxDue(closeDonateBox(s)), false);
+  assert.equal(donateBoxDue(closeDonateBox(s, NOW), NOW + 60 * DAY), false);
 });
 
 test('a long step is a computer that slept, not use', () => {
@@ -78,9 +92,10 @@ test('a long step is a computer that slept, not use', () => {
 
 test('a saved state that is missing or broken starts over', () => {
   assert.deepEqual(donateState(undefined), donateState({}));
-  assert.deepEqual(donateState('nonsense'), { usageMs: 0, showAtMs: HOUR, donated: false });
-  assert.deepEqual(donateState({ usageMs: -1, showAtMs: 'x', donated: 'yes' }), { usageMs: 0, showAtMs: HOUR, donated: false });
-  assert.deepEqual(donateState({ usageMs: 5, showAtMs: 7, donated: true }), { usageMs: 5, showAtMs: 7, donated: true });
+  assert.deepEqual(donateState('nonsense'), { usageMs: 0, showAtMs: HOUR, hiddenUntil: 0, donated: false });
+  assert.deepEqual(donateState({ usageMs: -1, showAtMs: 'x', hiddenUntil: 'soon', donated: 'yes' }), { usageMs: 0, showAtMs: HOUR, hiddenUntil: 0, donated: false });
+  assert.deepEqual(donateState({ usageMs: 5, showAtMs: 7, hiddenUntil: 9, donated: true }), { usageMs: 5, showAtMs: 7, hiddenUntil: 9, donated: true });
+  assert.deepEqual(donateState({ usageMs: 5, showAtMs: 7, donated: false }), { usageMs: 5, showAtMs: 7, hiddenUntil: 0, donated: false }, 'a state saved before the month');
 });
 
 test('the box sits below the projects list, outside it, and only the Projects tab shows it', () => {
