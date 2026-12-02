@@ -186,19 +186,25 @@ function readSettingsFile(fs, file) {
   return value;
 }
 
-// One tool name, then at most one pair of brackets that closes at the end.
-const RULE = /^[A-Za-z0-9_:-]+(?:\((.*)\))?$/s;
+// One tool name (in deny and ask rules a * in it is a wildcard), then at most
+// one pair of brackets that closes at the end.
+const RULE = /^([A-Za-z0-9_:*-]+)(?:\((.*)\))?$/s;
 
 /**
  * Is a deny or ask rule of a simple shape that Claude reads? One it cannot
  * read makes it ask the user, and wait, before the session starts, with
- * nothing the app can see. Inside the brackets: as many ( as ), and no NUL or
- * new line. Claude checks more than this (a tool name in lower case, for one,
- * it does not read), so a few such rules still pass.
+ * nothing the app can see. As Claude 2.1.332 checks: a tool name without a _
+ * starts with an upper-case letter, if with a letter; an MCP tool takes no
+ * brackets; brackets are not empty, and do not hold only :* (Claude: for Bash
+ * and the file tools). Inside them, as many ( as ), and no NUL or new line.
+ * Claude checks a few more things, such as escaped brackets and the text of
+ * WebFetch and WebSearch rules.
  */
 function isReadableRule(rule) {
-  const [whole, inside = ''] = RULE.exec(rule) || [];
-  if (!whole || /[\0\r\n]/.test(inside)) return false;
+  const [whole, tool, inside] = RULE.exec(rule) || [];
+  if (!whole || (/^[a-z]/.test(tool) && !tool.includes('_'))) return false;
+  if (inside === undefined) return true;
+  if (tool.startsWith('mcp__') || inside === '' || inside === ':*' || /[\0\r\n]/.test(inside)) return false;
   return inside.split('(').length === inside.split(')').length;
 }
 

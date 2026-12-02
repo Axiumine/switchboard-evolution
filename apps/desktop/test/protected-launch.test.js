@@ -318,10 +318,13 @@ test('a deny or ask rule that Claude might not read refuses the start, as Claude
   const repository = { top: main, main };
   const files = [settingsFile(app), settingsFile(app, 'settings.local.json'), settingsFile(main, 'settings.local.json')];
   const unreadable = [
-    // The trials: Claude asked "Settings Warning … Continue?" for both.
-    '', 'Bash(',
+    // The trials: Claude asked "Settings Warning … Continue?" for each.
+    '', 'Bash(', 'bash(touch x)', 'mcp__srv__tool(x)',
+    // Claude's own checks (2.1.332): a lower-case tool name without a _; brackets after an MCP name; empty
+    // brackets; only :* in them.
+    'bash', 'webFetch(domain:x)', 'mcp__srv__tool(*)', 'mcp__srv(x)', 'mcp__srv__*(x)', 'Bash()', 'Read()', 'Bash(:*)', 'Read(:*)',
     // Not one tool name, then at most one pair that closes at the end.
-    'Bash(x', 'Bash)', 'Bash(a)b', 'Bash(x))', '(x)', '()', ' Bash', 'Bash ', 'Bash (x)', 'Ba sh', 'Ba*sh', 'mcp__srv__*', 'Bash.x', 'Bäsh',
+    'Bash(x', 'Bash)', 'Bash(a)b', 'Bash(x))', '(x)', '()', ' Bash', 'Bash ', 'Bash (x)', 'Ba sh', 'Bash.x', 'Bäsh',
     // Another bracket that is not matched, a NUL or a new line inside.
     'Bash(a(b)', 'Bash(a)b)', 'Read((x)', 'Bash(a\nb)', 'Bash(a\rb)', 'Bash(a\0b)', 'Bash\n', 'Bash(x)\n',
   ];
@@ -343,7 +346,13 @@ test('a deny or ask rule that Claude might not read refuses the start, as Claude
     // The trials: Claude read both without a word. The second is the rule built for a folder named a)(b.
     'Read(//x/[)', 'Read(//Users/demo/work/a)(b/top/**)',
     'Bash', 'Read', 'mcp__srv__tool', 'mcp__my-srv__get_x', 'Bash(npm run test:*)', 'Read(./Finance (2024)/**)',
-    'Bash(echo (a) (b))', 'Bash(a)(b)', 'Skill(x:y)', 'WebFetch(domain:example.com)', 'Bash()', 'Bash(*)', 'Read(~/x/**)',
+    'Bash(echo (a) (b))', 'Bash(a)(b)', 'Skill(x:y)', 'WebFetch(domain:example.com)', 'Bash(*)', 'Read(~/x/**)',
+    // Deny and ask rules take a * in the tool name too (Claude's own examples first); a name with a _ may be in
+    // lower case, and one that does not start with a letter.
+    'mcp__puppeteer__*', 'mcp__github__get_*', 'mcp__srv__tool__*', 'mcp__*', '*', 'Ba*sh', 'Web*(domain:x)', 'my_tool', 'my_tool(x)', '9x',
+    // Claude's examples of rules it reads.
+    'Bash(npm *)', 'WebFetch(domain:*.google.com)', 'Read(C:/Projects/(drafts)/**)', 'Read(C:\\Projects\\[(]drafts)\\**)',
+    'Bash(C:\\tools\\\\(x86)\\run.exe *)', 'Read(**/*.test.ts)', 'Bash(npm:*)', 'Bash( :*)',
   ];
   put(files[0], { permissions: { deny: readable, ask: readable } });
   assert.deepEqual(settingsOf(claude(app)), { permissions: { deny: readable, ask: readable } });
@@ -768,8 +777,8 @@ test("the size limit counts the rules for Worktree's checkouts", async (t) => {
   const size = more => Buffer.byteLength(JSON.stringify(settingsOf(claude(app, { repository, ...more }))));
   // A rule with one slash, and one that fills the object up to exactly 32 KB with them.
   const fill = length => put(settingsFile(app), { permissions: { deny: ['Read(/top/**)', `Bash(${'x'.repeat(length)})`] } });
-  fill(0);
-  const room = LIMIT - size({ worktree: true });
+  fill(1);
+  const room = 1 + LIMIT - size({ worktree: true });
   assert.ok(size({ worktree: true }) > size({ worktree: false }));
   fill(room);
   assert.equal(size({ worktree: true }), LIMIT);
