@@ -1948,7 +1948,7 @@ function folderSettingsText(project, folder) {
 function folderChipHtml(project, folder) {
   const isWorktree = folder.mode === 'worktree';
   const icon = isWorktree ? PICONS.branch(12) : PICONS.folder(12);
-  return `<span class="ws-chip mono ${isWorktree ? 'ws-chip--worktree' : ''}" data-path="${escapeHtml(folder.path)}" title="${escapeHtml(folder.path)}">${icon}<span class="ws-chip-label">${folderChipLabelHtml(project, folder)}</span></span>`;
+  return `<span class="ws-chip mono ${isWorktree ? 'ws-chip--worktree' : ''}" data-path="${escapeHtml(folder.path)}" title="${escapeHtml(folder.path)}">${icon}<span class="ws-chip-label">${folderChipLabelHtml(project, folder)}</span>${typeof repoWebLinkHtml === 'function' ? repoWebLinkHtml(folder.path) : ''}</span>`;
 }
 
 /** Fetch git state for the project's folders unless the cache is fresh and covers every folder. Resolves true when something changed. */
@@ -2030,6 +2030,7 @@ function renderOverview() {
   projectViewer.innerHTML = `${header}
     <div class="ws-body" id="ws-body"></div>`;
   bindScrollingTabs(projectViewer.querySelector('.ws-tabs'), '.ws-tab.active', tabsScroll);
+  if (typeof bindRepoWebLinks === 'function') bindRepoWebLinks(projectViewer.querySelector('.ws-chips'));
 
   const body = projectViewer.querySelector('#ws-body');
   // The Session tab's content is the terminal area, laid out under the header by CSS.

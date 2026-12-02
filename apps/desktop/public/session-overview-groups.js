@@ -15,6 +15,9 @@
 //   project                  + the project's New session menu
 //                            ⋯ the project's right-click menu, New session included
 //
+// A folder's header also has, beside its name, the button to its repository's
+// page (repo-web-link.js), when the repository has one.
+//
 // A session started from them shows on the page, in its group, in focus: the
 // page adopts the sessions that start while it is open (session-overview.js,
 // showSession), and the session's folder or project is its group's.
@@ -28,8 +31,8 @@
 // archiveFolderSessions, hideWorktree (sidebar.js); schedulesForFolder,
 // scheduleMenuItems, showScheduleDialog (schedules.js); findTreeProject,
 // newSessionItems, projectMenuItems, showContextMenu, PICONS (projects-view.js);
-// openSettingsViewer (settings-panel.js); ICONS (icons.js). Nothing here runs
-// before the page draws.
+// openSettingsViewer (settings-panel.js); ICONS (icons.js); placeRepoWebLink
+// (repo-web-link.js). Nothing here runs before the page draws.
 
 // A header -> the group it was drawn for last: a header outlives a draw, its group does not.
 const ovGroupOfHeader = new WeakMap();
@@ -110,4 +113,6 @@ function decorateOverviewGroupHeader(header, group) {
     });
   }
   actions.hidden = !overviewGroupHasActions(group);
+  // A folder's group: the way to its repository's page, beside the name.
+  if (typeof placeRepoWebLink === 'function') placeRepoWebLink(header.querySelector('.ov-group-name'), group.kind === 'folder' ? group.path : '');
 }

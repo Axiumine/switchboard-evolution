@@ -463,6 +463,7 @@ projects.init({
 });
 // --- Git Graph tab: service + SSRF-safe avatar cache ---
 const gitGraphService = require('./git-graph-service');
+const repoWebUrl = require('./repo-web-url');
 const gitGraphAvatars = require('./git-graph-avatars');
 // What of the Git Graph a paired phone may use.
 require('./remote-git-graph');
@@ -753,6 +754,7 @@ ipcMain.handle('ignore-project-git-paths', guarded((id, folderPath, paths, untra
 ipcMain.handle('read-project-git-edit-file', guarded((id, folderPath, filePath) => projects.readProjectGitEditFile(id, String(folderPath || ''), String(filePath || ''))));
 ipcMain.handle('save-project-git-edit-file', guarded((id, folderPath, filePath, content, version) => projects.saveProjectGitEditFile(id, String(folderPath || ''), String(filePath || ''), content, version)));
 ipcMain.handle('get-folder-git-status', guarded((folderPath) => projects.folderGitInfo(String(folderPath || ''))));
+ipcMain.handle('get-folder-repo-url', guarded((folderPath) => repoWebUrl.folderWebUrl(String(folderPath || ''))));
 
 // --- IPC: Git Graph tab ---
 // Every handler delegates one line into projects.js, same shape as the four

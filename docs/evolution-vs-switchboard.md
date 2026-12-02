@@ -100,6 +100,7 @@ What "an app of its own" means:
 - **Compare 2–4 commits** step by step (A→B, B→C, …), in a popup or a window of its own, with a tree view and commit titles.
 - **Staging** of files, folders, single hunks or chosen lines. A diff that changed meanwhile is refused and reloaded.
 - One tab per repository of the project, in Changes and History, with the repository path under the tab.
+- A globe button beside a repository's name, on a project's folder chips and on the Session Overview's folder groups, opens its page (GitHub, GitLab, Bitbucket, Azure DevOps or another host) in the browser.
 - **Worktrees**:
   - a list with state, ahead/behind and running sessions
   - a guided New worktree (new, existing or remote branch, folder, local files to copy, a command after creating)
