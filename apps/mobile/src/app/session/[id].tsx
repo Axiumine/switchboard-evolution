@@ -72,7 +72,7 @@ export default function SessionScreen() {
         <Stack.Screen options={{ title, headerShown: false }} />
         <AreaWidth.Provider value={hinge.x}>
           <View style={{ width: hinge.x }}>
-            <SessionHeader title={title} subtitle={subtitle} state={state} onMore={session ? () => setActions(session) : undefined} tab="chat" onTab={() => {}} showTabs={false} />
+            <SessionHeader title={title} subtitle={subtitle} state={state} onMore={session ? () => setActions(session) : undefined} tab="chat" onTab={() => {}} showTabs={false} session={session} />
             <DiffBanner data={data} />
             <View style={styles.body}>
               <ChatView items={transcript.items} error={transcript.error} state={state} loading={transcript.loading} cwd={session?.projectPath} earlier={transcript.earlier} loadingEarlier={transcript.loadingEarlier} onLoadEarlier={transcript.loadEarlier} />
@@ -108,6 +108,7 @@ export default function SessionScreen() {
         tab={isTerminal ? 'terminal' : view}
         onTab={showView}
         showTabs={!isTerminal}
+        session={session}
       />
       <SessionBody data={data} view={view} onView={showView} terminalOpened={terminalOpened} onResume={resume} onFork={fork} />
       <SessionActions session={actions} onClose={() => setActions(null)} extra={splitOption} />

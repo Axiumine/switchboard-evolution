@@ -13,7 +13,9 @@ import { useOpenSession } from '@/projects/open-session';
 import { pinnedGroup, type OrderGroup } from '@/projects/order';
 import { useSessionMemory } from '@/processes/session-memory';
 import { saveOrder } from '@/projects/save-order';
+import { launchLabel } from '@/sessions/launches';
 import { relativeTime, rowState, shortProjectPath, type Session } from '@/sessions/model';
+import { useLaunchIndex } from '@/sessions/useLaunchIndex';
 import { projectSnoozed, snoozeWakeDescription } from '@/shared/vendor/snooze';
 import { useCapability, useConnection } from '@/store/connection';
 import { colors, spacing } from '@/theme';
@@ -38,6 +40,8 @@ export function OverviewTab({ project, now, run, onRename, onRefresh }: {
   const notices = useConnection((s) => s.notices);
   // What each live session uses, as the desktop's track cards show it.
   const memory = useSessionMemory();
+  // Who started each session, when another session did.
+  const launches = useLaunchIndex();
   const scroll = useTabScroll(project.id, 'overview');
   const [trackActions, setTrackActions] = useState<Track | null>(null);
   const [folderActions, setFolderActions] = useState<ProjectFolder | null>(null);
@@ -65,6 +69,7 @@ export function OverviewTab({ project, now, run, onRename, onRefresh }: {
       onPress={openSession}
       onLongPress={setSessionActions}
       handle={handle}
+      launch={launchLabel(session, launches)}
     />
   );
   // The pinned ones are listed once, above the tracks.

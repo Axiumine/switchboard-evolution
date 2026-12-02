@@ -46,6 +46,11 @@ export function RamText({ bytes }: { bytes?: number }) {
   );
 }
 
+/** Who started the session, when another session did (launches.ts launchLabel): a chip on its row's last line. */
+export function LaunchChip({ label }: { label?: string | null }) {
+  return label ? <Text style={styles.launch} numberOfLines={1}>{label}</Text> : null;
+}
+
 /** The star at the right of a row's title, as on the desktop: outlined, or in the session's own colour when pinned; a tap pins or unpins. */
 export function StarButton({ session }: { session: Session }) {
   const toggle = async () => {
@@ -86,15 +91,17 @@ type Props = {
   ram?: number;
   /** The drag handle of a pinned one, inside a ReorderItem. */
   handle?: boolean;
+  /** Who started it, when another session did (launches.ts launchLabel). */
+  launch?: string | null;
 };
 
 /**
  * One session, on three lines as the desktop's Sessions tab: its title and
  * star; its project, its folder (in a list without folder headers) and what
- * it uses at the right; its state, CLI, age and size. The second line shows
- * only when it has something to say.
+ * it uses at the right; its state, CLI, age and size, and who started it. The
+ * second line shows only when it has something to say.
  */
-export const SessionRow = memo(function SessionRow({ session, state, onPress, onLongPress, inset, onLeaveOut, folder, project, ram, handle }: Props) {
+export const SessionRow = memo(function SessionRow({ session, state, onPress, onLongPress, inset, onLeaveOut, folder, project, ram, handle, launch }: Props) {
   const lit = state !== 'idle';
   const meta = [cliLabel(session), relativeTime(session.modified || session.created)];
   if (session.messageCount) meta.push(`${session.messageCount} msgs`);
@@ -130,6 +137,7 @@ export const SessionRow = memo(function SessionRow({ session, state, onPress, on
           <Text style={[styles.meta, (state === 'attention' || state === 'unread') && { color: STATE_COLORS[state] }]} numberOfLines={1}>
             {meta.join(' · ')}
           </Text>
+          <LaunchChip label={launch} />
         </View>
       </View>
       {handle ? <ReorderHandle label={sessionTitle(session)} /> : null}
@@ -165,6 +173,11 @@ const styles = StyleSheet.create({
   ramHigh: { fontWeight: '600' },
   dot: { width: 7, height: 7, borderRadius: 4 },
   meta: { flexShrink: 1, color: colors.textFaint, fontSize: 12 },
+  // As the desktop's launch chip: the accent, on a faint tint of it.
+  launch: {
+    flexShrink: 1, maxWidth: '60%', color: colors.accent, backgroundColor: 'rgba(128,136,255,0.14)',
+    fontSize: 11, fontWeight: '600', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, overflow: 'hidden',
+  },
   starButton: { paddingHorizontal: 2 },
   star: { fontSize: 15 },
 });

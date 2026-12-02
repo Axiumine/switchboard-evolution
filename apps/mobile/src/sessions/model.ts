@@ -23,6 +23,10 @@ export type Session = {
   archived?: number;
   projectId?: string | null;
   trackId?: string | null;
+  /** The session that started it with Switchboard's tools (launches.ts); none from an older desktop. */
+  launchedBy?: string | null;
+  /** Its name in the squad of the sessions started by sessions ('lead' for the first one). */
+  squadName?: string | null;
 };
 
 /** A folder as get-projects returns it. */
