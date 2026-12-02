@@ -30,6 +30,7 @@ const PANEL_IDS = {
   shellProfile: 'sv-shell-profile',
   visibleSessionCount: 'sv-visible-count',
   sessionMaxAgeDays: 'sv-max-age',
+  navBackDepth: 'sv-nav-back-depth',
   terminalEngine: 'sv-terminal-engine',
   projectsRoot: 'sv-projects-root',
   mcpEmulation: 'sv-mcp-emulation',

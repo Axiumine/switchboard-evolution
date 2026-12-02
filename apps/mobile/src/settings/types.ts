@@ -26,6 +26,7 @@ export interface GlobalSettingsValues {
   shellProfile: string;
   visibleSessionCount: number;
   sessionMaxAgeDays: number;
+  navBackDepth: number;
   terminalEngine: 'hc' | 'inside';
   projectsRoot: string;
   mcpEmulation: boolean;

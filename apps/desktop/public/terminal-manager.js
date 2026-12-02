@@ -708,6 +708,7 @@ function showSession(sessionId) {
   }
   // The Projects and Sessions tabs keep a project's session under its project's header and tabs (projects-view.js).
   if (typeof onSessionShown === 'function') onSessionShown(sessionId);
+  if (typeof noteScreen === 'function') noteScreen(); // the mouse's back button (nav-back.js)
 }
 
 function setupDragAndDrop(container, getSessionId) {

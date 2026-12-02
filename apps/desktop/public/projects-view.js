@@ -207,6 +207,7 @@ function setProjectTab(projectOrId, tab) {
   const projectId = typeof projectOrId === 'string' ? projectOrId : projectOrId?.id;
   if (!projectId || !PROJECT_WORKSPACE_TABS.has(tab)) return;
   projectNavigation(projectId).tab = tab;
+  if (typeof noteScreen === 'function') noteScreen(); // the mouse's back button (nav-back.js)
 }
 
 function projectNavigation(projectOrId = projectsUi.selectedProjectId) {
@@ -1591,6 +1592,7 @@ function selectProject(id, { tab } = {}) {
   saveProjectsUi();
   projectsContent.querySelectorAll('.proj-row').forEach(r => r.classList.toggle('selected', r.dataset.projectId === id));
   showRememberedProjectView();
+  if (typeof noteScreen === 'function') noteScreen(); // the mouse's back button (nav-back.js)
 }
 
 // --- Main area: which project view to show ---
