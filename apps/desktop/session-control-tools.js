@@ -68,6 +68,7 @@ const TOOLS = [
       name: text('A name for the session, not used by another one of your squad: lowercase letters, digits and dashes, up to 24 characters. If left out, the CLI and a number, such as claude-1.', { pattern: '^[a-z][a-z0-9-]{0,23}$' }),
       model: text('The model, as the CLI names it; for OpenCode, "provider/model". If left out, the one in the folder\'s settings, or the CLI\'s own.', { minLength: 1, maxLength: 200 }),
       effort: text('The reasoning effort: low, medium, high, xhigh or max; Codex also takes ultra. For OpenCode, one of the model\'s variants. If left out, the one in the folder\'s settings, or the CLI\'s own.'),
+      worktree: text('A new branch to start it on, in a new git worktree of its folder\'s repository, attached to its project. The folder must be a repository of a project. The result has the worktree\'s path.', { pattern: '^[A-Za-z0-9._/-]{1,100}$' }),
     }, ['prompt']),
     annotations: MAKES_OTHERS_ACT,
   },
@@ -149,6 +150,7 @@ const TOOLS = [
 // Said instead of the sentence made from the schema.
 const OWN_ERRORS = {
   name: 'Names are lowercase letters, digits and dashes, up to 24 characters.',
+  worktree: '"worktree" must be a branch name of 1 to 100 characters: letters, digits and . _ / -.',
   subject: '"subject" must be one line of 1 to 200 characters.',
   paths: '"paths" must be a list of 1 to 100 paths, each of 1 to 4096 characters.',
 };

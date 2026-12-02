@@ -676,6 +676,7 @@ async function startWholeApp(root, home) {
     createTerminalActivity: () => ({ feedData: () => null }), startTerminalActivitySweep: quiet,
     terminalFanout: { feed: quiet }, sessionWindows: { takeOwnership: quiet, reattach: quiet },
     knowledge: { sessionLaunch: () => ({}), sessionEnded: quiet },
+    createProjectWorktree: async (...args) => ({ error: 'This app makes no worktrees.', args }),
     sessionsReady: Promise.resolve(), mainWindow: {}, appIsQuitting: false, hcEngine: null, cleanPtyEnv: {},
     pty: {
       spawn(file, args, options) {
@@ -791,9 +792,12 @@ function onWholeApp(body) {
 
 test('the core gets the app\'s own functions', () => {
   onWholeApp(`
-    assert.deepEqual(Object.keys(deps).sort(), ['agentState', 'db', 'emit', 'hasTools', 'isCliEnabled', 'launcher', 'liveState', 'liveStates', 'log', 'newId',
-      'projects', 'readTail', 'settingsFor', 'squads', 'stopEnded', 'stopSession', 'wake']);
+    assert.deepEqual(Object.keys(deps).sort(), ['agentState', 'createWorktree', 'db', 'emit', 'hasTools', 'isCliEnabled', 'launcher', 'liveState', 'liveStates',
+      'log', 'newId', 'projects', 'readTail', 'settingsFor', 'squads', 'stopEnded', 'stopSession', 'wake']);
     assert.equal(deps.launcher, app.read('sessionLauncher'));
+    // The Worktrees tab's own: the new folder is attached and trusted as one the user makes there.
+    const spec = { repoPath: folders.app, mode: 'new', branch: 'feat/x', attach: true };
+    assert.deepEqual(plain(await deps.createWorktree('p1', spec)), { error: 'This app makes no worktrees.', args: ['p1', spec] });
     assert.equal(deps.emit, app.emit);
     assert.equal(deps.squads, app.read('squadStore'));
     // The squads' files are in the data folder.

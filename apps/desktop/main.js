@@ -959,7 +959,10 @@ ipcMain.handle('get-worktree-settings', guarded((id) => worktrees.getSettings(id
 ipcMain.handle('set-worktree-settings', guarded((id, patch) => worktrees.setSettings(id, patch || {})));
 ipcMain.handle('list-worktree-branches', guarded((id, repoPath) => worktrees.listRepoBranches(id, wtPath(repoPath))));
 ipcMain.handle('suggest-worktree-path', guarded((id, repoPath, ref) => worktrees.suggestWorktreePath(id, wtPath(repoPath), String(ref || ''))));
-ipcMain.handle('worktree-create', guarded(trustingNewFolders((id, spec) => worktrees.createWorktree(id, spec || {}))));
+// The tab's new worktree, and the one an agent's start_session asks for
+// (session-control.js): attached, it is trusted as any folder the user attaches.
+const createProjectWorktree = trustingNewFolders((id, spec) => worktrees.createWorktree(id, spec || {}));
+ipcMain.handle('worktree-create', guarded(createProjectWorktree));
 ipcMain.handle('worktree-run-post-create', guarded((id, worktreePath) => worktrees.runPostCreate(id, wtPath(worktreePath))));
 ipcMain.handle('worktree-remove', guarded((id, worktreePath, opts) => worktrees.removeWorktree(id, wtPath(worktreePath), opts || {})));
 ipcMain.handle('worktree-delete-branch', guarded((id, repoPath, branch, opts) => worktrees.deleteBranch(id, wtPath(repoPath), String(branch || ''), opts || {})));
@@ -3389,6 +3392,7 @@ const sessionControl = createSessionControl({
   wake: (id, line) => squadDelivery.enqueue(id, line),
   hasTools: sessionHasTools,
   emit,
+  createWorktree: (projectId, spec) => createProjectWorktree(projectId, spec),
 });
 addSink((channel, args) => sessionControl.onLiveEvent(channel, args));
 

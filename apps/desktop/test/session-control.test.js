@@ -92,6 +92,11 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     woken: [], // the wake lines given to squad-delivery.js
     emitted: [], // the events sent to the app (broadcast.js)
     noTools: new Set(), // running sessions that do not have Switchboard's tools
+    worktrees: [], // what worktrees.js's createWorktree was asked to make
+    /** As createWorktree: a new branch's worktree next to its repository, attached to the project. */
+    makeWorktree: async (_projectId, { repoPath, branch }) => ({
+      ok: true, worktree: { path: `${repoPath}.worktrees/${branch.replace(/\//g, '-')}`, branch, mainPath: repoPath }, attached: true,
+    }),
 
     open(id, state = {}) {
       live.set(id, {
@@ -216,6 +221,7 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     wake: (id, line) => { app.woken.push([id, line]); },
     hasTools: id => !!live.get(id) && !live.get(id).exited && !app.noTools.has(id),
     emit: (...args) => { app.emitted.push(args); },
+    createWorktree: (projectId, spec) => { app.worktrees.push([projectId, spec]); return app.makeWorktree(projectId, spec); },
   });
 
   // The caller of most tests: a Claude session in p1.
@@ -614,9 +620,10 @@ test('however it is written, a folder is the one Switchboard knows, with its set
 // --- start_session: agents never choose permissions ---
 
 test('permission fields from the agent are ignored', async () => {
+  // "worktree" is the name of a new branch here, never Claude's option (see design 11 below).
   const fields = {
     permissionMode: 'bypassPermissions', dangerouslySkipPermissions: true, allowedTools: 'Bash', customArgs: '--x',
-    preLaunchCmd: 'sh', addDirs: '/', appendSystemPrompt: 'x', chrome: true, worktree: true, worktreeName: 'x',
+    preLaunchCmd: 'sh', addDirs: '/', appendSystemPrompt: 'x', chrome: true, worktreeName: 'x',
     mcpEmulation: true, codexSandbox: 'danger-full-access', codexApproval: 'never', codexModel: 'x', codexEffort: 'ultra',
     opencodeModel: 'p/x', opencodeEffort: 'x',
     options: { dangerouslySkipPermissions: true }, launch: { squadId: 'x' }, mcpServers: [{}], mcpConfig: '/x',
@@ -1229,6 +1236,93 @@ test('a session that ended during its launch is closed', async () => {
   const { sessionId } = await app.start();
   const { value } = await app.call('lead', 'wait_for_sessions', { sessionIds: [sessionId] });
   assert.deepEqual(value.done, [{ sessionId, state: 'closed' }]);
+});
+
+// --- start_session: in a new worktree (design 11) ---
+
+const PARSER_WORKTREE = '/Users/demo/app.worktrees/feat-parser';
+const NO_REPOSITORY = 'A worktree needs a project folder that is a git repository.';
+
+test('with "worktree", the session starts in a new worktree of its folder, on that branch, attached to the project', async () => {
+  const there = { permissionMode: 'plan', worktree: false };
+  const app = createApp({ folders: { [PARSER_WORKTREE]: there } });
+  const value = await app.start({ worktree: 'feat/parser' });
+  assert.deepEqual(app.worktrees, [['p1', { repoPath: '/Users/demo/app', mode: 'new', branch: 'feat/parser', attach: true }]]);
+  assert.deepEqual(app.launches, [{
+    spec: {
+      mode: 'new', projectPath: PARSER_WORKTREE, projectId: 'p1', trackId: 't1', runtime: 'claude',
+      // Its options are those of the folder it runs in, as for a session the user starts there:
+      // the agent's "worktree" is not Claude's option of that name.
+      initialPrompt: 'Task:\nDo the work', options: sessionConfig.resolveOptions('claude', { ...SETTINGS, ...there }, {}),
+    },
+    trusted: { launch: { launchedBy: 'lead', squadId: 'squad-1', squadName: 'claude-1' } },
+  }]);
+  assert.deepEqual(value, {
+    sessionId: 'new-2', name: 'claude-1', projectId: 'p1', projectName: 'App', folder: PARSER_WORKTREE, cli: 'claude',
+    worktreePath: PARSER_WORKTREE,
+  });
+});
+
+test('the worktree is made from the folder the session would start in, wherever that is', async () => {
+  const app = createApp();
+  await app.start({ project: 'other', worktree: 'fix' });
+  await app.start({ folder: '/Users/demo/app-api', worktree: 'api/fix', cli: 'codex', model: 'm' });
+  assert.deepEqual(app.worktrees.map(([projectId, { repoPath }]) => [projectId, repoPath]),
+    [['p2', '/Users/demo/other-code'], ['p1', '/Users/demo/app-api']]);
+  assert.deepEqual(app.launches.map(({ spec }) => [spec.projectId, spec.projectPath]),
+    [['p2', '/Users/demo/other-code.worktrees/fix'], ['p1', '/Users/demo/app-api.worktrees/api-fix']]);
+  assert.equal(app.launches[1].spec.options.codexModel, 'm', 'the model and the effort still go to the new session');
+});
+
+test('a worktree needs a project, and a folder that is one of its repositories', async () => {
+  const loose = createApp();
+  loose.open('loose', { projectPath: '/Users/demo/loose' });
+  assert.equal(await loose.refused({ worktree: 'feat/parser' }, 'loose'), NO_REPOSITORY);
+  assert.deepEqual(loose.worktrees, [], 'without a project nothing is asked');
+
+  // worktrees.js throws for a folder that is not a repository of the project.
+  const plain = createApp();
+  plain.makeWorktree = async () => { throw new Error("That folder is not a worktree of this project's repositories"); };
+  assert.equal(await plain.refused({ worktree: 'feat/parser' }), NO_REPOSITORY);
+  assert.equal(plain.worktrees.length, 1);
+  assert.deepEqual(plain.errors, []);
+});
+
+test("what worktrees.js refuses is said in its words, and nothing starts", async () => {
+  const app = createApp();
+  app.makeWorktree = async () => ({ error: 'A branch named feat/parser already exists: pick it under Existing branch' });
+  assert.equal(await app.refused({ worktree: 'feat/parser' }), 'A branch named feat/parser already exists: pick it under Existing branch');
+  assert.deepEqual(app.link('lead'), { launchedBy: null, squadId: null, squadName: null });
+  app.makeWorktree = async (_projectId, { branch }) => ({ ok: true, worktree: { path: `/Users/demo/app.worktrees/${branch}` } });
+  assert.equal((await app.start({ worktree: 'other' })).name, 'claude-1', 'the next call works, and the name is still free');
+});
+
+test('a branch name that is not letters, digits and . _ / - is refused before anything is made', async () => {
+  for (const worktree of ['a b', '', 'x'.repeat(101), 'feat\nx', '$(id)', 7]) {
+    const app = createApp();
+    assert.equal(await app.refused({ worktree }), '"worktree" must be a branch name of 1 to 100 characters: letters, digits and . _ / -.', JSON.stringify(worktree));
+    assert.deepEqual(app.worktrees, []);
+  }
+  assert.equal((await createApp().start({ worktree: 'x'.repeat(100) })).worktreePath, `/Users/demo/app.worktrees/${'x'.repeat(100)}`);
+});
+
+test('every other check comes before the worktree is made', async () => {
+  const cases = [
+    [createApp({ settings: { agentSessionsMaxChildren: 1 } }), app => app.member('old', 'claude-1', 'lead', null)],
+    [createApp({ folders: { '/Users/demo/app': { agentSessions: false } } }), () => {}],
+    [createApp(), app => app.clisOff.add('claude')],
+  ];
+  for (const [app, prepare] of cases) {
+    prepare(app);
+    await app.call('lead', 'start_session', { prompt: 'Do the work', worktree: 'feat/parser' });
+    assert.deepEqual([app.worktrees, app.launches], [[], []]);
+  }
+  for (const args of [{ model: '$(id)' }, { effort: 'huge' }, { name: 'lead' }, { project: 'nowhere' }, { prompt: ' ' }]) {
+    const app = createApp();
+    const result = await app.call('lead', 'start_session', { prompt: 'Do the work', worktree: 'feat/parser', ...args });
+    assert.equal(result.ok, false, JSON.stringify(args));
+    assert.deepEqual(app.worktrees, [], JSON.stringify(args));
+  }
 });
 
 // --- Whom a session may reach ---

@@ -75,6 +75,7 @@ test('the schemas have the arguments and the limits of the design', () => {
     name: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,23}$' },
     model: { type: 'string', minLength: 1, maxLength: 200 },
     effort: text,
+    worktree: { type: 'string', pattern: '^[A-Za-z0-9._/-]{1,100}$' },
   });
   assert.deepEqual(shape('read_session'), {
     sessionId: text,
@@ -153,6 +154,8 @@ test('a wrong argument is refused in a sentence that names it and what it accept
     ['start_session', { prompt: 'x', cli: '__proto__' }, '"cli" must be one of claude, codex, opencode.'],
     ['start_session', { prompt: 'x', model: 'm'.repeat(201) }, '"model" must be text of 1 to 200 characters.'],
     ['start_session', { prompt: 'x', effort: 3 }, '"effort" must be text.'],
+    ['start_session', { prompt: 'x', worktree: 'a b' }, '"worktree" must be a branch name of 1 to 100 characters: letters, digits and . _ / -.'],
+    ['start_session', { prompt: 'x', worktree: 'x'.repeat(101) }, '"worktree" must be a branch name of 1 to 100 characters: letters, digits and . _ / -.'],
     ['list_sessions', { scope: 'all' }, '"scope" must be one of squad, project.'],
     ['read_session', {}, '"sessionId" must be text.'],
     ['read_session', { sessionId: 's', last: 0 }, '"last" must be a whole number from 1 to 50.'],

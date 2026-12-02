@@ -11,9 +11,10 @@
 // succeeds or when it first writes to its squad (a message, its status, a
 // claim); each session it or the others start gets a name of its own.
 //
-// Agents choose the CLI, the model and the effort of a session they start,
-// never its permissions: every other option comes from its folder's settings,
-// and its prompt is always sent as text (see startingPrompt).
+// Agents choose the CLI, the model and the effort of a session they start, and
+// whether it runs in a new worktree, never its permissions: every other option
+// comes from its folder's settings, and its prompt is always sent as text (see
+// startingPrompt).
 
 const path = require('path');
 const sessionConfig = require('./public/session-config');
@@ -39,6 +40,7 @@ const NOT_IN_SQUAD = 'That session is not in your squad.';
 const NO_TOOLS = "That session does not have Switchboard's tools, so it cannot read messages.";
 const NOT_YOURS_TO_STOP = 'You can only stop sessions you started, or that they started.';
 const STOP_NOT_CONFIRMED = 'Switchboard could not confirm that this session stopped.';
+const NO_REPOSITORY = 'A worktree needs a project folder that is a git repository.';
 const CANCELLED = 'The call was cancelled.';
 const FAILED = 'Switchboard could not complete this call.';
 
@@ -152,6 +154,9 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *   hasTools(id)            whether a running session has Switchboard's tools now, so
  *                           that it can read its messages
  *   emit                    broadcast.js's: a message to the user is a notification
+ *   createWorktree(projectId, spec)  worktrees.js's createWorktree, as the Worktrees tab
+ *                           calls it: resolves { ok, worktree: { path } } or { error },
+ *                           and throws for a folder that is not a repository of the project
  *
  * Returns:
  *   call(callerId, tool, args, { signal })  resolves { ok: true, value } or
@@ -168,7 +173,7 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  */
 function createSessionControl({
   launcher, db, projects, liveState, liveStates, readTail, stopSession, agentState, stopEnded = () => null, settingsFor, isCliEnabled, newId, log,
-  setTimer, clearTimer, squads, wake, hasTools, emit,
+  setTimer, clearTimer, squads, wake, hasTools, emit, createWorktree,
 }) {
   const live = createLiveSessions({ liveState, agentState, setTimer, clearTimer });
 
@@ -336,7 +341,27 @@ function createSessionControl({
     return `${cli}-${number}`;
   }
 
-  /** Everything is checked before the launch without waiting for anything, so what was checked is still true. */
+  /**
+   * A new worktree of the repository in `folder`, on a new branch, attached to
+   * the project as the Worktrees tab attaches one (design 11): its path.
+   */
+  async function newWorktree(project, folder, branch) {
+    if (!project) refuse(NO_REPOSITORY);
+    let made;
+    try {
+      made = await createWorktree(project.id, { repoPath: folder, mode: 'new', branch, attach: true });
+    } catch {
+      refuse(NO_REPOSITORY); // worktrees.js: not a repository of the project
+    }
+    if (made.error) refuse(made.error);
+    return made.worktree.path;
+  }
+
+  /**
+   * Everything is checked before the launch without waiting for anything, so
+   * what was checked is still true. Only a worktree is made in between, once
+   * nothing else can refuse the start; no other start runs meanwhile (startInTurn).
+   */
   async function startSession(caller, args, signal) {
     if (signal?.aborted) refuse(CANCELLED);
     const prompt = checkedPrompt(args.prompt);
@@ -351,14 +376,18 @@ function createSessionControl({
     if (!settings.agentSessions) refuse(TURNED_OFF);
     const cli = args.cli ?? session.runtime ?? DEFAULT_CLI;
     if (!isCliEnabled(cli)) refuse(`${CLI_NAMES[cli]} is turned off in Switchboard's settings.`);
-    const options = launchOptions(cli, settings, args);
+    let options = launchOptions(cli, settings, args);
 
     const callerSquadId = db.getMeta(caller.id)?.squadId || null;
     const name = chooseName(args.name, cli, callerSquadId);
     const link = { launchedBy: caller.id, squadId: callerSquadId || newId(), squadName: name };
     const projectId = project?.id ?? null;
+    const worktreePath = args.worktree === undefined ? null : await newWorktree(project, folder, args.worktree);
+    // In its worktree it has that folder's settings, as a session the user starts there.
+    if (worktreePath) options = launchOptions(cli, settingsFor(worktreePath), args);
+    const runsIn = worktreePath ?? folder;
     const launched = await launcher.launch({
-      mode: 'new', projectPath: folder, projectId, trackId, runtime: cli,
+      mode: 'new', projectPath: runsIn, projectId, trackId, runtime: cli,
       initialPrompt: startingPrompt(prompt), options,
     }, { launch: link });
     if (launched.error) refuse(launched.error);
@@ -372,7 +401,8 @@ function createSessionControl({
       const launchedBy = db.getMeta(callerId)?.launchedBy || null;
       db.setSessionLaunch(callerId, { launchedBy, squadId: link.squadId, squadName: LEAD });
     }
-    return { sessionId, name, projectId, projectName: project?.name ?? null, folder, cli };
+    const started = { sessionId, name, projectId, projectName: project?.name ?? null, folder: runsIn, cli };
+    return worktreePath ? { ...started, worktreePath } : started;
   }
 
   let lastStart = Promise.resolve();
