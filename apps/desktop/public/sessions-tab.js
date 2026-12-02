@@ -341,10 +341,11 @@ function toggleSessionsViewPopover(anchor) {
   panel.className = 'ovp-in-bar';
   pop.appendChild(panel);
   document.body.appendChild(pop);
+  const view = pop.ownerDocument?.defaultView || window;
   const box = anchor.getBoundingClientRect();
   pop.style.top = `${Math.round(box.bottom + 6)}px`;
-  pop.style.left = `${Math.round(Math.max(8, Math.min(box.left, window.innerWidth - pop.offsetWidth - 8)))}px`;
-  pop.style.maxHeight = `${Math.max(200, Math.round(window.innerHeight - box.bottom - 24))}px`;
+  pop.style.left = `${Math.round(Math.max(8, Math.min(box.left, view.innerWidth - pop.offsetWidth - 8)))}px`;
+  pop.style.maxHeight = `${Math.max(200, Math.round(view.innerHeight - box.bottom - 24))}px`;
   sessionsTab.viewPopover = { pop, panel, anchor };
   anchor.setAttribute('aria-expanded', 'true');
   anchor.classList.add('active');

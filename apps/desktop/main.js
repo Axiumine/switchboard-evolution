@@ -27,6 +27,7 @@ const { createSessionNotices } = require('./session-notices');
 const { createSessionAlerts } = require('./session-alerts');
 const { createLookingCheck, createDesktopNotifications } = require('./desktop-notifications');
 const { createSessionWindows } = require('./session-windows');
+const { createSidebarWindow } = require('./sidebar-window');
 const { listFolders, createFolder, createPhoneFiles } = require('./remote-files');
 const { planLineText } = require('./remote-plan');
 const { createRemoteTasks } = require('./remote-tasks');
@@ -247,10 +248,19 @@ function createWindow() {
   // the main window is there.
   mainWindow.webContents.once('did-finish-load', restoreOpenWindows);
 
-  // Open external links in the system browser instead of a child BrowserWindow
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  // Open external links in the system browser instead of a child BrowserWindow.
+  // The one window the page may open is the sidebar's own (sidebar-window.js).
+  mainWindow.webContents.setWindowOpenHandler((details) => {
+    const sidebarOpen = sidebarWindow.openHandler(details);
+    if (sidebarOpen) return sidebarOpen;
+    const { url } = details;
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
+  });
+  mainWindow.webContents.on('did-create-window', (win, details) => sidebarWindow.adopt(win, details));
+  // A page loaded again starts with its sidebar at home: the old window goes.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) sidebarWindow.close();
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (url !== mainWindow.webContents.getURL()) {
@@ -319,7 +329,10 @@ function createWindow() {
     platform: process.platform,
     keepAlive: () => remoteServer.status().running,
     isQuitting: () => appIsQuitting,
-    onVisibility: (visible) => emit('window-visibility', visible),
+    onVisibility: (visible) => {
+      sidebarWindow.followMainWindow();
+      emit('window-visibility', visible);
+    },
   });
 
   mainWindow.on('closed', () => {
@@ -340,6 +353,7 @@ function createWindow() {
     freezeOpenWindows();
     for (const win of [...toolWindows.values(), ...projectWindows.values(), ...compareWindows, ...fileWindows, ...viewerFileWindows, ...webWindows.keys(), ...commandsWindows.values()]) if (!win.isDestroyed()) win.close();
     sessionWindows.closeAll();
+    sidebarWindow.close();
     mainWindow = null;
   });
 }
@@ -2404,14 +2418,8 @@ function bringForward(win) {
 function createPageWindow(kind, spec, { offset = 0, bounds: place = null, inactive = false } = {}) {
   // `place`: where this very window was (opened again at a start), rather
   // than where its kind last was.
-  const saved = { ...toolWindowSettings(kind), ...(place || {}) };
   if (place) offset = 0;
-  const bounds = { width: saved.width || spec.width, height: saved.height || spec.height };
-  const onScreen = saved.x != null && saved.y != null && screen.getAllDisplays().some(d => {
-    const b = d.workArea;
-    return saved.x >= b.x - 100 && saved.x < b.x + b.width && saved.y >= b.y - 50 && saved.y < b.y + b.height;
-  });
-  if (onScreen) Object.assign(bounds, { x: saved.x + offset, y: saved.y + offset });
+  const { saved, bounds } = pageWindowPlace(kind, spec, { offset, place });
   const win = new BrowserWindow({
     ...bounds,
     minWidth: spec.minWidth,
@@ -2439,6 +2447,24 @@ function createPageWindow(kind, spec, { offset = 0, bounds: place = null, inacti
   });
   win.webContents.on('will-navigate', (event) => event.preventDefault());
 
+  keepPageWindowBounds(win, kind);
+  return win;
+}
+
+/** Where a window of `kind` opens: its saved settings and the bounds that follow from them. */
+function pageWindowPlace(kind, spec, { offset = 0, place = null } = {}) {
+  const saved = { ...toolWindowSettings(kind), ...(place || {}) };
+  const bounds = { width: saved.width || spec.width, height: saved.height || spec.height };
+  const onScreen = saved.x != null && saved.y != null && screen.getAllDisplays().some(d => {
+    const b = d.workArea;
+    return saved.x >= b.x - 100 && saved.x < b.x + b.width && saved.y >= b.y - 50 && saved.y < b.y + b.height;
+  });
+  if (onScreen) Object.assign(bounds, { x: saved.x + offset, y: saved.y + offset });
+  return { saved, bounds };
+}
+
+/** Remember the place and size of a window of `kind` from now on. */
+function keepPageWindowBounds(win, kind) {
   let boundsTimer = null;
   const saveBounds = () => {
     clearTimeout(boundsTimer);
@@ -2451,8 +2477,28 @@ function createPageWindow(kind, spec, { offset = 0, bounds: place = null, inacti
   win.on('resize', saveBounds);
   win.on('move', saveBounds);
   win.on('closed', () => clearTimeout(boundsTimer));
-  return win;
 }
+
+// --- The sidebar in a window of its own (sidebar-window.js) ---
+// From the button beside "Hide sidebar": the main window's page moves the
+// sidebar into this window and keeps running it (public/sidebar-undock.js).
+// It floats above the others until its pin says otherwise.
+const sidebarWindow = createSidebarWindow({
+  getMainWindow: () => mainWindow,
+  isQuitting: () => appIsQuitting,
+  // The first time, `fallback` (over the main window) places it.
+  savedBounds: (kind, spec, fallback) => {
+    const place = toolWindowSettings(kind).width ? null : fallback;
+    return pageWindowPlace(kind, spec, { place });
+  },
+  keepBounds: keepPageWindowBounds,
+  saveSettings: saveToolWindowSettings,
+  bringForward,
+  openExternal: (url) => shell.openExternal(url).catch(() => {}),
+  title: () => `${app.name && app.name !== 'switchboard' ? app.name : 'Switchboard'} · Sidebar`,
+  icon: path.join(__dirname, 'build', 'icon.png'),
+});
+sidebarWindow.register(ipcMain);
 
 // --- A project's tab in a window of its own ---
 // From the button beside each tab of a project's page: index.html again, as
@@ -3039,7 +3085,11 @@ ipcMain.on('session-window-viewing', (event, sessionId) => sessionWindows.viewin
 let frontSessionId = null; // the session in front in the main window
 const isLookingAtSession = createLookingCheck({
   powerMonitor,
-  focusedWindow: () => BrowserWindow.getFocusedWindow(),
+  // The sidebar's own window is part of the main one.
+  focusedWindow: () => {
+    const focused = BrowserWindow.getFocusedWindow();
+    return sidebarWindow.isSidebarWindow(focused) ? mainWindow : focused;
+  },
   mainWindow: () => mainWindow,
   frontSessionId: () => frontSessionId,
   sessionWindow: (sessionId) => sessionWindows.windowFor(sessionId),

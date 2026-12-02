@@ -36,6 +36,15 @@ contextBridge.exposeInMainWorld('api', {
   // The Task Manager and Stats in a window of their own ('task-manager', 'stats'),
   // and whether the window a page runs in stays above the others.
   openToolWindow: (kind) => ipcRenderer.invoke('open-tool-window', kind),
+  // The sidebar in a window of its own (sidebar-window.js).
+  closeSidebarWindow: () => ipcRenderer.invoke('sidebar-window-close'),
+  focusSidebarWindow: () => ipcRenderer.invoke('sidebar-window-focus'),
+  revealMainFromSidebar: (takeFocus) => ipcRenderer.invoke('sidebar-window-reveal-main', !!takeFocus),
+  getSidebarWindowOnTop: () => ipcRenderer.invoke('sidebar-window-get-on-top'),
+  setSidebarWindowOnTop: (onTop) => ipcRenderer.invoke('sidebar-window-set-on-top', !!onTop),
+  onSidebarWindowCloseRequested: (callback) => {
+    ipcRenderer.on('sidebar-window-close-requested', () => callback());
+  },
   // A project's tab in a window of its own, and what that window asks the main window to do.
   openProjectWindow: (projectId, tab) => ipcRenderer.invoke('open-project-window', projectId, tab),
   focusProjectWindow: (projectId, tab) => ipcRenderer.invoke('focus-project-window', projectId, tab),

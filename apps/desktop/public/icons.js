@@ -14,6 +14,8 @@ window.ICONS = {
   // A window with an arrow leaving it: open in a window of its own, and
   // nothing else (action-icons.js: newWindow).
   popOut: (size = 14) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M21 3l-9 9"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg>`,
+  // popOut turned inward: the sidebar back from its own window (sidebar-undock.js).
+  popIn: (size = 14) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v7h7"/><path d="M21 3l-9 9"/><path d="M19 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/></svg>`,
   // The other actions that open something, each with its own drawing
   // (action-icons.js, the same on the phone): a folder in the app, the
   // system's file manager, a file's default application.

@@ -263,12 +263,13 @@ function showTaskPopover(project, anchor) {
   document.body.appendChild(popover);
   renderTaskPopover(project, popover);
 
+  const view = popover.ownerDocument?.defaultView || window;
   const rect = anchor.getBoundingClientRect();
-  const width = Math.min(320, window.innerWidth - 16);
+  const width = Math.min(320, view.innerWidth - 16);
   popover.style.width = `${width}px`;
-  const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+  const left = Math.max(8, Math.min(rect.right - width, view.innerWidth - width - 8));
   let top = rect.bottom + 6;
-  if (top + popover.offsetHeight > window.innerHeight - 8) top = Math.max(8, rect.top - popover.offsetHeight - 6);
+  if (top + popover.offsetHeight > view.innerHeight - 8) top = Math.max(8, rect.top - popover.offsetHeight - 6);
   popover.style.left = `${left}px`;
   popover.style.top = `${top}px`;
   openTaskPopover = {

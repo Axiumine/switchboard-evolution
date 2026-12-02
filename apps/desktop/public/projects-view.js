@@ -101,21 +101,23 @@ function ensureSessionHoverPreview() {
 
 function positionSessionHoverPreview(row) {
   const el = ensureSessionHoverPreview();
+  // The window the row is in: the main one, or the sidebar's own.
+  const view = row.ownerDocument?.defaultView || window;
   const rowRect = row.getBoundingClientRect();
   const margin = 12;
   const gap = 5;
-  const maxWidth = Math.min(620, window.innerWidth - margin * 2);
+  const maxWidth = Math.min(620, view.innerWidth - margin * 2);
   const width = Math.min(maxWidth, Math.max(360, rowRect.width + 80));
   el.style.width = width + 'px';
 
   // Keep the preview visually attached to the row instead of sending the eye
   // across the page to a side-aligned tooltip.
-  const left = Math.max(margin, Math.min(rowRect.left, window.innerWidth - width - margin));
+  const left = Math.max(margin, Math.min(rowRect.left, view.innerWidth - width - margin));
   el.style.left = Math.round(left) + 'px';
 
   const height = el.offsetHeight;
   let top = rowRect.bottom + gap;
-  if (top + height > window.innerHeight - margin) top = rowRect.top - height - gap;
+  if (top + height > view.innerHeight - margin) top = rowRect.top - height - gap;
   top = Math.max(margin, top);
   el.style.top = Math.round(top) + 'px';
 }
@@ -149,6 +151,7 @@ async function showSessionHoverPreview(row, session) {
 
   if (!cached.text || sessionIsBusy(id) || !row.matches(':hover')) return;
   const el = ensureSessionHoverPreview();
+  if (typeof sidebarBridge !== 'undefined') sidebarBridge?.bringTo(el, row);
   const textEl = el.querySelector('.session-turn-preview-text');
   textEl.innerHTML = typeof renderJsonlText === 'function'
     ? renderJsonlText(cached.text)
@@ -3624,6 +3627,7 @@ function onCtxKey(e) {
 }
 
 function placeMenu(menu, { x, y, anchor }) {
+  const view = menu.ownerDocument?.defaultView || window;
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
   let left = x;
@@ -3632,10 +3636,10 @@ function placeMenu(menu, { x, y, anchor }) {
     const rect = anchor.getBoundingClientRect();
     left = rect.left;
     top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 8) top = Math.max(8, rect.top - h - 4);
+    if (top + h > view.innerHeight - 8) top = Math.max(8, rect.top - h - 4);
   }
-  if (left + w > window.innerWidth - 8) left = Math.max(8, window.innerWidth - w - 8);
-  if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - h - 8);
+  if (left + w > view.innerWidth - 8) left = Math.max(8, view.innerWidth - w - 8);
+  if (top + h > view.innerHeight - 8) top = Math.max(8, view.innerHeight - h - 8);
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
 }
@@ -3674,10 +3678,12 @@ function buildMenu(items, depth = 0) {
         sub.classList.add('ctx-submenu');
         document.body.appendChild(sub);
         const rect = row.getBoundingClientRect();
+        const view = sub.ownerDocument?.defaultView || window;
         let left = rect.right + 2;
-        if (left + sub.offsetWidth > window.innerWidth - 8) left = rect.left - sub.offsetWidth - 2;
+        // In a narrow window neither side may have room: it stays inside, over the menu.
+        if (left + sub.offsetWidth > view.innerWidth - 8) left = Math.max(8, rect.left - sub.offsetWidth - 2);
         let top = rect.top - 5;
-        if (top + sub.offsetHeight > window.innerHeight - 8) top = Math.max(8, window.innerHeight - sub.offsetHeight - 8);
+        if (top + sub.offsetHeight > view.innerHeight - 8) top = Math.max(8, view.innerHeight - sub.offsetHeight - 8);
         sub.style.left = `${left}px`;
         sub.style.top = `${top}px`;
         row.classList.add('open');
