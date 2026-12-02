@@ -70,7 +70,8 @@
 // isSessionRunning (sidebar.js); projectForSession, projectRootLabel,
 // sessionTitle, sessionMenuItems, showContextMenu, showProjectHome, projectsUi,
 // rememberProjectSession, saveProjectsUi, PICONS (projects-view.js);
-// hideAllViewers (plans-memory-view.js); ICONS (icons.js).
+// hideAllViewers (plans-memory-view.js); ICONS (icons.js); currentLaunchIndex,
+// launchChip, launchGroupOf (session-launches.js).
 
 const OV_GAP = 14; // the cards' gap, as in session-overview.css and layoutGeometry
 const OV_GROUP_GAP = 8; // between a group's header and its cards, as in session-overview.css
@@ -563,6 +564,7 @@ function overviewContext({ resort, docked = [] }) {
     timeOf: session => sessionEventTime(session),
     folderOf: overviewFolderOf,
     projectOf: overviewProjectOf,
+    launchGroupOf: session => launchGroupOf(session, currentLaunchIndex()),
     searchIds: typeof overviewSearch !== 'undefined' && overviewSearch ? overviewSearch.ids : null,
     leftOut: typeof overviewLeftOut !== 'undefined' ? overviewLeftOut : new Set(),
     excludeIds: new Set(docked),
@@ -879,6 +881,12 @@ function fillOverviewCardHeader(cardEl, session, prefs) {
   projectChip.textContent = project?.name || '';
   // Not on a project's own page, nor when the groups are projects or it reads as the folder.
   projectChip.hidden = !project || !!overviewScope || prefs.group.by === 'project' || project.name === folder.textContent;
+  // Who launched it, or how many it launched (session-launches.js).
+  const launch = cardEl.querySelector('.ov-chip-launch');
+  const chip = launchChip(session, currentLaunchIndex());
+  launch.textContent = chip?.text || '';
+  launch.title = chip?.title || '';
+  launch.hidden = !chip;
 }
 
 /** Back to #terminals, out of view: no ov-mode, no visible. */
@@ -924,7 +932,7 @@ function buildOverviewCard(entry) {
   const header = document.createElement('div');
   header.className = 'grid-card-header ov-card-header';
   header.append(span('grid-card-dot'), span('grid-card-name'), span('ov-chip ov-chip-folder'),
-    span('ov-chip ov-chip-project'), span('ov-card-spacer'));
+    span('ov-chip ov-chip-project'), span('ov-chip ov-chip-launch'), span('ov-card-spacer'));
 
   // The session's Commands palette (command-catalog-view.js) and the prompt improver.
   if (typeof sessionHasCommandCatalog === 'function' && sessionHasCommandCatalog(session)) {

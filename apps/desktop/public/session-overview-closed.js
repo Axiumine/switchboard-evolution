@@ -195,7 +195,7 @@ function buildOverviewClosedCard(id) {
   const header = document.createElement('div');
   header.className = 'grid-card-header ov-card-header';
   header.append(span('grid-card-dot stopped'), span('grid-card-name'), span('ov-chip ov-chip-folder'),
-    span('ov-chip ov-chip-project'), span('ov-chip ov-chip-cli'), span('ov-card-spacer'));
+    span('ov-chip ov-chip-project'), span('ov-chip ov-chip-launch'), span('ov-chip ov-chip-cli'), span('ov-card-spacer'));
 
   const resume = document.createElement('button');
   resume.type = 'button';

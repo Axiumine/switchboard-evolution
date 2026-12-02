@@ -31,6 +31,8 @@
 // Depends on schedules.js: schedulesForProject, showProjectScheduleMenu,
 // showScheduleDialog, scheduleChipHtml
 // Depends on utils.js / icons.js: escapeHtml, formatDate, cleanDisplayName, ICONS
+// Depends on session-launches.js: currentLaunchIndex, launchChipHtml,
+// launchMenuItems, launchGroupOf; on stopped-session.js: selectSession
 
 let openProjectPopover = null;
 let openCtxMenu = null;
@@ -656,6 +658,8 @@ function buildSessionRow(project, session, { showTrack = true, className = 'pane
   } else if (showTrack) parts.push(trackTagHtml(project, track));
   // Started by a scheduled task: which one, and when it fired.
   if (session.scheduleId && typeof scheduleChipHtml === 'function') parts.push(scheduleChipHtml(session));
+  // Who launched it, or how many it launched (session-launches.js).
+  if (typeof launchChipHtml === 'function') parts.push(launchChipHtml(session, currentLaunchIndex()));
   // The CLI mark, same as the status bar: the logo says which CLI, no word needed.
   parts.push(`<span class="pane-cli-icon${session.runtime && session.runtime !== 'claude' && session.type !== 'terminal' ? ' is-' + session.runtime : ''}${session.type === 'terminal' ? ' is-terminal' : ''}" title="${escapeHtml(cliLabel(session))}">${cliIcon(session, 12)}</span>`);
   // The last message's time, the same as the Sessions tab. A session with no
@@ -3436,7 +3440,7 @@ function trackCwdLabel(project, track) {
 }
 
 const PANE_GROUP_LIMIT = 8;
-const GROUP_MODES = [['time', 'Time'], ['track', 'Track'], ['state', 'State']];
+const GROUP_MODES = [['time', 'Time'], ['track', 'Track'], ['state', 'State'], ['launcher', 'Launched by']];
 
 /** The grouping every drawer uses. The argument is kept for callers that think per project. */
 function paneGroupMode(_project) {
@@ -3505,6 +3509,20 @@ function groupSessions(project, mode) {
       groups.push({ key: 'general', title: 'General', color: trackColors(project, null).fg, track: null, sessions: byRunningFirst(project.sessions), plus: true });
     }
     return [...pinnedGroup, ...groups];
+  }
+
+  if (mode === 'launcher') {
+    // Who launched them (session-launches.js): in the order of their newest session, the others last.
+    const index = currentLaunchIndex();
+    const groups = new Map();
+    let others = null;
+    for (const s of all) {
+      const group = launchGroupOf(s, index);
+      if (!groups.has(group.key)) groups.set(group.key, { key: group.key, title: group.label, sessions: [] });
+      groups.get(group.key).sessions.push(s);
+      if (group.last) others = groups.get(group.key);
+    }
+    return [...pinnedGroup, ...[...groups.values()].filter(g => g !== others), ...(others ? [others] : [])];
   }
 
   if (mode === 'state') {
@@ -3986,9 +4004,13 @@ function sessionMenuItems(session) {
     isDismissibleSession(session.sessionId) ? { label: 'Dismiss', icon: PICONS.x(14), hint: 'never started', onClick: () => dismissSession(session.sessionId) } : null,
     session.type !== 'terminal' ? { label: session.archived ? 'Unarchive' : 'Archive', icon: PICONS.archive(14), onClick: () => toggleArchiveSession(session) } : null,
   ].filter(Boolean);
+  // Who launched it, and whom it launched (session-launches.js).
+  const launchItems = typeof launchMenuItems === 'function' ? launchMenuItems(session, currentLaunchIndex(), selectSession) : [];
   return [
     ...sessionActions,
-    sessionActions.length && moveItems.length ? { sep: true } : null,
+    sessionActions.length && launchItems.length ? { sep: true } : null,
+    ...launchItems,
+    (sessionActions.length || launchItems.length) && moveItems.length ? { sep: true } : null,
     ...moveItems,
     moveItems.length && stateActions.length ? { sep: true } : null,
     ...stateActions,

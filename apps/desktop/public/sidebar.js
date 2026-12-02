@@ -7,7 +7,8 @@
 // showSession (terminal-manager.js), confirmAndStopSession, pollActiveSessions,
 // showNewSessionPopover, openSettingsViewer, showResumeSessionDialog,
 // showJsonlViewer, forkSession, openSession, loadProjects, markUnread,
-// clearUnread, refreshSidebar (app.js/dialogs.js)
+// clearUnread, refreshSidebar (app.js/dialogs.js); currentLaunchIndex,
+// launchChipHtml, launchMenuItems (session-launches.js); selectSession (stopped-session.js)
 
 // A session counts as running while its PTY is alive, or while it's pending —
 // a just-launched session has no PTY in activePtyIds until the next poll. A
@@ -752,6 +753,8 @@ function bindSessionListEvents(container) {
         if (isDismissibleSession(session.sessionId)) {
           menuItems.push({ label: 'Dismiss session', onClick: () => dismissSession(session.sessionId) });
         }
+        // Who launched it, and whom it launched (session-launches.js).
+        if (typeof launchMenuItems === 'function') menuItems.push(...launchMenuItems(session, currentLaunchIndex(), selectSession));
         showContextMenu(menuItems, { anchor: moreBtn });
       };
     }
@@ -896,6 +899,14 @@ function buildSessionItem(session, { folderLabel = '' } = {}) {
     const chip = document.createElement('span');
     chip.className = 'session-schedule-chip';
     chip.innerHTML = scheduleChipHtml(session, { compact: true });
+    metaEl.appendChild(chip);
+  }
+  // Who launched it, or how many it launched (session-launches.js).
+  const launch = typeof launchChipHtml === 'function' ? launchChipHtml(session, currentLaunchIndex()) : '';
+  if (launch) {
+    const chip = document.createElement('span');
+    chip.className = 'session-launch-chip';
+    chip.innerHTML = launch;
     metaEl.appendChild(chip);
   }
 

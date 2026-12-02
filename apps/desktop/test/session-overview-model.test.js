@@ -66,8 +66,8 @@ test('the choices and defaults are the agreed ones', () => {
   assert.deepEqual(constant('OVERVIEW_LAYOUTS').map(([v]) => v), ['grid-fit', 'grid-down', 'grid-across', 'rows', 'columns']);
   assert.deepEqual(labels('OVERVIEW_SORTS'), ['Recent activity', 'Running & pinned first', 'Created', 'Name', 'Status', 'Folder or project']);
   assert.deepEqual(constant('OVERVIEW_SORTS').map(([v]) => v), ['activity', 'priority', 'created', 'name', 'status', 'place']);
-  assert.deepEqual(labels('OVERVIEW_GROUPS'), ['None', 'Folder', 'Project', 'CLI', 'Kind', 'Status', 'Period', 'Pinned']);
-  assert.deepEqual(constant('OVERVIEW_GROUPS').map(([v]) => v), ['none', 'folder', 'project', 'cli', 'kind', 'status', 'period', 'pinned']);
+  assert.deepEqual(labels('OVERVIEW_GROUPS'), ['None', 'Folder', 'Project', 'CLI', 'Kind', 'Status', 'Period', 'Pinned', 'Launched by']);
+  assert.deepEqual(constant('OVERVIEW_GROUPS').map(([v]) => v), ['none', 'folder', 'project', 'cli', 'kind', 'status', 'period', 'pinned', 'launcher']);
   assert.deepEqual(labels('OVERVIEW_PERIODS'), ['Any time', 'Today', 'Yesterday', 'Last 3 days', 'Last week', 'Last month']);
   assert.deepEqual(constant('OVERVIEW_PERIODS').map(([v]) => v), ['any', 'today', 'yesterday', '3d', '7d', '30d']);
   assert.deepEqual(labels('OVERVIEW_PERIOD_BUCKETS'), ['Today', 'Yesterday', 'Last 3 days', 'Last week', 'Last month', 'Older']);
@@ -572,4 +572,32 @@ test('the lifecycle ignores the close its own mount causes', () => {
   assert.equal(lifecycle.isOpen(), false);
   lifecycle.close('tab');
   assert.deepEqual(calls, ['mount', 'unmount:tab']);
+});
+
+// --- Group by: Launched by (session-launches.js gives the groups, through ctx as the page does) ---
+
+test('Launched by: a launcher with the sessions it started, those of a launcher in another group, and the others last', () => {
+  const launches = vm.createContext({ cleanDisplayName: name => name, escapeHtml: String, escapeAttr: String, sessionMap: new Map() });
+  vm.runInContext(read('session-launches.js'), launches);
+  const sessions = [
+    s('p', { name: 'Fix parser', days: 3 }),
+    s('c1', { summary: 'Write the tests', launchedBy: 'p', days: 1 }),
+    s('c2', { summary: 'Review', launchedBy: 'p', days: 4 }),
+    s('g', { summary: 'Check the docs', launchedBy: 'c1', days: 2 }),
+    s('alone', { summary: 'Something else', days: 0 }),
+    s('other', { summary: 'More', days: 5 }),
+  ];
+  const index = launches.buildLaunchIndex(sessions);
+  const ctx = { launchGroupOf: session => launches.launchGroupOf(session, index) };
+  const groups = build(sessions, { group: { by: 'launcher' } }, ctx).groups;
+  assert.deepEqual(groups.map(g => [g.key, g.label, g.kind]), [
+    ['p', 'Fix parser and the sessions it started', 'other'],
+    ['c1', 'Started by Write the tests', 'other'],
+    ['none', 'Not started by a session', 'other'],
+  ]);
+  assert.deepEqual(groups.map(cardIds), [['c1', 'p', 'c2'], ['g'], ['alone', 'other']]);
+  // Last also when the last render had it first.
+  const again = build(sessions, { group: { by: 'launcher' } }, { ...ctx, previousGroups: ['none', 'c1', 'p'] }).groups;
+  assert.deepEqual(again.map(g => g.key), ['c1', 'p', 'none']);
+  assert.equal(fn('normalizeOverviewPrefs')({ group: { by: 'launcher' } }).group.by, 'launcher', 'a choice that is kept');
 });
