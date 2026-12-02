@@ -853,6 +853,8 @@ test('OpenCode gets no arguments here: only its environment files are left out, 
 // every folder above it up to the root, and nothing turns that off for one session: such a start is refused.
 
 const OPENCODE = folder => `The folder ${folder} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
+// When a folder cannot be checked, the sentence names that folder, and only says so.
+const UNCHECKED_OPENCODE = folder => `Switchboard could not check the OpenCode settings in ${folder}, so the session was not started.`;
 const CLEAN = { protection: null, env: {}, restricted: false };
 const opencode = (folder, more = {}) => protectLaunch({ cli: 'opencode', folder, fs, paths: path, platform: process.platform, ...more });
 const failingWith = code => Object.assign(new Error(code), { code });
@@ -928,7 +930,7 @@ test('an OpenCode start looks at every folder up to the root of the disk, above 
   }
 });
 
-test("a .opencode with only bin in it is OpenCode's own install folder and does not count; with anything else, or one that cannot be listed, it does", onPosix, (t) => {
+test("a .opencode with only bin in it is OpenCode's own install folder and does not count; with anything else it does, and one that cannot be listed cannot be checked", onPosix, (t) => {
   const { folder, at, put } = temp(t);
   const home = folder('home');
   const app = folder('home', 'work', 'app');
@@ -960,13 +962,13 @@ test("a .opencode with only bin in it is OpenCode's own install folder and does 
   ]) {
     make();
     const started = Date.now();
-    assert.deepEqual(opencode(app), { error: OPENCODE(app) }, kind);
+    assert.deepEqual(opencode(app), { error: UNCHECKED_OPENCODE(home) }, kind);
     assert.ok(Date.now() - started < 2000, kind);
     fs.rmSync(entry);
   }
 });
 
-test('only a missing entry is not there: any other error refuses an OpenCode start, and so does any error in listing a .opencode', (t) => {
+test('only a missing entry is not there: any other error refuses an OpenCode start, and so does any error in listing a .opencode, as a folder that cannot be checked', (t) => {
   const { folder } = temp(t);
   const app = folder('repo', 'app');
   const parent = path.dirname(app);
@@ -974,7 +976,7 @@ test('only a missing entry is not there: any other error refuses an OpenCode sta
     for (const [where, code] of [[app, 'EACCES'], [parent, 'EIO'], [parent, 'ELOOP'], [app, 'EPERM'], ['/', 'ENAMETOOLONG']]) {
       const entry = path.join(where, name);
       const failing = { ...fs, lstatSync: (target, ...rest) => { if (target === entry) throw failingWith(code); return fs.lstatSync(target, ...rest); } };
-      assert.deepEqual(opencode(app, { fs: failing }), { error: OPENCODE(app) }, `${code} for ${entry}`);
+      assert.deepEqual(opencode(app, { fs: failing }), { error: UNCHECKED_OPENCODE(where) }, `${code} for ${entry}`);
     }
     for (const code of ['ENOENT', 'ENOTDIR']) {
       const entry = path.join(app, name);
@@ -986,22 +988,28 @@ test('only a missing entry is not there: any other error refuses an OpenCode sta
   fs.mkdirSync(entry);
   for (const code of ['EACCES', 'EIO', 'EMFILE', 'ENOENT', 'ENOTDIR']) {
     const failing = { ...fs, readdirSync: (target, ...rest) => { if (target === entry) throw failingWith(code); return fs.readdirSync(target, ...rest); } };
-    assert.deepEqual(opencode(app, { fs: failing }), { error: OPENCODE(app) }, `${code} in listing it`);
+    assert.deepEqual(opencode(app, { fs: failing }), { error: UNCHECKED_OPENCODE(app) }, `${code} in listing it`);
   }
+  // Settings below come first: the folder that has them is found before the one above that cannot be checked.
+  fs.mkdirSync(path.join(entry, 'plugin'));
+  const failingAbove = { ...fs, lstatSync: (target, ...rest) => { if (target === path.join(parent, 'opencode.json')) throw failingWith('EIO'); return fs.lstatSync(target, ...rest); } };
+  assert.deepEqual(opencode(app, { fs: failingAbove }), { error: OPENCODE(app) });
+  fs.rmSync(path.join(entry, 'plugin'), { recursive: true });
+  assert.deepEqual(opencode(app, { fs: failingAbove }), { error: UNCHECKED_OPENCODE(parent) });
 });
 
-test('a .opencode, or a folder, that cannot be read refuses an OpenCode start', asUser, (t) => {
+test('a .opencode, or a folder, that cannot be read refuses an OpenCode start, as a folder that cannot be checked', asUser, (t) => {
   const { folder, lock } = temp(t);
   const app = folder('repo', 'app');
   const entry = folder('repo', 'app', '.opencode');
   fs.chmodSync(entry, 0o000);
   try {
-    assert.deepEqual(opencode(app), { error: OPENCODE(app) });
+    assert.deepEqual(opencode(app), { error: UNCHECKED_OPENCODE(app) });
   } finally { fs.chmodSync(entry, 0o700); }
   fs.rmSync(entry, { recursive: true });
   assert.deepEqual(opencode(app), CLEAN);
   lock(path.dirname(app), 0o600);
-  assert.deepEqual(opencode(app), { error: OPENCODE(app) });
+  assert.deepEqual(opencode(app), { error: UNCHECKED_OPENCODE(app) }, 'its entries cannot be looked at');
 });
 
 test('on Windows an OpenCode start looks up to the root of the drive', () => {

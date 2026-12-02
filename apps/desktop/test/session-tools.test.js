@@ -2651,22 +2651,23 @@ inApp('an OpenCode session that another one starts is refused where its folder o
   ];
   const { lstatSync } = app.context.fs;
   const above = path.join(path.dirname(folders.app), '.opencode');
+  const unchecked = `Switchboard could not check the OpenCode settings in ${path.dirname(folders.app)}, so the session was not started.`;
   const cases = [
-    ['opencode.json in the folder', () => fs.writeFileSync(path.join(folders.app, 'opencode.json'), '{}'), () => fs.rmSync(path.join(folders.app, 'opencode.json'))],
-    ['.opencode with a plugin above it', () => fs.mkdirSync(path.join(above, 'plugin'), { recursive: true }), () => fs.rmSync(above, { recursive: true })],
+    ['opencode.json in the folder', () => fs.writeFileSync(path.join(folders.app, 'opencode.json'), '{}'), () => fs.rmSync(path.join(folders.app, 'opencode.json')), sentence],
+    ['.opencode with a plugin above it', () => fs.mkdirSync(path.join(above, 'plugin'), { recursive: true }), () => fs.rmSync(above, { recursive: true }), sentence],
     ['an error other than a missing entry', () => {
       app.context.fs.lstatSync = (at, ...rest) => { if (at === above) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return lstatSync(at, ...rest); };
-    }, () => { app.context.fs.lstatSync = lstatSync; }],
+    }, () => { app.context.fs.lstatSync = lstatSync; }, unchecked],
   ];
   const before = app.started.length;
-  for (const [what, make, undo] of cases) {
+  for (const [what, make, undo, refusal] of cases) {
     make();
     // From the core: no squad either.
-    assert.deepEqual(await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' }), { error: sentence }, what);
+    assert.deepEqual(await world.use(lead, 'start_session', { prompt: 'Do it', cli: 'opencode' }), { error: refusal }, what);
     assert.equal(db.getMeta('lead')?.squadId ?? null, null, 'no squad');
     // From open-terminal itself.
     const result = await app.handlers['open-terminal'](null, 'refused-oc', folders.app, true, { runtime: 'opencode', launch });
-    assert.deepEqual(world.plain(result), { ok: false, error: sentence }, what);
+    assert.deepEqual(world.plain(result), { ok: false, error: refusal }, what);
     assert.equal(app.started.length, before, 'nothing started');
     assert.deepEqual(traces('refused-oc'), [[], null, [], false, [], []], what);
     undo();

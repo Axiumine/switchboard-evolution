@@ -35,6 +35,7 @@ const tooLargeFile = file => `${file} is over 32 KB, so the session was not star
 const uncheckedCodex = entry => `Switchboard could not check the project's Codex settings in ${entry}, so the session was not started.`;
 const uncheckedRepository = folder => `Switchboard could not check the repository of ${folder}, so the session was not started.`;
 const opencodeSettings = folder => `The folder ${folder} or a folder above it has OpenCode settings, so a session cannot start OpenCode there. Start Claude or Codex instead.`;
+const uncheckedOpencode = folder => `Switchboard could not check the OpenCode settings in ${folder}, so the session was not started.`;
 const replacingArgs = (folder, option) => `The custom arguments for ${folder} contain ${option}, so a session cannot start another one there.`;
 
 /** A start that cannot go on. Any other error is a bug. */
@@ -521,32 +522,38 @@ function isThere(fs, at) {
 /**
  * Has `dir` OpenCode settings: opencode.json, opencode.jsonc, or a .opencode
  * entry with anything but `bin` in it (OpenCode's own install folder,
- * ~/.opencode/bin)? A .opencode that cannot be listed has. Throws when an
- * entry cannot be checked.
+ * ~/.opencode/bin)? Throws when an entry cannot be checked, a .opencode that
+ * cannot be listed too.
  */
 function hasOpencodeSettings(fs, paths, dir) {
   if (OPENCODE_FILES.some(name => isThere(fs, paths.join(dir, name)))) return true;
   const entry = paths.join(dir, '.opencode');
   if (!isThere(fs, entry)) return false;
-  try { return fs.readdirSync(entry).some(name => name !== 'bin'); } catch { return true; }
+  return fs.readdirSync(entry).some(name => name !== 'bin');
 }
 
 /**
  * OpenCode reads its settings, and its service runs a project's plugins, from
  * the start folder and every folder above it up to the root, and nothing turns
- * that off for one session. The sentence for the agent when one of them has
- * some or cannot be checked, else null: the folder as written and by its real
+ * that off for one session. The sentence for the agent for the first of them,
+ * from the start folder up, that has some, or that cannot be checked (which
+ * names that folder); else null. The folders as written and by their real
  * path. opencode-tools.js asks again right before the app's first request
  * that names the folder.
  */
 function opencodeSettingsError({ folder, fs, paths }) {
   const realFolder = realOrNull(fs, folder);
   const folders = unique([...upFrom(paths, folder), ...(realFolder ? upFrom(paths, realFolder) : [])]);
-  try {
-    return folders.some(dir => hasOpencodeSettings(fs, paths, dir)) ? opencodeSettings(folder) : null;
-  } catch {
-    return opencodeSettings(folder);
+  for (const dir of folders) {
+    let hasSettings;
+    try {
+      hasSettings = hasOpencodeSettings(fs, paths, dir);
+    } catch {
+      return uncheckedOpencode(dir);
+    }
+    if (hasSettings) return opencodeSettings(folder);
   }
+  return null;
 }
 
 /**
