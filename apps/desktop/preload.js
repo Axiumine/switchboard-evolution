@@ -99,6 +99,7 @@ contextBridge.exposeInMainWorld('api', {
   readSessionTail: (sessionId, count) => ipcRenderer.invoke('read-session-tail', sessionId, count),
   readSessionBefore: (sessionId, before, count) => ipcRenderer.invoke('read-session-before', sessionId, before, count),
   getSquadStory: (sessionId) => ipcRenderer.invoke('get-squad-story', sessionId),
+  startSquad: (request) => ipcRenderer.invoke('start-squad', request),
   getSessionStates: () => ipcRenderer.invoke('get-session-states'),
   // Remote access (the mobile companion app)
   remoteAccessStatus: () => ipcRenderer.invoke('remote-access-status'),

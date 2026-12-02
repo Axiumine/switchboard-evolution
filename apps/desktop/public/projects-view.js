@@ -3865,6 +3865,7 @@ function projectMenuItems(project, { fromPage = false } = {}) {
     !fromPage && { label: 'Open overview', icon: PICONS.dashboard(14), onClick: () => selectProject(project.id, { tab: 'overview' }) },
     { label: 'New session', icon: PICONS.plus(14), submenu: newSessionItems(project, null) },
     { label: 'New track…', icon: PICONS.list(14), onClick: () => promptNewTrack(project) },
+    { label: 'New squad…', icon: PICONS.tree(14), onClick: () => showSquadDialog(project) },
     { label: 'Note', icon: PICONS.note(14), onClick: () => openProjectNote(project) },
     { sep: true },
     { label: 'Rename…', icon: PICONS.pencil(14), onClick: () => renameProjectFlow(project) },

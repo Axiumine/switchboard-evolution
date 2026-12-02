@@ -30,6 +30,7 @@ const { createOpencodeTools } = require('./opencode-tools');
 const { newMessageId } = require('./opencode-sessions');
 const { createSquadStore } = require('./squad-store');
 const { createSquadDelivery } = require('./squad-delivery');
+const { startSquad } = require('./squad-launch');
 const { isTokenVar, newLaunchId, sessionMcpOptions, removeSessionMcpFiles, removeLaunchFiles, withoutToken } = require('./session-mcp-config');
 const { launchedClaudeSettings, guardHooks, writeGuardRules, followGuardRules } = require('./launched-settings');
 const { createSessionNotices } = require('./session-notices');
@@ -4757,6 +4758,18 @@ ipcMain.on('terminal-input', (_event, sessionId, data) => {
 
 // "Squad messages" in a session's menu: its squad's story.md, written now.
 ipcMain.handle('get-squad-story', (_event, sessionId) => sessionControl.squadStory(typeof sessionId === 'string' ? sessionId : ''));
+
+// "New squad…" in a project's menu (public/squad-dialog.js): a ready-made squad's sessions (squad-launch.js).
+ipcMain.handle('start-squad', (_event, request) => startSquad(request, {
+  launcher: sessionLauncher,
+  resolvePlace: projects.resolveScheduleContext,
+  settingsFor: effectiveSettings,
+  newId: () => require('crypto').randomUUID(),
+  db: dbModule,
+}).catch((err) => {
+  log.error('[squads] could not start a squad', err);
+  return { error: err.message };
+}));
 
 // --- IPC: terminal-resize (fire-and-forget) ---
 ipcMain.on('terminal-resize', (_event, sessionId, cols, rows) => {
