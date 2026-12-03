@@ -268,9 +268,6 @@ function showGridView() {
   gridViewer.style.display = 'block';
   gridViewerCount.textContent = sessionIds.length + ' session' + (sessionIds.length !== 1 ? 's' : '');
 
-  const btn = document.getElementById('grid-toggle-btn');
-  if (btn) btn.classList.add('active');
-
   // Fit all terminals after layout resolves
   for (const sid of sessionIds) {
     const entry = openSessions.get(sid);
@@ -307,8 +304,6 @@ function hideGridView() {
   terminalsEl.classList.remove('grid-layout');
   terminalsEl.style.gridTemplateColumns = '';
   gridViewer.style.display = 'none';
-  const btn = document.getElementById('grid-toggle-btn');
-  if (btn) btn.classList.remove('active');
 }
 
 function toggleGridView() {

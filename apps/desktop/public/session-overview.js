@@ -247,7 +247,7 @@ function reopenCoveredOverview() {
   return isSessionOverviewOpen();
 }
 
-/** Cmd/Ctrl+Shift+G and the old grid's button: open the focused session normally, or come to the page. */
+/** Cmd/Ctrl+Shift+G: open the focused session normally, or come to the page. */
 function toggleSessionOverview() {
   if (sessionOverviewUnavailable()) return;
   if (isSessionOverviewOpen()) {
@@ -428,7 +428,6 @@ function mountSessionOverview() {
   if (!inProject && typeof mountOverviewPan === 'function') mountOverviewPan(root);
   ovState.timer = setInterval(() => refreshSessionOverview(), OV_REFRESH_MS);
   window.addEventListener('keydown', onOverviewKeydown, true);
-  if (!inProject) document.getElementById('grid-toggle-btn')?.classList.add('active');
 
   renderSessionOverview();
   // The page that holds the session in focus.
@@ -475,7 +474,6 @@ function unmountSessionOverview(reason) {
   ovState.newIds.clear();
   ovState.layout = null;
   ovState.results = null;
-  document.getElementById('grid-toggle-btn')?.classList.remove('active');
   terminalArea.classList.remove('sessions-cards');
   // Closed, the page is every session's again: the Sessions tab's panel reads its prefs.
   if (overviewScope) setOverviewScope(null);

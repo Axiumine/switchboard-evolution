@@ -387,8 +387,17 @@ test('the Sessions tab shows the panel and the overview, not the list', () => {
     assert.equal(overviewPanel.hidden, true, name);
   }
 
-  // Back from a page over it (Task Manager, Global settings): the overview again.
+  // Clicked again while it is the sidebar's tab: the overview again, over
+  // whatever covers it (a session's messages, a task's log), underline or not.
+  // It is the one way back on screen: the panel has no button for it.
   click('sessions');
+  const again = calls.overviewTab;
+  click('sessions');
+  assert.equal(calls.overviewTab, again + 1);
+  assert.equal(calls.restored, 0);
+  assert.ok(!panelSource.includes('ovp-open'));
+
+  // Back from a page over it (Task Manager, Global settings): the overview again.
   const before = calls.overviewTab;
   const underlined = { classList: { remove() {} } };
   context.document.querySelector = selector => (selector === '#sidebar-tabs .sidebar-tab.open.selected' ? underlined : null);

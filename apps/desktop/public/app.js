@@ -1398,12 +1398,14 @@ document.querySelectorAll('.sidebar-tab').forEach(tab => {
     const pageHadUnderline = !!document.querySelector('#sidebar-tabs .sidebar-tab.open.selected');
     document.querySelectorAll('#sidebar-tabs .sidebar-tab.selected').forEach(t => t.classList.remove('selected'));
     if (tabName === activeTab) {
-      // Already the sidebar's tab: its own page comes back over the Task Manager
-      // or Global settings. Plans and Files leave the main area as it is, as
-      // when they are picked from another tab.
-      if (pageHadUnderline) {
-        if (tabName === 'sessions') { if (typeof showOverviewTab === 'function') showOverviewTab(); else restoreTerminalArea(); }
-        else if (tabName === 'projects') showProjectHome();
+      // Already the sidebar's tab. Sessions: its page comes back over whatever
+      // covers it (a session's messages, a task's log, Settings), and one on
+      // screen stays as it is. Projects and Stats: their own page comes back
+      // over the Task Manager or Global settings. Plans and Files leave the
+      // main area as it is, as when they are picked from another tab.
+      if (tabName === 'sessions') { if (typeof showOverviewTab === 'function') showOverviewTab(); else restoreTerminalArea(); }
+      else if (pageHadUnderline) {
+        if (tabName === 'projects') showProjectHome();
         else if (tabName === 'stats') showStatsPage();
       }
       return;
@@ -1554,22 +1556,14 @@ const SIDEBAR_MIN_WIDTH = 344;
   });
 }
 
-// --- Grid view toggle button (next to resort button in sidebar filters) ---
+// --- Keyboard shortcuts: the Session Overview, session navigation ---
 {
-  const gridToggleBtn = document.createElement('button');
-  gridToggleBtn.id = 'grid-toggle-btn';
-  gridToggleBtn.title = 'Session overview';
-  gridToggleBtn.innerHTML = '<svg width="14" height="14" stroke="currentColor" fill="none" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>';
-  gridToggleBtn.addEventListener('click', toggleGridView);
-  // Insert next to the resort button
-  resortBtn.parentElement.insertBefore(gridToggleBtn, resortBtn);
-
   // Global keyboard shortcuts (covers non-terminal focus)
   // When a terminal is focused, xterm's customKeyEventHandler fires first and sets
   // e._handled to prevent the document listener from double-firing the same action.
   document.addEventListener('keydown', (e) => {
     if (e._handled) return;
-    // Cmd/Ctrl+Shift+G → toggle grid view
+    // Cmd/Ctrl+Shift+G → the Session Overview
     const mod = isMac ? e.metaKey : e.ctrlKey;
     if (e.key === 'g' && mod && e.shiftKey && !e.altKey) {
       e.preventDefault();
