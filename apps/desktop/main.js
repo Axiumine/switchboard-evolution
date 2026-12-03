@@ -3365,6 +3365,17 @@ const squadDelivery = createSquadDelivery({
   newMessageId,
 });
 
+/**
+ * Gives the folder a new Claude session starts in the answer Claude Code keeps
+ * for its caller's folder about external CLAUDE.md imports (claude-trust.js),
+ * so that it does not ask again there. Never throws.
+ */
+async function carryClaudeAnswers(from, to) {
+  const result = await claudeTrust.copyIncludesDecision(from, to);
+  if (result.error) log.warn(`[trust] could not carry Claude Code's answer about CLAUDE.md imports: ${result.error}`);
+  else if (result.keys.length) log.info(`[trust] Claude Code's answer about CLAUDE.md imports now also applies to ${result.keys.join(', ')}`);
+}
+
 const sessionControl = createSessionControl({
   launcher: sessionLauncher,
   db: dbModule,
@@ -3394,6 +3405,7 @@ const sessionControl = createSessionControl({
   hasTools: sessionHasTools,
   emit,
   createWorktree: (projectId, spec) => createProjectWorktree(projectId, spec),
+  carryClaudeAnswers,
 });
 addSink((channel, args) => sessionControl.onLiveEvent(channel, args));
 

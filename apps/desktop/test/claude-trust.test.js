@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
-  DEFAULT_PROJECT, configPath, trustKeysFor, isTrusted, untrustedFolders, recordTrust,
+  DEFAULT_PROJECT, configPath, trustKeysFor, isTrusted, untrustedFolders, recordTrust, copyIncludesDecision,
 } = require('../claude-trust');
 
 // Everything happens in a temporary folder with its own config file: the real
@@ -129,6 +129,74 @@ test('recordTrust never writes a config it cannot read', async t => {
   const missing = await recordTrust([folder], { file: path.join(temp, 'missing.json') });
   assert.ok(missing.error);
   assert.equal(fs.existsSync(path.join(temp, 'missing.json')), false);
+});
+
+// The answer to "Allow external CLAUDE.md file imports?", as Claude Code saves it.
+const ALLOWED = { hasClaudeMdExternalIncludesApproved: true, hasClaudeMdExternalIncludesWarningShown: true };
+const REFUSED = { hasClaudeMdExternalIncludesApproved: false, hasClaudeMdExternalIncludesWarningShown: true };
+
+test('copyIncludesDecision gives a folder the answer kept for another, in the record Claude Code reads for it', async t => {
+  const { dir, file, write, read, temp } = fixture(t);
+  const project = dir('project');
+  const main = repo(path.join(temp, 'app'));
+  const worktree = path.join(temp, 'app-feature');
+  git(main, 'worktree', 'add', '-q', worktree);
+  write({ numStartups: 3, projects: { [project]: { hasTrustDialogAccepted: true, ...ALLOWED } } });
+
+  // Claude Code keeps a worktree's own settings in its main checkout's record.
+  assert.deepEqual(await copyIncludesDecision(project, worktree, { file }), { ok: true, keys: [main] });
+  const config = read();
+  assert.equal(config.numStartups, 3);
+  assert.deepEqual(config.projects[main], { ...DEFAULT_PROJECT, ...ALLOWED });
+  assert.equal(config.projects[worktree], undefined);
+  assert.deepEqual(config.projects[project], { hasTrustDialogAccepted: true, ...ALLOWED });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.existsSync(`${file}.lock`), false, 'the lock is released');
+  assert.deepEqual(fs.readdirSync(temp).filter(name => name.endsWith('.tmp')), []);
+
+  assert.deepEqual(await copyIncludesDecision(project, dir('app', 'src'), { file }), { ok: true, keys: [] }, 'the repository has it now');
+});
+
+test('copyIncludesDecision carries a "No" as a "No", and never changes a folder\'s own answer', async t => {
+  const { dir, file, write, read } = fixture(t);
+  const refused = dir('refused');
+  const allowed = dir('allowed');
+  const fresh = dir('fresh');
+  const own = dir('own');
+  write({
+    projects: {
+      [refused]: REFUSED,
+      [allowed]: ALLOWED,
+      [fresh]: { allowedTools: ['Bash'], lastCost: 1.5 },
+      [own]: REFUSED,
+    },
+  });
+
+  assert.deepEqual(await copyIncludesDecision(refused, fresh, { file }), { ok: true, keys: [fresh] });
+  assert.deepEqual(read().projects[fresh], { allowedTools: ['Bash'], lastCost: 1.5, ...REFUSED }, 'the rest of its record is kept');
+  assert.deepEqual(await copyIncludesDecision(allowed, own, { file }), { ok: true, keys: [] });
+  assert.deepEqual(read().projects[own], REFUSED);
+});
+
+test('copyIncludesDecision writes nothing without an answer to carry, within one record, or to a config it cannot read', async t => {
+  const { dir, file, write, temp } = fixture(t);
+  const unasked = dir('unasked');
+  const fresh = dir('fresh');
+  const app = repo(path.join(temp, 'app'));
+  write({ projects: { [unasked]: { hasTrustDialogAccepted: true }, [app]: { hasClaudeMdExternalIncludesWarningShown: true } } });
+  const before = fs.readFileSync(file, 'utf8');
+
+  assert.deepEqual(await copyIncludesDecision(unasked, fresh, { file }), { ok: true, keys: [] });
+  assert.deepEqual(await copyIncludesDecision(path.join(temp, 'missing'), fresh, { file }), { ok: true, keys: [] });
+  assert.deepEqual(await copyIncludesDecision(app, dir('app', 'src'), { file }), { ok: true, keys: [] }, 'one repository, one record');
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+
+  const missing = await copyIncludesDecision(app, fresh, { file: path.join(temp, 'missing.json') });
+  assert.ok(missing.error);
+  assert.equal(fs.existsSync(path.join(temp, 'missing.json')), false);
+  fs.writeFileSync(file, '{ not json');
+  assert.ok((await copyIncludesDecision(app, fresh, { file })).error);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ not json');
 });
 
 test('recordTrust waits for a held lock and takes over a stale one', async t => {

@@ -157,6 +157,10 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  *   createWorktree(projectId, spec)  worktrees.js's createWorktree, as the Worktrees tab
  *                           calls it: resolves { ok, worktree: { path } } or { error },
  *                           and throws for a folder that is not a repository of the project
+ *   carryClaudeAnswers(from, to)  gives the folder a new Claude session starts in the
+ *                           answers Claude Code keeps for its caller's folder
+ *                           (claude-trust.js, copyIncludesDecision); its failure never
+ *                           stops the start. None when left out
  *
  * Returns:
  *   call(callerId, tool, args, { signal })  resolves { ok: true, value } or
@@ -173,7 +177,7 @@ const sameFolder = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
  */
 function createSessionControl({
   launcher, db, projects, liveState, liveStates, readTail, stopSession, agentState, stopEnded = () => null, settingsFor, isCliEnabled, newId, log,
-  setTimer, clearTimer, squads, wake, hasTools, emit, createWorktree,
+  setTimer, clearTimer, squads, wake, hasTools, emit, createWorktree, carryClaudeAnswers = async () => {},
 }) {
   const live = createLiveSessions({ liveState, agentState, setTimer, clearTimer });
 
@@ -359,8 +363,9 @@ function createSessionControl({
 
   /**
    * Everything is checked before the launch without waiting for anything, so
-   * what was checked is still true. Only a worktree is made in between, once
-   * nothing else can refuse the start; no other start runs meanwhile (startInTurn).
+   * what was checked is still true. Only a worktree is made, and Claude Code's
+   * answers are carried to the new folder, in between, once nothing else can
+   * refuse the start; no other start runs meanwhile (startInTurn).
    */
   async function startSession(caller, args, signal) {
     if (signal?.aborted) refuse(CANCELLED);
@@ -387,6 +392,15 @@ function createSessionControl({
     // Claude's own Worktree option would make a second worktree inside this one.
     if (worktreePath && cli === 'claude') options.worktree = false;
     const runsIn = worktreePath ?? folder;
+    // Claude Code asks some questions once for a folder and keeps the answer there
+    // (claude-trust.js): the new session gets its caller's, and does not ask again.
+    if (cli === 'claude') {
+      try {
+        await carryClaudeAnswers(session.projectPath, runsIn);
+      } catch (err) {
+        log.error("[session-control] could not give a new session its caller's answers", err);
+      }
+    }
     const launched = await launcher.launch({
       mode: 'new', projectPath: runsIn, projectId, trackId, runtime: cli,
       initialPrompt: startingPrompt(prompt), options,

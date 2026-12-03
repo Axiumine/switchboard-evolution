@@ -16,6 +16,16 @@
 // Claude saves the file under a proper-lockfile lock (<file>.lock, a directory)
 // and reads it again before every write, so a write made under the same lock,
 // replacing the file atomically, is kept.
+//
+// The same record keeps the answer to "Allow external CLAUDE.md file imports?",
+// for the folder a session starts in. Switchboard's sessions meet the question
+// often: they read the CLAUDE.md of every attached folder
+// (CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, projects.js launchContext), and
+// Claude counts an import there (`@AGENTS.md`) as outside the folder it started
+// in. A session started by another gets its caller's answer
+// (copyIncludesDecision), so it does not ask again in a worktree or another
+// repository. Claude reads this answer from the record of the folder's
+// repository (of its main checkout, for a worktree), else of the folder.
 
 const fs = require('fs');
 const os = require('os');
@@ -95,6 +105,17 @@ async function trustKeysFor(folder) {
   return [...new Set(keys)].map(configKey);
 }
 
+/** The record Claude Code keeps a folder's own settings in, or null for a folder that is gone. */
+async function projectKeyFor(folder) {
+  const where = await locate(folder);
+  return where ? configKey(where.mainRoot || where.repoRoot || where.real) : null;
+}
+
+/** Claude never keeps a record for the home folder or the disk's root. */
+function keepsRecord(key) {
+  return key !== configKey(realPath(os.homedir()) || '') && key !== path.parse(key).root && key !== '/';
+}
+
 function readConfig(file = configPath()) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
@@ -159,42 +180,88 @@ async function withLock(file, fn) {
 }
 
 /**
+ * Change the records of Claude Code's config under its lock: `change(projects)`
+ * changes them in place and returns the keys it wrote. Resolves { ok, keys };
+ * throws, and never writes, for a config it cannot read.
+ */
+async function changeProjects(file, change) {
+  const target = realPath(file);
+  if (!target) throw new Error(`${file} does not exist`);
+  return withLock(target, () => {
+    const config = readConfig(target);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Unexpected config format');
+    const projects = config.projects && typeof config.projects === 'object' ? config.projects : {};
+    const keys = change(projects);
+    if (!keys.length) return { ok: true, keys };
+    config.projects = projects;
+    const mode = fs.statSync(target).mode & 0o777;
+    const tmp = `${target}.switchboard-${process.pid}-${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(config, null, 2), { mode });
+    fs.renameSync(tmp, target);
+    return { ok: true, keys };
+  });
+}
+
+/** A record as Claude Code would have it: the one there, or the shape of a new one. */
+function recordOf(projects, key) {
+  return projects[key] && typeof projects[key] === 'object' ? projects[key] : DEFAULT_PROJECT;
+}
+
+/**
  * Record that Claude Code may work in these folders, as if it had been started
  * in each one and the user had trusted it there. Resolves { ok, keys } with the
  * records it added, or { error }. Never writes a config it cannot read.
  */
 async function recordTrust(folders, { file = configPath() } = {}) {
   try {
-    const home = realPath(os.homedir());
     const keys = new Set();
     for (const folder of [...new Set((folders || []).filter(Boolean))]) {
       for (const key of await trustKeysFor(folder)) {
-        // Claude never keeps a record for the home folder or the disk's root.
-        if (key === configKey(home || '') || key === path.parse(key).root || key === '/') continue;
-        keys.add(key);
+        if (keepsRecord(key)) keys.add(key);
       }
     }
     if (!keys.size) return { ok: true, keys: [] };
-    const target = realPath(file);
-    if (!target) return { error: `${file} does not exist` };
-    return await withLock(target, () => {
-      const config = readConfig(target);
-      if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Unexpected config format');
-      const projects = config.projects && typeof config.projects === 'object' ? config.projects : {};
+    return await changeProjects(file, (projects) => {
       const added = [];
       for (const key of keys) {
         if (accepted({ projects }, key)) continue;
-        const existing = projects[key] && typeof projects[key] === 'object' ? projects[key] : DEFAULT_PROJECT;
-        projects[key] = { ...existing, hasTrustDialogAccepted: true };
+        projects[key] = { ...recordOf(projects, key), hasTrustDialogAccepted: true };
         added.push(key);
       }
-      if (!added.length) return { ok: true, keys: [] };
-      config.projects = projects;
-      const mode = fs.statSync(target).mode & 0o777;
-      const tmp = `${target}.switchboard-${process.pid}-${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(config, null, 2), { mode });
-      fs.renameSync(tmp, target);
-      return { ok: true, keys: added };
+      return added;
+    });
+  } catch (err) {
+    return { error: err.message };
+  }
+}
+
+/** The answer a record keeps to "Allow external CLAUDE.md file imports?": true, false, or null when it was never asked. */
+function includesAnswer(record) {
+  if (record?.hasClaudeMdExternalIncludesApproved === true) return true;
+  if (record?.hasClaudeMdExternalIncludesWarningShown === true) return false;
+  return null;
+}
+
+/**
+ * Give the folder `to` the answer to "Allow external CLAUDE.md file imports?"
+ * that Claude Code keeps for the folder `from`, when `from` has one and `to`
+ * has none yet: a "No" too, and never over an answer of its own. Resolves
+ * { ok, keys } with the record it wrote, or { error }. Never writes a config it
+ * cannot read.
+ */
+async function copyIncludesDecision(from, to, { file = configPath() } = {}) {
+  try {
+    const [source, target] = await Promise.all([projectKeyFor(from), projectKeyFor(to)]);
+    if (!source || !target || source === target || !keepsRecord(target)) return { ok: true, keys: [] };
+    return await changeProjects(file, (projects) => {
+      const answer = includesAnswer(projects[source]);
+      if (answer === null || includesAnswer(projects[target]) !== null) return [];
+      projects[target] = {
+        ...recordOf(projects, target),
+        hasClaudeMdExternalIncludesApproved: answer,
+        hasClaudeMdExternalIncludesWarningShown: true,
+      };
+      return [target];
     });
   } catch (err) {
     return { error: err.message };
@@ -208,4 +275,5 @@ module.exports = {
   isTrusted,
   untrustedFolders,
   recordTrust,
+  copyIncludesDecision,
 };

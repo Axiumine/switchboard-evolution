@@ -343,6 +343,8 @@ printf '%s\\0' "$@"
         sessionLaunch(...args) { app.hooks.graph?.(); return knowledge.sessionLaunch(...args); },
         sessionEnded: projectId => app.hooks.ended?.(projectId), startWatching: quiet, stopWatching: quiet,
       },
+      // Claude Code's answers for a folder, in the temporary home's config
+      claudeTrust: load('claude-trust'),
       // The terminals
       pty: {
         spawn(file, args, options) {

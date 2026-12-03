@@ -93,6 +93,8 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     emitted: [], // the events sent to the app (broadcast.js)
     noTools: new Set(), // running sessions that do not have Switchboard's tools
     worktrees: [], // what worktrees.js's createWorktree was asked to make
+    carried: [], // [from, to, launches made before] of each answer of Claude Code carried to a new session's folder
+    carry: async () => ({ ok: true, keys: [] }),
     /** As createWorktree: a new branch's worktree next to its repository, attached to the project. */
     makeWorktree: async (_projectId, { repoPath, branch }) => ({
       ok: true, worktree: { path: `${repoPath}.worktrees/${branch.replace(/\//g, '-')}`, branch, mainPath: repoPath }, attached: true,
@@ -222,6 +224,7 @@ function createApp({ settings = {}, folders = {}, projectRows = PROJECTS } = {})
     hasTools: id => !!live.get(id) && !live.get(id).exited && !app.noTools.has(id),
     emit: (...args) => { app.emitted.push(args); },
     createWorktree: (projectId, spec) => { app.worktrees.push([projectId, spec]); return app.makeWorktree(projectId, spec); },
+    carryClaudeAnswers: (from, to) => { app.carried.push([from, to, app.launches.length]); return app.carry(from, to); },
   });
 
   // The caller of most tests: a Claude session in p1.
@@ -1336,6 +1339,27 @@ test('every other check comes before the worktree is made', async () => {
     assert.equal(result.ok, false, JSON.stringify(args));
     assert.deepEqual(app.worktrees, [], JSON.stringify(args));
   }
+});
+
+// --- start_session: what Claude Code keeps for a folder ---
+
+test("a new Claude session gets the answers Claude Code keeps for its caller's folder, before it starts", async () => {
+  const app = createApp();
+  await app.start({ worktree: 'feat/parser' });
+  await app.start({ folder: '/Users/demo/app-api' });
+  await app.start({ cli: 'codex' });
+  assert.deepEqual(app.carried, [
+    ['/Users/demo/app', PARSER_WORKTREE, 0],
+    ['/Users/demo/app', '/Users/demo/app-api', 1],
+  ], 'none for Codex, which does not read them');
+});
+
+test('an answer that cannot be carried never stops the start', async () => {
+  const app = createApp();
+  app.carry = async () => { throw new Error("Claude Code's config is locked"); };
+  assert.equal((await app.start({})).name, 'claude-1');
+  assert.equal(app.launches.length, 1);
+  assert.equal(app.errors.length, 1);
 });
 
 // --- Whom a session may reach ---
