@@ -1,19 +1,11 @@
 // What the Sessions tab lists, and in which order: the status, pinned and
 // order combos, the "Group by folders" box, and the flat list. Pure functions
 // over session lists and render items, so the rules can be tested without a
-// window. sidebar.js builds the rows; app.js holds the choices.
+// window. sidebar.js builds the rows; app.js holds the choices. The filters
+// themselves are the shared ones (session-view-model.js, loaded first).
 
-const SESSION_STATUS_FILTERS = [
-  ['all', 'All statuses'],
-  ['running', 'Running'],
-  ['attention', 'Needs input'],
-  ['stopped', 'Not running'],
-];
-const SESSION_PIN_FILTERS = [
-  ['all', 'Pinned or not'],
-  ['pinned', 'Pinned'],
-  ['unpinned', 'Not pinned'],
-];
+const SESSION_STATUS_FILTERS = SessionViewModel.STATUS_FILTERS;
+const SESSION_PIN_FILTERS = SessionViewModel.PIN_FILTERS;
 const SESSION_ORDERS = [
   ['recent', 'Most recent first'],
   ['priority', 'Running & pinned first'],
@@ -62,25 +54,9 @@ function sessionFiltersActive(prefs) {
   return prefs.status !== 'all' || prefs.pinned !== 'all';
 }
 
-/**
- * The sessions that pass the status and pinned combos. `isRunning` and
- * `needsInput` take a session id. Running holds the sessions that need input
- * too: they are running as well.
- */
-function filterSessionsByPrefs(sessions, prefs, { isRunning, needsInput }) {
-  return sessions.filter(s => {
-    if (prefs.pinned === 'pinned' && !s.starred) return false;
-    if (prefs.pinned === 'unpinned' && s.starred) return false;
-    if (prefs.status === 'running') return isRunning(s.sessionId);
-    if (prefs.status === 'attention') return needsInput(s.sessionId);
-    if (prefs.status === 'stopped') return !isRunning(s.sessionId);
-    return true;
-  });
-}
-
-/** Running and pinned 3, running 2, pinned 1, the rest 0. */
-function sessionPriority(pinned, running) {
-  return pinned && running ? 3 : running ? 2 : pinned ? 1 : 0;
+/** The sessions that pass the status and pinned combos. `isRunning` and `needsInput` take a session id. */
+function filterSessionsByPrefs(sessions, prefs, probes) {
+  return sessions.filter(s => SessionViewModel.passesStatusAndPin(s, prefs, probes));
 }
 
 /** A sort of sessions or render items: `recent` is the time alone, `priority` puts running and pinned first. */
@@ -96,7 +72,7 @@ function compareByOrder(order, priorityOf, timeOf) {
 
 function sortSessionsByOrder(sessions, order, isRunning) {
   return [...sessions].sort(compareByOrder(order,
-    s => sessionPriority(!!s.starred, isRunning(s.sessionId)),
+    s => SessionViewModel.priority(!!s.starred, isRunning(s.sessionId)),
     s => new Date(s.modified)));
 }
 
@@ -108,7 +84,7 @@ function sortSessionsByOrder(sessions, order, isRunning) {
  */
 function orderRenderItems(items, { order, resort, previousIds }) {
   if (resort || !previousIds) {
-    return [...items].sort(compareByOrder(order, i => sessionPriority(i.pinned, i.running), i => i.sortTime));
+    return [...items].sort(compareByOrder(order, i => SessionViewModel.priority(i.pinned, i.running), i => i.sortTime));
   }
   const orderIndex = new Map(previousIds.map((id, i) => [id, i]));
   return [...items].sort((a, b) => {

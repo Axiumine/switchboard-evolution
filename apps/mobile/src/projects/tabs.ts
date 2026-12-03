@@ -1,12 +1,13 @@
 export type ProjectTab = 'overview' | 'session' | 'plan' | 'todos' | 'files' | 'git' | 'knowledge' | 'env' | 'settings';
 
 /**
- * The project page's tabs, in the desktop's order. Session shows the session
- * opened in the project (its chat or terminal) and is there once one was.
+ * The project page's tabs, in the desktop's order. Sessions shows the session
+ * opened in the project (its chat or terminal) or the cards of all its
+ * sessions, and is there while one runs or once one was opened.
  */
 export const PROJECT_TABS: readonly { key: ProjectTab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
-  { key: 'session', label: 'Session' },
+  { key: 'session', label: 'Sessions' },
   { key: 'plan', label: 'Plan' },
   { key: 'todos', label: 'Todos' },
   { key: 'files', label: 'Files' },
@@ -85,6 +86,19 @@ export function parseTab(value: unknown): ProjectTab {
 export function parseGitView(value: unknown): GitView | null {
   if (typeof value !== 'string') return null;
   return GIT_VIEWS.find((view) => view.key === value)?.key ?? MOVED_TO_GIT[value] ?? null;
+}
+
+/** How the Sessions tab shows the project's sessions: one session, or the cards of all of them (the desktop's Split and Cards). */
+export type SessionsMode = 'session' | 'cards';
+
+/** Whether the project page has its Sessions tab. Cards once opened keep it, so it stays while their last session stops. */
+export function hasSessionsTab({ sessionId, running, mode }: { sessionId: string | null; running: boolean; mode: SessionsMode | undefined }): boolean {
+  return !!sessionId || running || mode === 'cards';
+}
+
+/** What the Sessions tab shows: the cards when asked for, or when no session was opened here yet. */
+export function sessionsModeFor(sessionId: string | null, mode: SessionsMode | undefined): SessionsMode {
+  return mode === 'cards' || !sessionId ? 'cards' : 'session';
 }
 
 /** What the Session tab shows of its session: the conversation or the live terminal. */

@@ -1,6 +1,6 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, test } from '@jest/globals';
 
-import { GIT_VIEWS, PROJECT_TABS, parseGitView, parseSessionView, parseTab, planTabMeta, swipeTab } from '../tabs';
+import { GIT_VIEWS, PROJECT_TABS, hasSessionsTab, parseGitView, parseSessionView, parseTab, planTabMeta, sessionsModeFor, swipeTab } from '../tabs';
 
 describe('parseTab', () => {
   it('returns a known key as it is', () => {
@@ -37,7 +37,7 @@ describe('parseGitView', () => {
 
 describe('PROJECT_TABS', () => {
   it('lists the eight tabs in the desktop order', () => {
-    expect(PROJECT_TABS.map((t) => t.label)).toEqual(['Overview', 'Session', 'Plan', 'Todos', 'Files', 'Git', 'Node Knowledge', 'Env', 'Settings']);
+    expect(PROJECT_TABS.map((t) => t.label)).toEqual(['Overview', 'Sessions', 'Plan', 'Todos', 'Files', 'Git', 'Node Knowledge', 'Env', 'Settings']);
   });
 
   it('puts History, Changes, Worktrees, Pull Requests and Actions under Git, History first', () => {
@@ -107,4 +107,18 @@ describe('swipeTab', () => {
   it('does nothing for a tab that is not in the bar', () => {
     expect(swipeTab(tabs, 'session', swipe(-80))).toBeNull();
   });
+});
+
+test('the Sessions tab is there while a session runs, one was opened or its cards were', () => {
+  expect(hasSessionsTab({ sessionId: null, running: false, mode: undefined })).toBe(false);
+  expect(hasSessionsTab({ sessionId: null, running: true, mode: undefined })).toBe(true);
+  expect(hasSessionsTab({ sessionId: 's', running: false, mode: 'session' })).toBe(true);
+  expect(hasSessionsTab({ sessionId: null, running: false, mode: 'cards' })).toBe(true);
+});
+
+test('it shows the opened session unless the cards were asked for, and the cards without one', () => {
+  expect(sessionsModeFor('s', undefined)).toBe('session');
+  expect(sessionsModeFor('s', 'session')).toBe('session');
+  expect(sessionsModeFor('s', 'cards')).toBe('cards');
+  expect(sessionsModeFor(null, 'session')).toBe('cards');
 });

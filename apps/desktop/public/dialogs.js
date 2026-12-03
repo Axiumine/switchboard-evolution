@@ -258,7 +258,7 @@ async function showResumeSessionDialog(session, resumeWith = openSession) {
 }
 
 // Settings viewer is in settings-panel.js (openSettingsViewer / closeSettingsViewer)
-// Global settings button & add project button bindings are in app.js (need DOM refs)
+// The global settings button is bound in app.js (needs DOM refs)
 
 function showAddProjectDialog({ onAdded } = {}) {
   const overlay = document.createElement('div');

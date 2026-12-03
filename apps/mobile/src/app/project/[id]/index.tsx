@@ -22,23 +22,27 @@ import { PlanTab } from '@/components/project/tabs/PlanTab';
 import { SessionTab } from '@/components/project/tabs/SessionTab';
 import { SettingsTab } from '@/components/project/tabs/SettingsTab';
 import { STATE_COLORS } from '@/components/SessionRow';
+import { SessionList } from '@/components/sessions/SessionList';
 import { useProjectTab } from '@/components/project/useProjectTab';
 import { RenamePrompt } from '@/components/project/RenamePrompt';
 import { Sheet } from '@/components/Sheet';
 import { openNote } from '@/notes/panel';
+import { projectSessions } from '@/projects/model';
 import { PROJECT_TABS, planTabMeta, type ProjectTab } from '@/projects/tabs';
 import { ProjectSessionContext } from '@/projects/open-session';
 import { act, useMinute, useProject, useProjectPlan } from '@/projects/queries';
 import { rowState } from '@/sessions/model';
+import { isLive } from '@/sessions/search-stop';
 import { useConnection } from '@/store/connection';
 import { colors } from '@/theme';
 import { openWindow, useCanOpenWindows } from '@/windows/open';
 import { WINDOW_TABS } from '@/windows/window-spec';
 
 /**
- * One project, on the desktop's tabs: Overview, Session, Plan, Todos, Files, Git
+ * One project, on the desktop's tabs: Overview, Sessions, Plan, Todos, Files, Git
  * (Changes, History, Worktrees) and Settings. A session opened in the project
- * shows on the Session tab, under the project's header and tabs. A sideways
+ * shows on the Sessions tab, under the project's header and tabs; the same tab
+ * has the cards of all its sessions. A sideways
  * swipe goes to the tab next to the open one (SwipeTabs).
  */
 export default function ProjectScreen() {
@@ -46,9 +50,11 @@ export default function ProjectScreen() {
   const { project, isLoading, refetch } = useProject(id);
   const plan = useProjectPlan(id);
   const now = useMinute();
-  const nav = useProjectTab(id);
+  const running = useConnection((s) => !!project && projectSessions(project).some((x) => isLive(s.live[x.sessionId])));
+  const nav = useProjectTab(id, running);
   const canPopOut = useCanOpenWindows();
-  const { tab, selectTab, sessionId } = nav;
+  const { tab, selectTab, sessionId, hasSessions, mode, showMode } = nav;
+  const cards = mode === 'cards';
   const sessionState = useConnection((s) => (sessionId ? rowState(sessionId, s.live[sessionId], s.notices) : 'idle'));
   // A tab is built when first visited and kept, so its scroll, sheets and queries survive switching.
   const [visited, setVisited] = useState<ProjectTab[]>([tab]);
@@ -56,7 +62,7 @@ export default function ProjectScreen() {
 
   const [actions, setActions] = useState(false);
   const [folderSheet, setFolderSheet] = useState(false);
-  // The header's ⋯ on the Session tab: the session's actions (Split screen among them).
+  // The header's ⋯ on a session of the Sessions tab: the session's actions (Split screen among them).
   const [sessionActions, setSessionActions] = useState(false);
   // A track's name, from the Overview tab's track sheet.
   const [rename, setRename] = useState<Rename | null>(null);
@@ -67,8 +73,8 @@ export default function ProjectScreen() {
   // Env too (useEnvSupported).
   const env = useEnvSupported();
   const tabs = useMemo(
-    () => PROJECT_TABS.filter(({ key }) => (key !== 'session' || !!sessionId) && (key !== 'knowledge' || knowledge) && (key !== 'env' || env)),
-    [sessionId, knowledge, env],
+    () => PROJECT_TABS.filter(({ key }) => (key !== 'session' || hasSessions) && (key !== 'knowledge' || knowledge) && (key !== 'env' || env)),
+    [hasSessions, knowledge, env],
   );
   // The folders button's chips: the branch git reports, else the one the project stored (what is cached is enough here).
   const gitInfo = useGitInfo(id, false);
@@ -95,7 +101,9 @@ export default function ProjectScreen() {
     knowledge: <KnowledgeTab project={project} active={tab === 'knowledge'} />,
     env: <EnvTab project={project} active={tab === 'env'} />,
     settings: <SettingsTab project={project} now={now} run={run} onSelectTab={selectTab} />,
-    session: sessionId ? (
+    session: cards || !sessionId ? (
+      <SessionList projectId={project.id} onShowSession={sessionId ? () => showMode('session') : undefined} />
+    ) : (
       <SessionTab
         sessionId={sessionId}
         view={nav.view}
@@ -104,8 +112,9 @@ export default function ProjectScreen() {
         onCloseActions={() => setSessionActions(false)}
         onProjectActions={() => setActions(true)}
         onSessionChange={nav.openSession}
+        onShowCards={() => showMode('cards')}
       />
-    ) : null,
+    ),
   };
 
   return (
@@ -133,7 +142,7 @@ export default function ProjectScreen() {
           headerRight: () => (
             <View style={styles.headerButtons}>
               <HeaderButton icon="reader-outline" accessibilityLabel="Note" onPress={() => { openNote(project.id); }} />
-              {tab === 'session'
+              {tab === 'session' && !cards
                 ? <HeaderButton icon="ellipsis-horizontal" accessibilityLabel="Session actions" onPress={() => setSessionActions(true)} />
                 : <HeaderButton icon="ellipsis-horizontal" accessibilityLabel="Project actions" onPress={() => setActions(true)} />}
             </View>

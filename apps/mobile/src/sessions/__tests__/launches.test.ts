@@ -1,6 +1,6 @@
 import { expect, test } from '@jest/globals';
 
-import { launcherOf, launchIndex, launchLabel } from '../launches';
+import { launchChip, launcherOf, launchGroupOf, launchIndex, launchLabel } from '../launches';
 import type { Folder } from '../model';
 
 const APP = '/Users/demo/app';
@@ -41,4 +41,23 @@ test('the launcher a session\'s header links to', () => {
   expect(launcherOf(session('c2'), byId)?.sessionId).toBe('p');
   expect(launcherOf(session('orphan'), byId)).toBeNull();
   expect(launcherOf(session('p'), byId)).toBeNull();
+});
+
+test('the Sessions list\'s chip: who started it, or how many it started', () => {
+  expect(launchChip(session('c1'), byId)).toBe('↳ Fix parser · tester');
+  expect(launchChip(session('p'), byId)).toBe('⇢ 2');
+  expect(launchChip(session('alone'), byId)).toBeNull();
+  expect(launchChip(session('orphan'), byId)).toBeNull();
+});
+
+test('the group under "Launched by"', () => {
+  expect(launchGroupOf(session('p'), byId)).toEqual({ key: 'p', label: 'Fix parser and the sessions it started' });
+  expect(launchGroupOf(session('c2'), byId)).toEqual({ key: 'p', label: 'Fix parser and the sessions it started' });
+  expect(launchGroupOf(session('orphan'), byId)).toEqual({ key: 'none', label: 'Not started by a session', last: true });
+  const nested = launchIndex([{ folder: 'a', projectPath: APP, sessions: [
+    { sessionId: 'top', projectPath: APP, name: 'Top' },
+    { sessionId: 'mid', projectPath: APP, name: 'A title far too long to fit on a chip or in the name of a group', launchedBy: 'top' },
+    { sessionId: 'leaf', projectPath: APP, name: 'Leaf', launchedBy: 'mid' },
+  ] }]);
+  expect(launchGroupOf(nested.get('leaf')!, nested)).toEqual({ key: 'mid', label: 'Started by A title far too long to fit on a chip o…' });
 });

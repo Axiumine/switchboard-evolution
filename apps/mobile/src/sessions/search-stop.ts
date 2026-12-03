@@ -66,12 +66,12 @@ export function runningAmong(sessions: Session[], isRunning: (id: string) => boo
   });
 }
 
-/** The one question before Stop: how many, matching what, and which (mid-turn ones marked). */
-export function stopQuestion(running: Session[], busy: Set<string>, query: string): { title: string; message: string } {
+/** The one question before Stop: how many, matching what (or `where` they are), and which (mid-turn ones marked). */
+export function stopQuestion(running: Session[], busy: Set<string>, query: string, where?: string): { title: string; message: string } {
   const n = running.length;
   const working = running.filter((s) => busy.has(s.sessionId)).length;
   const lines = running.slice(0, 8).map((s) => `${sessionTitle(s)}${busy.has(s.sessionId) ? '  · working' : ''}`);
   if (n > 8) lines.push(`+ ${n - 8} more`);
   const note = working ? `${working} session${working === 1 ? ' is' : 's are'} mid-turn; stopping interrupts work in progress.\n\n` : '';
-  return { title: `Stop ${n} running session${n === 1 ? '' : 's'} matching "${query.trim()}"?`, message: note + lines.join('\n') };
+  return { title: `Stop ${n} running session${n === 1 ? '' : 's'} ${where ?? `matching "${query.trim()}"`}?`, message: note + lines.join('\n') };
 }

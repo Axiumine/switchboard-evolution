@@ -14,6 +14,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 
 // Constants declared with const are not properties of a vm context: read them with runInContext.
 const lib = vm.createContext({});
+vm.runInContext(read('session-view-model.js'), lib);
 vm.runInContext(read('session-list.js'), lib);
 vm.runInContext(read('session-overview-model.js'), lib);
 const constant = name => plain(vm.runInContext(name, lib));

@@ -1,6 +1,7 @@
 // --- Session Overview controls: the Sessions tab ---
 // The Sessions tab lists no sessions any more. Selecting it opens the Session
-// Overview (session-overview.js), and its sidebar holds the page's controls in
+// Overview (session-overview.js), a click on it again brings the page back over
+// whatever covers it (app.js), and its sidebar holds the page's controls in
 // #overview-panel, top to bottom: the buttons, the search, which sessions, the
 // filters, the sort, the groups and the layout. Every choice goes through
 // setOverviewPrefs, which normalizes it, saves it in overview.prefs.v1 and
@@ -29,12 +30,13 @@
 // scope). hideOverviewPanelIn(el) gives the panel back to the sidebar.
 //
 // Depends on: ensureOverviewPrefs, setOverviewPrefs, refreshSessionOverview,
-// openSessionOverview, isSessionOverviewOpen, sessionOverviewReady,
+// openSessionOverview, sessionOverviewReady,
 // sessionOverviewUnavailable, overviewSessions, overviewLastResults,
 // overviewFolderOf, overviewFolderLabel, overviewProjectOf
-// (session-overview.js); overviewDefaults, overviewFiltersActive,
-// OVERVIEW_* (session-overview-model.js); SESSION_STATUS_FILTERS,
-// SESSION_PIN_FILTERS (session-list.js); sessionTitleMatches
+// (session-overview.js); overviewAppliedPrefs, ovState (session-overview.js);
+// overviewDefaults, overviewFiltersActive, OVERVIEW_*
+// (session-overview-model.js); SessionViewModel (session-view-model.js);
+// SESSION_STATUS_FILTERS, SESSION_PIN_FILTERS (session-list.js); sessionTitleMatches
 // (search-results.js); activeTab, sessionFilters, searchBar, sidebarContent,
 // restoreTerminalArea, refreshSidebar, sessionMap, openSessions,
 // sessionBusyState, cachedProjects, cachedAllProjects, cachedProjectTree,
@@ -66,6 +68,7 @@ const ovPanel = {
   clis: null, // the switched-on CLIs' ids, once main has said (getHarnesses)
   cliKey: '', // the CLI boxes drawn, to draw them again only when they change
   placeKey: '', // the same for the Place options
+  inProject: null, // whether the sorts and groupings drawn are a project's
   frame: 0, // slider moves, drawn once a frame
   sliders: {},
   popover: null, // the bar's popover the panel is drawn in (showOverviewPanelIn), or null
@@ -121,9 +124,12 @@ function hideOverviewPanelIn(el) {
   if (ovPanel.el === el) ovPanel.el = null;
 }
 
-/** refreshSidebar's last step: the sessions or their state moved, so the page and the panel are drawn again. */
-function refreshOverviewTab() {
-  refreshSessionOverview();
+/**
+ * refreshSidebar's last step: the sessions or their state moved, so the page and
+ * the panel are drawn again. `options` are refreshSessionOverview's.
+ */
+function refreshOverviewTab(options) {
+  refreshSessionOverview(options);
   refreshOverviewPanel();
 }
 
@@ -188,14 +194,17 @@ async function runOverviewSearch(query) {
 
 function setOverviewSearch(next) {
   // A new query starts with nothing left out and nothing kept; the same query keeps what was.
-  if ((next?.query ?? null) !== (overviewSearch?.query ?? null)) {
+  const changed = (next?.query ?? null) !== (overviewSearch?.query ?? null);
+  if (changed) {
     overviewLeftOut.clear();
     overviewSearchKept.clear();
   } else if (next) {
     for (const id of overviewSearchKept) next.ids.add(id);
   }
   overviewSearch = next;
-  refreshOverviewTab();
+  // A new or ended search draws the page anew, in the sort's order, from its first page.
+  if (changed && typeof ovState !== 'undefined') ovState.page = 0;
+  refreshOverviewTab({ resort: changed });
 }
 
 /**
@@ -280,7 +289,11 @@ function overviewCliChoices(enabled, chosen) {
   return OVERVIEW_CLIS.filter(cli => cli === 'terminal' || !enabled || enabled.includes(cli) || chosen.includes(cli));
 }
 
-/** The Place options: the projects and folders that hold sessions, by name, and the place chosen even when it holds none now. */
+/**
+ * The Place options: the projects and folders that hold sessions, by name, and
+ * the place chosen even when it holds none now. A project's sessions
+ * (overviewSessions) offer its folders; the caller leaves out its projects.
+ */
 function overviewPlaceChoices(place) {
   const projects = new Map();
   const folders = new Map();
@@ -317,10 +330,8 @@ function overviewPlaceFromValue(value) {
 
 const OVP_TEMPLATE = `
   <div class="ovp-actions">
-    <button type="button" class="ovp-btn ovp-open" aria-pressed="false" title="Show the Session Overview">Session Overview</button>
     <div class="ovp-row">
       <button type="button" class="ovp-btn ovp-new" title="Start a session">+ New session</button>
-      <button type="button" class="ovp-btn ovp-add" title="Add a folder, then start a session in it">Add folder</button>
       <button type="button" class="ovp-btn ovp-resort" title="Put the cards in the chosen order">Re-sort</button>
     </div>
   </div>
@@ -399,9 +410,10 @@ function fillOverviewSelect(select, list) {
 
 function buildOverviewPanel(el) {
   ovPanel.el = el;
-  // The CLI boxes and the Place options are drawn anew in this element.
+  // The CLI boxes, the Place options, the sorts and the groupings are drawn anew in this element.
   ovPanel.cliKey = '';
   ovPanel.placeKey = '';
+  ovPanel.inProject = null;
   el.innerHTML = OVP_TEMPLATE;
   const q = selector => el.querySelector(selector);
   const prefs = () => ensureOverviewPrefs();
@@ -412,8 +424,6 @@ function buildOverviewPanel(el) {
   fillOverviewSelect(q('.ovp-status'), SESSION_STATUS_FILTERS);
   fillOverviewSelect(q('.ovp-pinned'), SESSION_PIN_FILTERS);
   fillOverviewSelect(q('.ovp-period'), OVERVIEW_PERIODS);
-  fillOverviewSelect(q('.ovp-sort'), OVERVIEW_SORTS);
-  fillOverviewSelect(q('.ovp-group'), OVERVIEW_GROUPS);
   fillOverviewSelect(q('.ovp-layout'), OVERVIEW_LAYOUTS);
   const limits = { '.ovp-n': 'n', '.ovp-cols': 'cols', '.ovp-rows': 'rows', '.ovp-card-width': 'cardWidth', '.ovp-card-height': 'cardHeight' };
   for (const [selector, key] of Object.entries(limits)) {
@@ -422,13 +432,7 @@ function buildOverviewPanel(el) {
   }
 
   // Buttons.
-  q('.ovp-open').addEventListener('click', () => { if (sessionOverviewReady) openSessionOverview(); });
   q('.ovp-new').addEventListener('click', e => showOverviewNewSession(e.currentTarget));
-  const addButton = q('.ovp-add');
-  addButton.addEventListener('click', () => showAddProjectDialog({
-    // A folder with no session would not show on the page: go on to start one.
-    onAdded: projectPath => showOverviewNewSessionPopover(overviewFolderFor(projectPath), addButton),
-  }));
   q('.ovp-resort').addEventListener('click', () => refreshSessionOverview({ resort: true }));
 
   // Search: the field shows the search of the page in sight (a project's has its own).
@@ -535,7 +539,6 @@ function syncOverviewPanel() {
   const setValue = (input, value) => { if (document.activeElement !== input) input.value = String(value); };
   const setPressed = (button, on) => { button.setAttribute('aria-pressed', String(on)); button.classList.toggle('active', on); };
 
-  syncOverviewOpenButton();
 
   // Search.
   const { inMessages, which, n } = prefs.search;
@@ -545,21 +548,35 @@ function syncOverviewPanel() {
   setValue(q('.ovp-n'), n);
   q('.ovp-n').hidden = !inMessages || which === 'all';
 
-  // Sessions: archived ones are closed ones, so Show archived waits for Include closed.
-  q('.ovp-include-closed').checked = prefs.includeClosed;
+  // Sessions: archived ones are closed ones, so Show archived waits for closed
+  // ones. "Not running" is made of closed ones: they are included then.
+  const closed = SessionViewModel.includesClosed(prefs);
+  const include = q('.ovp-include-closed');
+  include.checked = closed;
+  include.disabled = prefs.filters.status === 'stopped';
+  include.title = include.disabled ? 'The "Not running" status lists closed sessions' : '';
   q('.ovp-show-archived').checked = prefs.showArchived;
-  q('.ovp-show-archived').disabled = !prefs.includeClosed;
-  q('.ovp-archived-check').classList.toggle('disabled', !prefs.includeClosed);
+  q('.ovp-show-archived').disabled = !closed;
+  q('.ovp-archived-check').classList.toggle('disabled', !closed);
 
-  // Filter.
-  const f = prefs.filters;
+  // In a project's Cards there is no project to filter, group or sort by.
+  const inProject = typeof overviewProjectScope === 'function' && !!overviewProjectScope();
+  if (ovPanel.inProject !== inProject) {
+    ovPanel.inProject = inProject;
+    fillOverviewSelect(q('.ovp-sort'), SessionViewModel.sortChoices(inProject));
+    fillOverviewSelect(q('.ovp-group'), SessionViewModel.groupChoices(inProject));
+  }
+
+  // Filter, as the page applies it.
+  const applied = typeof overviewAppliedPrefs === 'function' ? overviewAppliedPrefs() : prefs;
+  const f = applied.filters;
   const setChoice = (select, value, on) => { select.value = value; select.classList.toggle('is-on', on); };
   setChoice(q('.ovp-status'), f.status, f.status !== 'all');
   setChoice(q('.ovp-pinned'), f.pinned, f.pinned !== 'all');
   setChoice(q('.ovp-period'), f.period, f.period !== 'any');
   syncOverviewClis(f.clis);
-  syncOverviewPlaces(f.place);
-  q('.ovp-reset-filters').disabled = !overviewFiltersActive(prefs);
+  syncOverviewPlaces(f.place, inProject);
+  q('.ovp-reset-filters').disabled = !overviewFiltersActive(applied);
 
   // Sort.
   q('.ovp-sort').value = prefs.sort.by;
@@ -602,14 +619,6 @@ function syncOverviewPanel() {
   syncOverviewResults();
 }
 
-function syncOverviewOpenButton() {
-  const button = ovPanel.el?.querySelector('.ovp-open');
-  if (!button) return;
-  const open = isSessionOverviewOpen();
-  button.setAttribute('aria-pressed', String(open));
-  button.classList.toggle('active', open);
-}
-
 function syncOverviewClis(chosen) {
   const choices = overviewCliChoices(ovPanel.clis, chosen);
   const box = ovPanel.el.querySelector('.ovp-clis');
@@ -628,10 +637,16 @@ function syncOverviewClis(chosen) {
   for (const input of box.querySelectorAll('input')) input.checked = chosen.includes(input.value);
 }
 
-function syncOverviewPlaces(place) {
+function syncOverviewPlaces(place, inProject = false) {
   const select = ovPanel.el.querySelector('.ovp-place');
-  const { projects, folders } = overviewPlaceChoices(place);
-  const key = JSON.stringify([projects, folders]);
+  const choices = overviewPlaceChoices(place);
+  const projects = inProject ? [] : choices.projects;
+  const { folders } = choices;
+  // A project in one folder has no folder to choose between.
+  const field = ovPanel.el.querySelector('.ovp-place-field');
+  field.hidden = inProject && folders.length < 2 && !place;
+  field.querySelector('span').textContent = inProject ? 'Folder' : 'Place';
+  const key = JSON.stringify([inProject, projects, folders]);
   if (key !== ovPanel.placeKey) {
     ovPanel.placeKey = key;
     const group = (label, list) => {
@@ -640,7 +655,7 @@ function syncOverviewPlaces(place) {
       optgroup.append(...list.map(([value, text]) => new Option(text, value)));
       return optgroup;
     };
-    select.replaceChildren(new Option('All places', 'all'),
+    select.replaceChildren(new Option(inProject ? 'All folders' : 'All places', 'all'),
       ...(projects.length ? [group('Projects', projects)] : []),
       ...(folders.length ? [group('Folders', folders)] : []));
   }
@@ -736,6 +751,7 @@ function showOverviewNewSession(anchor) {
   items.push({
     label: 'Choose folder…',
     icon: PICONS.plus(13),
+    // A folder with no session would not show on the page: go on to start one.
     onClick: () => showAddProjectDialog({ onAdded: projectPath => showOverviewNewSessionPopover(overviewFolderFor(projectPath), anchor) }),
   });
   showContextMenu(items, { anchor });
@@ -744,9 +760,8 @@ function showOverviewNewSession(anchor) {
 if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', () => {
     if (sessionOverviewUnavailable()) return;
-    // The page mounts and unmounts as a child of #main: the first button says
-    // whether it is on screen, and the results bar counts its first render, or
-    // nothing once it is gone.
+    // The page mounts and unmounts as a child of #main: the results bar counts
+    // its first render, or nothing once it is gone.
     const main = document.getElementById('main');
     if (main) new MutationObserver(() => refreshOverviewPanel()).observe(main, { childList: true });
     // A result keeps its card when its session changes id, as app.js moves its terminal.

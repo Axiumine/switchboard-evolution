@@ -9,8 +9,7 @@ The app talks directly to the Switchboard Evolution desktop app running on your 
 ## What it does today
 
 - Pairs with a computer by scanning the QR code from Switchboard Evolution's **Mobile app access** dialog. It is a separate app from the earlier Switchboard Mobile: install it next to that one and pair again.
-- Lists every session, grouped by folder, newest first, with its live state: working, waiting for you, unread, running. Unread and waiting-for-you are the same marks the desktop shows: opening a session on the phone reads it on the computer too.
-- Searches what was said in your sessions, and filters to running, pinned or today's sessions.
+- **Sessions**, with the filters, sorts and groups of the desktop's Sessions tab: the open sessions with their live state (working, waiting for you, unread, running), and the closed and archived ones when asked for, with their last message and **Resume**. **Filter & view** filters by status, pinned, CLI, period and place, sorts six ways in either direction and groups by folder, project, CLI, kind, status, period, pinned or who started them; the list keeps its order until you re-sort it. The search finds titles and folders and, with **Search in messages**, what was said in the first or last messages or all of them. A project has the same list for its own sessions, on its Sessions tab. Unread and waiting-for-you are the same marks the desktop shows: opening a session on the phone reads it on the computer too.
 - Opens a session as a **chat** (the conversation, with tool calls you can expand) or as a **live terminal** (xterm.js), with keys a phone keyboard lacks (Esc, Tab, arrows, Ctrl-C, Shift+Enter) and a line to type into.
 - Loads a long conversation's earlier messages: scroll to the oldest one and tap the button for 10 more, or hold it and slide up to choose how many, 10 at a time up to 100, then let go
 - **Fit to phone** resizes the session's terminal to the phone while you look at it; the computer gets its own size back when you leave.
@@ -28,7 +27,7 @@ The app talks directly to the Switchboard Evolution desktop app running on your 
 - Usage limits of Claude and Codex, and Claude's recent activity.
 - Reconnects on its own when the computer comes back, picking each terminal up where it left off, and says why when it cannot.
 
-The Git Graph and the Worktrees tab need a Switchboard build that has them.
+The Git Graph and the Worktrees tab need a Switchboard build that has them. With a computer older than the phone app, the search in messages looks through all of every session, and closed sessions show no last message.
 
 ## Use it with Expo Go
 

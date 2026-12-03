@@ -13,7 +13,7 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', 'public', name),
 const panelSource = read('session-overview-panel.js');
 const searchResults = read('search-results.js');
 // The panel reads the model's lists (OVERVIEW_*) when it runs, as in the app.
-const model = read('session-list.js') + '\n' + read('session-overview-model.js');
+const model = ['session-view-model.js', 'session-list.js', 'session-overview-model.js'].map(read).join('\n');
 
 /** The source of a top-level function: from its header to its closing brace. */
 function body(source, header) {
@@ -387,8 +387,17 @@ test('the Sessions tab shows the panel and the overview, not the list', () => {
     assert.equal(overviewPanel.hidden, true, name);
   }
 
-  // Back from a page over it (Task Manager, Global settings): the overview again.
+  // Clicked again while it is the sidebar's tab: the overview again, over
+  // whatever covers it (a session's messages, a task's log), underline or not.
+  // It is the one way back on screen: the panel has no button for it.
   click('sessions');
+  const again = calls.overviewTab;
+  click('sessions');
+  assert.equal(calls.overviewTab, again + 1);
+  assert.equal(calls.restored, 0);
+  assert.ok(!panelSource.includes('ovp-open'));
+
+  // Back from a page over it (Task Manager, Global settings): the overview again.
   const before = calls.overviewTab;
   const underlined = { classList: { remove() {} } };
   context.document.querySelector = selector => (selector === '#sidebar-tabs .sidebar-tab.open.selected' ? underlined : null);
@@ -498,6 +507,7 @@ test('the overview reads the search and what was left out of it', () => {
     Map, Set, Date,
     ovState: { previousOrder: null, previousGroups: undefined },
     visibleSessionCount: 10, sessionMaxAgeDays: 3,
+    overviewScope: null,
     overviewFolderOf() {}, overviewProjectOf() {},
   });
   vm.runInContext(body(overview, 'function overviewContext('), context);
@@ -512,7 +522,11 @@ test('the overview reads the search and what was left out of it', () => {
   assert.deepEqual([...ctx().searchIds], ['a', 'b']);
 });
 
-test('Add folder can go on to the new folder', () => {
+test('Choose folder… adds a folder and goes on to start a session in it', () => {
+  // It is the one way to add a folder from the tab: the panel has no button of its own for it.
+  assert.ok(!panelSource.includes('ovp-add'));
+  assert.ok(!read('index.html').includes('add-project-btn'));
+  assert.match(body(panelSource, 'function showOverviewNewSession('), /label: 'Choose folder…',[\s\S]*showAddProjectDialog\(\{ onAdded: projectPath => showOverviewNewSessionPopover\(overviewFolderFor\(projectPath\), anchor\) \}\)/);
   const dialog = body(read('dialogs.js'), 'function showAddProjectDialog(');
   assert.ok(dialog.startsWith('function showAddProjectDialog({ onAdded } = {}) {'), dialog.slice(0, 80));
   assert.match(dialog, /await loadProjects\(\);\n\s+if \(typeof onAdded === 'function'\) onAdded\(result\.projectPath \|\| projectPath\);/);
@@ -551,11 +565,10 @@ test("the overview's New session popover stays inside the window", () => {
   assert.equal(popover.style.left, '8px');
 
   // Every folder popover the overview opens goes through it.
-  for (const header of ['function showOverviewNewSession(', 'function buildOverviewPanel(']) {
-    const source = body(panelSource, header);
-    assert.ok(!source.includes('showNewSessionPopover('), header);
-    assert.ok(source.includes('showOverviewNewSessionPopover('), header);
-  }
+  const menu = body(panelSource, 'function showOverviewNewSession(');
+  assert.ok(!menu.includes('showNewSessionPopover('));
+  assert.ok(menu.includes('showOverviewNewSessionPopover('));
+  assert.ok(!body(panelSource, 'function buildOverviewPanel(').includes('showNewSessionPopover('));
   const groups = read('session-overview-groups.js');
   assert.ok(!groups.includes('showNewSessionPopover('));
 });

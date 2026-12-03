@@ -7,7 +7,7 @@ import { colors, spacing } from '@/theme';
 export type SheetOption = { label: string; onPress: () => void; destructive?: boolean; hint?: string };
 
 /** A bottom sheet of options, the same on iOS and Android. `footer` is a line under the options. */
-export function Sheet({ visible, title, options, onClose, children, footer }: { visible: boolean; title?: string; options?: SheetOption[]; onClose: () => void; children?: ReactNode; footer?: string }) {
+export function Sheet({ visible, title, options, onClose, children, footer, closeLabel = 'Cancel' }: { visible: boolean; title?: string; options?: SheetOption[]; onClose: () => void; children?: ReactNode; footer?: string; closeLabel?: string }) {
   const insets = useWindowInsets();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -31,7 +31,7 @@ export function Sheet({ visible, title, options, onClose, children, footer }: { 
           {footer ? <Text style={styles.footer}>{footer}</Text> : null}
         </ScrollView>
         <Pressable onPress={onClose} style={({ pressed }) => [styles.option, styles.cancel, pressed && styles.pressed]} accessibilityRole="button">
-          <Text style={[styles.label, { color: colors.textDim }]}>Cancel</Text>
+          <Text style={[styles.label, { color: colors.textDim }]}>{closeLabel}</Text>
         </Pressable>
       </View>
     </Modal>

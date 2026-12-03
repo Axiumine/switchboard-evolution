@@ -375,3 +375,21 @@ test('a phone asks for the messages before a place in a conversation, up to 100 
   assert.match((await api.call('read-session-before', ['s1', 40, 101])).error, /Wrong parameter 3/);
   assert.equal(calls.length, 1);
 });
+
+test("the Sessions tab's search in messages and previews take only what the window would send", async () => {
+  const { api, calls } = setup({ 'search-sessions': () => ['s1'], 'get-session-previews': () => ({ s1: 'Done' }) });
+  assert.ok(api.capabilities().includes('search-sessions'));
+  assert.ok(api.capabilities().includes('get-session-previews'));
+  assert.deepEqual(await api.call('search-sessions', ['login', { which: 'last', n: 3 }]), { result: ['s1'] });
+  assert.deepEqual(await api.call('search-sessions', ['login', { which: 'all' }]), { result: ['s1'] });
+  assert.deepEqual(await api.call('get-session-previews', [['s1', 's2']]), { result: { s1: 'Done' } });
+  assert.deepEqual(calls.map(([channel]) => channel), ['search-sessions', 'search-sessions', 'get-session-previews']);
+
+  for (const options of [{ which: 'middle' }, { which: 'first', n: 0 }, { which: 'first', n: 21 }, { n: 1.5 }, { which: 'all', extra: true }, 'first']) {
+    assert.match((await api.call('search-sessions', ['login', options])).error, /Wrong parameter 2/, JSON.stringify(options));
+  }
+  assert.match((await api.call('search-sessions', ['x'.repeat(501)])).error, /Wrong parameter 1/);
+  assert.match((await api.call('get-session-previews', [Array.from({ length: 201 }, (_, i) => `s${i}`)])).error, /Wrong parameter 1/);
+  assert.match((await api.call('get-session-previews', ['s1'])).error, /Wrong parameter 1/);
+  assert.equal(calls.length, 3);
+});

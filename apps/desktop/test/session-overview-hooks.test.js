@@ -20,7 +20,8 @@ test('the overview hooks are in place', () => {
   const html = read('index.html');
   const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(match => match[1]);
   assert.equal(scripts[scripts.indexOf('grid-view.js') + 1], 'session-overview.js');
-  assert.ok(scripts.indexOf('session-list.js') !== -1);
+  assert.ok(scripts.indexOf('session-view-model.js') !== -1);
+  assert.ok(scripts.indexOf('session-list.js') > scripts.indexOf('session-view-model.js'));
   assert.ok(scripts.indexOf('session-overview-model.js') > scripts.indexOf('session-list.js'));
   const head = html.slice(0, html.indexOf('</head>'));
   assert.ok(head.includes('<link rel="stylesheet" href="session-overview.css">'));

@@ -42,12 +42,13 @@ function targetsOf(tree: ProjectNode[], folders: Folder[]): Target[] {
  * Start a session (mode=new) or resume one with chosen options
  * (mode=resume&sessionId=…), through the computer's launch-session. From the
  * Worktrees tab, `worktree` (with `projectId` and `runtime`) starts it in that
- * worktree, without Claude making another worktree on top of it.
+ * worktree, without Claude making another worktree on top of it. From a folder's
+ * group in the Sessions list, `folder` starts it in that folder.
  */
 export default function NewSessionScreen() {
   // target: a project (p:<id>) or track (t:<id>) to start in, from its page.
   // prompt: a first message to start from (a file added from the Files tab).
-  const params = useLocalSearchParams<{ mode?: 'new' | 'resume'; sessionId?: string; target?: string; prompt?: string; worktree?: string; projectId?: string; runtime?: string }>();
+  const params = useLocalSearchParams<{ mode?: 'new' | 'resume'; sessionId?: string; target?: string; prompt?: string; worktree?: string; folder?: string; projectId?: string; runtime?: string }>();
   const resume = params.mode === 'resume' && !!params.sessionId;
   const online = useConnection((s) => s.status.state === 'online');
   const refreshLive = useConnection((s) => s.refreshLive);
@@ -58,23 +59,28 @@ export default function NewSessionScreen() {
   const harnesses = useQuery({ queryKey: ['harnesses'], queryFn: () => request<Harness[]>('get-harnesses'), enabled: online });
   const resumed = resume ? (projects.data || []).flatMap((f) => f.sessions).find((s) => s.sessionId === params.sessionId) : undefined;
 
-  const { worktree, projectId: worktreeProject } = params;
+  const { worktree, folder, projectId: worktreeProject } = params;
   const listed = useMemo(() => {
     const list = targetsOf(tree.data?.projects || [], projects.data || []);
+    if (folder) {
+      // The folder first, in place of its own entry further down.
+      const key = `f:${folder}`;
+      return [{ key, label: shortProjectPath(folder), hint: folder, projectPath: folder }, ...list.filter((t) => t.key !== key)];
+    }
     if (!worktree) return list;
     // The worktree first; a folder target for the same path would only repeat it.
     return [
       { key: `w:${worktree}`, label: shortProjectPath(worktree), hint: 'worktree', projectPath: worktree, projectId: worktreeProject },
       ...list.filter((t) => t.projectPath !== worktree || t.projectId),
     ];
-  }, [tree.data, projects.data, worktree, worktreeProject]);
+  }, [tree.data, projects.data, worktree, folder, worktreeProject]);
   // Where each place was first shown, once the lists are read. The computer
   // sends projects newest first, so the one a session just started in would
   // jump to the top while this screen closes, which crashes the app on
   // Android (stable-order.ts). It also keeps the place picked by default
   // from changing under the user's finger.
   const targets = useStableOrder(listed, !projects.isPending && (resume || !tree.isPending));
-  const [targetKey, setTargetKey] = useState<string | null>(params.target || (worktree ? `w:${worktree}` : null));
+  const [targetKey, setTargetKey] = useState<string | null>(params.target || (worktree ? `w:${worktree}` : folder ? `f:${folder}` : null));
   const [showAll, setShowAll] = useState(false);
   const target = resume ? null : targets.find((t) => t.key === targetKey) || targets[0];
   // The first few, and the chosen one; the rest behind "Show all".

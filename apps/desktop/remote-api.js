@@ -78,6 +78,10 @@ allow('read-session-tail', [isId, isInt(1, 5000)]);
 allow('read-session-before', [isId, isInt(0, Number.MAX_SAFE_INTEGER), isInt(1, 100)]);
 allow('search', [isString(20), isString(500), optional(isBool)]);
 allow('search-session-ids', [isString(500), optional(arrayOf(isId, 5000))]);
+// The Sessions tab's "Search in messages": the first or last `n` messages, or
+// all of them, and the last message of the closed sessions it lists.
+allow('search-sessions', [isString(500), optional(fields({ which: oneOf('first', 'last', 'all'), n: isInt(1, 20) }))]);
+allow('get-session-previews', [arrayOf(isId, 200)]);
 allow('toggle-star', [isId]);
 // A project's pinned sessions, in the order they were dragged into.
 allow('set-pinned-order', [arrayOf(isId, 1000)]);

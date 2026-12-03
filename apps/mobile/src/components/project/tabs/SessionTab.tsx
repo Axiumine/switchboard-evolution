@@ -1,7 +1,8 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useIsFocused } from 'expo-router';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useRef } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { SessionBody } from '@/components/session/SessionBody';
 import { LaunchedBy, SegmentedControl } from '@/components/session/SessionHeader';
@@ -27,12 +28,14 @@ type Props = {
   onProjectActions: () => void;
   /** The tab should show another session: a fork, or the id a new session got. */
   onSessionChange: (sessionId: string, view?: SessionView) => void;
+  /** Show the cards of the project's sessions instead. */
+  onShowCards: () => void;
 };
 
 /**
  * The project's Session tab: the session opened in the project, under the
- * project's header and tabs, as on the desktop. A bar with its state, title
- * and Chat | Terminal, then the same chat or terminal as the session's own
+ * project's header and tabs, as on the desktop. A bar with the button to the
+ * project's cards, its state, title and Chat | Terminal, then the same chat or terminal as the session's own
  * screen. On a Surface Duo the header's ⋯ has Split screen, which opens it on
  * both screens (chat left, terminal right); One screen comes back here.
  */
@@ -47,7 +50,7 @@ export function SessionTab(props: Props) {
   return <EmbeddedSession key={props.sessionId} {...props} />;
 }
 
-function EmbeddedSession({ sessionId, view: askedView, active, actionsOpen, onCloseActions, onProjectActions, onSessionChange }: Props) {
+function EmbeddedSession({ sessionId, view: askedView, active, actionsOpen, onCloseActions, onProjectActions, onSessionChange, onShowCards }: Props) {
   const { view, showView, terminalOpened } = useSessionView(askedView);
   const viewRef = useRef(view);
   useEffect(() => { viewRef.current = view; }, [view]);
@@ -88,6 +91,15 @@ function EmbeddedSession({ sessionId, view: askedView, active, actionsOpen, onCl
   return (
     <View style={styles.fill}>
       <View style={styles.bar}>
+        <Pressable
+          onPress={onShowCards}
+          hitSlop={8}
+          style={({ pressed }) => [styles.cards, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel="Cards of this project's sessions"
+        >
+          <Ionicons name="grid-outline" size={18} color={colors.textDim} />
+        </Pressable>
         <View style={[styles.dot, { backgroundColor: dot, borderColor: state === 'idle' ? colors.textFaint : dot }]} />
         <View style={styles.titles} accessible accessibilityRole="header" accessibilityLabel={subtitle ? `${title}, ${subtitle}` : title}>
           <Text style={styles.title} numberOfLines={1}>{title}</Text>
@@ -113,6 +125,8 @@ const styles = StyleSheet.create({
     minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: 6,
     backgroundColor: colors.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border,
   },
+  cards: { width: 32, height: 32, marginLeft: -6, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  pressed: { opacity: 0.6 },
   dot: { width: 10, height: 10, borderRadius: 5, borderWidth: 1.5 },
   titles: { flex: 1, minWidth: 0 },
   title: { color: colors.text, fontSize: 15, fontWeight: '700', lineHeight: 20 },
