@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { create } from 'zustand';
 
-import type { GitView, KnowledgeView, ProjectTab, ScrollKey, SessionView } from './tabs';
+import type { GitView, KnowledgeView, ProjectTab, ScrollKey, SessionsMode, SessionView } from './tabs';
 
 /**
  * What a project page remembers while the app runs: the tab it was on and
@@ -28,6 +28,8 @@ export type ProjectUi = {
   session?: string | null;
   /** Whether the Session tab opened on the chat or the terminal. */
   sessionView?: SessionView;
+  /** Whether the Sessions tab shows that session or the cards of the project's sessions. */
+  sessionsMode?: SessionsMode;
   scroll: Partial<Record<ScrollKey, number>>;
   /** Files tab: the folder whose tab is open, and per folder the open subfolders and the file shown. */
   files?: FilesUi;

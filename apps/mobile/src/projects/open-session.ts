@@ -7,6 +7,7 @@ import { queryClient } from '@/remote/query';
 import { useListUi } from './list-ui';
 import { projectSessions, type Project } from './model';
 import type { SessionView } from './tabs';
+import { useProjectUiStore } from './ui-store';
 
 // Opening a session that belongs to a project keeps you in the project, as on
 // the desktop: the project page shows it on its Session tab, under its header
@@ -49,6 +50,7 @@ export function projectInFront(state: StackState | undefined, projectId: string)
 
 /** From outside the project page (the Projects list): the project, on its Session tab. */
 export function openInProject(navigation: Navigator | undefined, projectId: string, sessionId: string, view?: SessionView): void {
+  showOneSession(projectId);
   const stack = projectStack(navigation);
   const front = projectInFront(stack && stateOf(stack), projectId);
   if (stack && front) {
@@ -67,9 +69,15 @@ export function returnToProject(navigation: Navigator, projectId: string | null 
   const state = stateOf(navigation);
   const below = state?.routes[state.index - 1];
   if (!projectId || below?.name !== PROJECT_ROUTE || below.params?.id !== projectId) return false;
+  showOneSession(projectId);
   navigation.dispatch({ ...CommonActions.setParams(sessionTabParams(sessionId, view)), source: below.key });
   navigation.dispatch(CommonActions.goBack());
   return true;
+}
+
+/** A session asked for shows itself, even when the project's Sessions tab was left on its cards. */
+function showOneSession(projectId: string): void {
+  useProjectUiStore.getState().patch(projectId, { sessionsMode: 'session' });
 }
 
 /** Set by a project page: its tabs open sessions on its own Session tab. */
@@ -102,7 +110,7 @@ export function openSessionFromTabs(
   navigation: Navigator | undefined,
   session: { sessionId: string; projectPath?: string | null },
   projectId: string | null | undefined,
-  { inProject = twoPanesNow() }: { inProject?: boolean } = {},
+  { inProject = twoPanesNow(), view }: { inProject?: boolean; view?: SessionView } = {},
 ): void {
   const project = projectId ?? projectOfSession(session.sessionId);
   // From a tab: on a Surface Duo the left screen turns to Projects first, then
@@ -115,8 +123,8 @@ export function openSessionFromTabs(
   }
   useListUi.getState().reveal({ sessionId: session.sessionId, projectId: project, projectPath: session.projectPath });
   requestAnimationFrame(() => {
-    if (project && inProject) openInProject(navigation, project, session.sessionId);
-    else router.push({ pathname: '/session/[id]', params: { id: session.sessionId } });
+    if (project && inProject) openInProject(navigation, project, session.sessionId, view);
+    else router.push({ pathname: '/session/[id]', params: { id: session.sessionId, ...(view ? { tab: view } : {}) } });
   });
 }
 

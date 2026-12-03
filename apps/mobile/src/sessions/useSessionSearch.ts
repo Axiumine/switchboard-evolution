@@ -37,7 +37,23 @@ export function useSessionSearch(scope: string, sessions: Session[]) {
     [searching, hits.data, sessions, search],
   );
 
-  // What was left out belongs to the query it was left out of: another query sees none.
+  const { current, leaveOut, restore, queryChanged } = useLeftOut(search);
+  // Typing another query, or clearing it, ends the search that things were left out of.
+  const changeQuery = useCallback((text: string) => {
+    setQuery(text);
+    queryChanged(text);
+  }, [queryChanged]);
+
+  return {
+    query, setQuery: changeQuery, search, searching, matchIds,
+    excludedSessions: current.sessions, excludedProjects: current.projects,
+    leftOut: current.sessions.size + current.projects.size,
+    leaveOut, restore,
+  };
+}
+
+/** What was left out of the search for `search` with its X. It belongs to that query: another one sees none. */
+export function useLeftOut(search: string) {
   const [left, setLeft] = useState<Excluded>(NONE);
   const current = left.query === search ? left : NONE;
   const leaveOut = useCallback(({ sessionId, projectId }: { sessionId?: string; projectId?: string }) => {
@@ -51,18 +67,10 @@ export function useSessionSearch(scope: string, sessions: Session[]) {
     });
   }, [search]);
   const restore = useCallback(() => setLeft(NONE), []);
-  // Typing another query, or clearing it, ends the search that things were left out of.
-  const changeQuery = useCallback((text: string) => {
-    setQuery(text);
+  const queryChanged = useCallback((text: string) => {
     setLeft((prev) => (prev.query === null || prev.query === text.trim() ? prev : NONE));
   }, []);
-
-  return {
-    query, setQuery: changeQuery, search, searching, matchIds,
-    excludedSessions: current.sessions, excludedProjects: current.projects,
-    leftOut: current.sessions.size + current.projects.size,
-    leaveOut, restore,
-  };
+  return { current, leaveOut, restore, queryChanged };
 }
 
 type Excluded = { query: string | null; sessions: Set<string>; projects: Set<string> };
