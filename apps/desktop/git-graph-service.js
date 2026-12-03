@@ -33,6 +33,8 @@ const REFS_WALK_MAX_ENTRIES = 20_000;
 // instead of real minutes without touching the mechanism under test.
 let DEFAULT_ACTION_TIMEOUT_MS = 30_000;
 let NETWORK_ACTION_TIMEOUT_MS = 120_000;
+// A commit runs the repository's hooks, which may lint or test.
+let COMMIT_ACTION_TIMEOUT_MS = 10 * 60_000;
 let REPO_WATCH_POLL_MS = 1500;
 let REPO_WATCH_DEBOUNCE_MS = 300;
 let REPO_WATCH_IDLE_SWEEP_MS = 5 * 60 * 1000;
@@ -146,6 +148,7 @@ function init(ctx = {}) {
   avatarsOverride = ctx.avatars || null;
   if (ctx.actionTimeoutMs) DEFAULT_ACTION_TIMEOUT_MS = ctx.actionTimeoutMs;
   if (ctx.networkActionTimeoutMs) NETWORK_ACTION_TIMEOUT_MS = ctx.networkActionTimeoutMs;
+  if (ctx.commitActionTimeoutMs) COMMIT_ACTION_TIMEOUT_MS = ctx.commitActionTimeoutMs;
   if (ctx.repoWatchPollMs) REPO_WATCH_POLL_MS = ctx.repoWatchPollMs;
   if (ctx.repoWatchDebounceMs) REPO_WATCH_DEBOUNCE_MS = ctx.repoWatchDebounceMs;
   if (ctx.repoWatchIdleSweepMs) REPO_WATCH_IDLE_SWEEP_MS = ctx.repoWatchIdleSweepMs;
@@ -396,7 +399,9 @@ async function buildUncommitted(dir) {
     };
   });
 
-  return { changeCount: files.length, changes: files };
+  // What a commit would take now (a conflict is not staged until resolved).
+  const stagedCount = changes.filter((change) => change.staged && change.status !== 'conflicted').length;
+  return { changeCount: files.length, changes: files, stagedCount };
 }
 
 // --- Read endpoints ---
@@ -988,7 +993,8 @@ async function runGitGraphAction(dir, actionId, params) {
   }
 
   const controller = new AbortController();
-  const timeoutMs = NETWORK_ACTION_IDS.has(actionId) ? NETWORK_ACTION_TIMEOUT_MS : DEFAULT_ACTION_TIMEOUT_MS;
+  let timeoutMs = NETWORK_ACTION_IDS.has(actionId) ? NETWORK_ACTION_TIMEOUT_MS : DEFAULT_ACTION_TIMEOUT_MS;
+  if (actionId === 'commitStaged') timeoutMs = COMMIT_ACTION_TIMEOUT_MS;
   const record = { actionId, controller, cancelled: false, timedOut: false };
   inFlight.set(dir, record);
   const timer = setTimeout(() => { record.timedOut = true; controller.abort(); }, timeoutMs);
@@ -1026,8 +1032,11 @@ function statMtime(file) {
   try { return fs.statSync(file).mtimeMs; } catch { return 0; }
 }
 
-function computeFingerprint(commonDir) {
+function computeFingerprint(commonDir, gitDir = commonDir) {
   const parts = [statMtime(path.join(commonDir, 'HEAD')), statMtime(path.join(commonDir, 'packed-refs')), statMtime(path.join(commonDir, 'index'))];
+  // A linked worktree keeps its HEAD and its index apart: without them,
+  // staging in one went unnoticed.
+  if (gitDir !== commonDir) parts.push(statMtime(path.join(gitDir, 'HEAD')), statMtime(path.join(gitDir, 'index')));
   const refsRoot = path.join(commonDir, 'refs');
   let count = 0;
   const stack = [refsRoot];
@@ -1087,7 +1096,7 @@ async function checkWorkingTree(folderPath) {
 function pollOnce(folderPath) {
   const state = watches.get(folderPath);
   if (!state) return;
-  const fp = computeFingerprint(state.commonDir);
+  const fp = computeFingerprint(state.commonDir, state.gitDir);
   if (!state.primed) { state.fingerprint = fp; state.primed = true; return; }
   if (fp === state.fingerprint) return;
   state.fingerprint = fp;
@@ -1106,8 +1115,17 @@ async function ensureRepoWatch(dir) {
   const existing = watches.get(dir);
   if (existing) { existing.lastAccess = Date.now(); return; }
   let commonDir;
-  try { commonDir = await git.gitCommonDir(dir); } catch { return; }
-  const state = { commonDir, fingerprint: null, primed: false, debounceTimer: null, lastAccess: Date.now(), statusSignature: null, statusTimer: null, treeWatcher: null };
+  let gitDir;
+  try {
+    [commonDir, gitDir] = await Promise.all([
+      git.gitCommonDir(dir),
+      git.run(['rev-parse', '--absolute-git-dir'], dir).catch(() => null),
+    ]);
+  } catch { return; }
+  // The same folder can be spelled two ways (a link in the path): compare what they are.
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  if (!gitDir || real(gitDir) === real(commonDir)) gitDir = commonDir;
+  const state = { commonDir, gitDir, fingerprint: null, primed: false, debounceTimer: null, lastAccess: Date.now(), statusSignature: null, statusTimer: null, treeWatcher: null };
   state.timer = setInterval(() => pollOnce(dir), REPO_WATCH_POLL_MS);
   if (typeof state.timer.unref === 'function') state.timer.unref();
   watches.set(dir, state);

@@ -196,7 +196,8 @@ function gitGraphFieldRemoteList(idPrefix, remotes, selectedNames) {
  * the primary action; a plain Enter inside a <textarea> inserts a newline
  * instead of submitting unless Ctrl/Cmd is held.
  */
-function gitGraphOpenDialog({ title, bodyHtml, primaryLabel = 'OK', cancelLabel = 'Cancel', primaryDanger = false, singleButton = false, onSubmit, onCancel, focusSelector }) {
+function gitGraphOpenDialog({ title, bodyHtml, primaryLabel = 'OK', cancelLabel = 'Cancel', primaryDanger = false, singleButton = false, onSubmit, onCancel, focusSelector,
+  modifierEnterOnly = false, onBusyCancel, onIdle }) {
   const overlay = document.createElement('div');
   overlay.className = 'add-project-overlay gg-dialog-overlay';
   const dialog = document.createElement('div');
@@ -234,7 +235,9 @@ function gitGraphOpenDialog({ title, bodyHtml, primaryLabel = 'OK', cancelLabel 
     busy = on;
     dialog.setAttribute('aria-busy', on ? 'true' : 'false');
     if (on) {
-      disabledWhileBusy = Array.from(dialog.querySelectorAll('input,select,textarea,button')).filter(el => !el.disabled);
+      // An action that can be stopped (onBusyCancel) keeps its Cancel button.
+      disabledWhileBusy = Array.from(dialog.querySelectorAll('input,select,textarea,button'))
+        .filter(el => !el.disabled && !(onBusyCancel && String(el.className).includes('gg-dialog-cancel')));
       for (const el of disabledWhileBusy) el.disabled = true;
       primaryBtn.innerHTML = `<span class="gg-dialog-spinner" aria-hidden="true"></span>${primaryHtml}`;
     } else {
@@ -244,7 +247,7 @@ function gitGraphOpenDialog({ title, bodyHtml, primaryLabel = 'OK', cancelLabel 
     }
   }
   async function submit() {
-    if (busy || closed || !onSubmit) return;
+    if (busy || closed || !onSubmit || primaryBtn.disabled) return;
     hideError();
     setBusy(true);
     try {
@@ -252,17 +255,24 @@ function gitGraphOpenDialog({ title, bodyHtml, primaryLabel = 'OK', cancelLabel 
     } catch (err) {
       if (!closed) showError(err && err.message ? err.message : String(err));
     } finally {
-      if (!closed) setBusy(false);
+      if (!closed) {
+        setBusy(false);
+        if (onIdle) onIdle();
+      }
     }
   }
 
   function onKey(e) {
     if (closed) return;
     // A confirmation opened by the running action answers its own keys.
-    if (busy) return;
+    if (busy) {
+      if (e.key === 'Escape' && onBusyCancel) { e.stopPropagation(); onBusyCancel(); }
+      return;
+    }
     if (e.key === 'Escape') { e.stopPropagation(); cancel(); return; }
     if (e.key === 'Enter') {
       if (e.isComposing || e.keyCode === 229) return;
+      if (modifierEnterOnly && !(e.metaKey || e.ctrlKey)) return;
       if (e.target && e.target.tagName === 'TEXTAREA' && !(e.metaKey || e.ctrlKey)) return;
       if (e.preventDefault) e.preventDefault();
       submit();
@@ -271,7 +281,7 @@ function gitGraphOpenDialog({ title, bodyHtml, primaryLabel = 'OK', cancelLabel 
   document.addEventListener('keydown', onKey, true);
 
   const cancelBtn = dialog.querySelector('.gg-dialog-cancel');
-  if (cancelBtn) cancelBtn.onclick = cancel;
+  if (cancelBtn) cancelBtn.onclick = () => { if (busy && onBusyCancel) onBusyCancel(); else cancel(); };
   primaryBtn.onclick = submit;
 
   const toFocus = dialog.querySelector(focusSelector || 'input,select,textarea');
