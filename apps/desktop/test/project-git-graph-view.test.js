@@ -2561,3 +2561,37 @@ test('the repositories shown last time come back when the History opens', async 
   assert.deepEqual(asked.sort(), [GG_API, GG_WEB]);
   assert.match(body.innerHTML, /gg-multi-repo/);
 });
+
+test('Commit Staged Changes sits right before Find, only while files are staged', () => {
+  const state = view.gitGraphState('proj-commit-toolbar');
+  state.selectedRepo = '/code/app';
+  const project = { id: 'proj-commit-toolbar' };
+  assert.doesNotMatch(view.gitGraphControlBarHtml(project, state), /gg-commit-btn/);
+  state.stagedCount = 2;
+  const html = view.gitGraphControlBarHtml(project, state);
+  assert.match(html, />Commit Staged Changes<\/button>\s*<button[^>]*id="gg-find-btn"/);
+  assert.match(html, /title="Commit the 2 staged files of app"/);
+});
+
+test('the primary repository\'s staged count follows it, and a change off screen marks the History to be read again', () => {
+  const state = view.gitGraphState('proj-commit-state');
+  const slice = view.gitGraphNewSlice('/code/app');
+  assert.equal(slice.stagedCount, 0);
+  view.gitGraphApplySliceResult(slice, slice.request, { ok: true, commits: [], uncommitted: { changeCount: 3, changes: [], stagedCount: 3 } }, true);
+  assert.equal(slice.stagedCount, 3);
+  // The Uncommitted Changes row can be switched off: the count still holds.
+  slice.showUncommittedChangesPref = false;
+  view.gitGraphApplySliceResult(slice, slice.request, { ok: true, commits: [], uncommitted: { changeCount: 1, changes: [], stagedCount: 1 } }, true);
+  assert.equal(slice.uncommitted, null);
+  assert.equal(slice.stagedCount, 1);
+  state.selectedRepo = '/code/app';
+  state.slices = new Map([['/code/app', slice]]);
+  view.gitGraphMirrorPrimary(state);
+  assert.equal(state.stagedCount, 1);
+
+  view.gitGraphMarkStale('proj-commit-state');
+  assert.equal(state.stale, false, 'nothing read yet: nothing to read again');
+  state.repositories = [{ path: '/code/app' }];
+  view.gitGraphRefreshAfterCommit('proj-commit-state');
+  assert.equal(state.stale, true);
+});

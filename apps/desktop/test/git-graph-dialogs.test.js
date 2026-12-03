@@ -1011,3 +1011,154 @@ test('Delete Remote (already covered) and every dialog title also escape, via gi
   assert.equal(dialog.querySelector('img'), null);
   assert.match(dialog.querySelector('h3').textContent, /onerror=alert\(1\)/);
 });
+
+// --- Commit Staged Changes (git-commit-dialog.js), over the same dialog scaffold ---
+
+global.gitGraphOpenDialog = dialogs.gitGraphOpenDialog;
+const commitDialog = require('../public/git-commit-dialog');
+
+const STAGED_REPO = {
+  path: '/r', git: true, branch: 'main', detached: false, head: 'abc1234',
+  changes: [
+    { path: 'a.txt', status: 'modified', indexStatus: 'M', worktreeStatus: ' ' },
+    { path: 'new.txt', status: 'added', indexStatus: 'A', worktreeStatus: 'M' },
+    { path: 'u.txt', status: 'untracked', indexStatus: '?', worktreeStatus: '?' },
+    { path: 'edit.txt', status: 'modified', indexStatus: ' ', worktreeStatus: 'M' },
+    { path: 'both.txt', status: 'conflicted', indexStatus: 'U', worktreeStatus: 'U' },
+  ],
+};
+
+function openCommit({ repo = STAGED_REPO, commit } = {}) {
+  const { runCalls } = setup({ runGitGraphAction: commit });
+  const cancelled = [];
+  global.window.api.getProjectGitInfo = async () => ({ ok: true, repositories: [repo] });
+  global.window.api.cancelGitGraphAction = async (...args) => { cancelled.push(args); };
+  commitDialog.gitCommitDrafts.clear();
+  const promise = commitDialog.openCommitDialog({ projectId: 'p', repoPath: repo.path });
+  const dialog = openDialogNode();
+  const input = dialog.querySelector('#git-commit-message');
+  return {
+    runCalls, cancelled, promise, dialog, input,
+    primary: dialog.querySelector('.gg-dialog-primary'),
+    error: dialog.querySelector('.gg-dialog-error'),
+    type(text) { input.value = text; input.oninput(); },
+    key(evt) { global.document._dispatchKeydown(evt); },
+    open: () => global.document.body.querySelector('.gg-dialog-overlay') !== null,
+  };
+}
+
+const ctrlEnter = { key: 'Enter', ctrlKey: true, target: { tagName: 'TEXTAREA' } };
+
+test('Commit shows the branch and the staged files, and waits for a message', async () => {
+  const ui = openCommit();
+  await flushAsync();
+  assert.equal(ui.dialog.querySelector('.git-commit-branch').textContent, 'Branch: main');
+  assert.equal(ui.dialog.querySelector('.git-commit-count').textContent, '2 staged files');
+  assert.equal(ui.dialog.querySelector('.git-commit-detached').hidden, true);
+  assert.equal(ui.primary.disabled, true);
+  ui.type('  \n ');
+  assert.equal(ui.primary.disabled, true);
+  ui.key(ctrlEnter);
+  await flushAsync();
+  assert.equal(ui.runCalls.length, 0, 'nothing runs while the message is empty');
+  ui.type('Subject');
+  assert.equal(ui.primary.disabled, false);
+});
+
+test('Ctrl+Enter commits, a plain Enter does not; success closes the dialog', async () => {
+  const ui = openCommit({ commit: () => ({ ok: true, hash: 'f'.repeat(40), branch: 'main' }) });
+  await flushAsync();
+  ui.type('Subject\n\nBody');
+  ui.key({ key: 'Enter', target: { tagName: 'TEXTAREA' } });
+  ui.key({ key: 'Enter', target: { tagName: 'BUTTON' } });
+  await flushAsync();
+  assert.equal(ui.runCalls.length, 0);
+  ui.key(ctrlEnter);
+  const result = await ui.promise;
+  assert.equal(result.hash, 'f'.repeat(40));
+  assert.deepEqual(ui.runCalls, [{ projectId: 'p', folderPath: '/r', actionId: 'commitStaged', params: { message: 'Subject\n\nBody', expectedBranch: 'main' } }]);
+  assert.equal(ui.open(), false);
+  assert.equal(commitDialog.gitCommitDrafts.size, 0);
+  assert.match(global.document.body.querySelector('.git-commit-toast').textContent, /^Committed ffffffff to main: Subject$/);
+});
+
+test('a failed commit stays open with git\'s own words and the message as typed', async () => {
+  const ui = openCommit({ commit: () => ({ error: 'pre-commit: <b>2 problems</b>' }) });
+  await flushAsync();
+  ui.type('Keep me');
+  ui.primary.onclick();
+  await flushAsync();
+  assert.equal(ui.open(), true);
+  assert.equal(ui.error.hidden, false);
+  assert.equal(ui.error.textContent, 'pre-commit: <b>2 problems</b>');
+  assert.equal(ui.input.value, 'Keep me');
+  assert.equal(ui.input.disabled, false);
+  assert.equal(ui.primary.disabled, false);
+});
+
+test('a detached HEAD is warned about, and Commit stays off with nothing staged', async () => {
+  const ui = openCommit({ repo: { ...STAGED_REPO, branch: '', detached: true, changes: [] } });
+  await flushAsync();
+  assert.equal(ui.dialog.querySelector('.git-commit-branch').textContent, 'Branch: detached HEAD at abc1234');
+  assert.equal(ui.dialog.querySelector('.git-commit-detached').hidden, false);
+  assert.equal(ui.dialog.querySelector('.git-commit-count').textContent, 'No staged files');
+  ui.type('x');
+  assert.equal(ui.primary.disabled, true);
+});
+
+test('Escape cancels without committing, and the typed message is there next time', async () => {
+  const ui = openCommit();
+  await flushAsync();
+  ui.type('half written');
+  ui.key({ key: 'Escape' });
+  assert.equal(await ui.promise, null);
+  assert.equal(ui.runCalls.length, 0);
+  assert.equal(ui.open(), false);
+  commitDialog.openCommitDialog({ projectId: 'p', repoPath: '/r' });
+  assert.equal(openDialogNode().querySelector('#git-commit-message').value, 'half written');
+});
+
+test('while a commit runs, Cancel and Escape stop it instead of closing the dialog', async () => {
+  let finish;
+  const ui = openCommit({ commit: () => new Promise((resolve) => { finish = resolve; }) });
+  await flushAsync();
+  ui.type('slow');
+  ui.primary.onclick();
+  const cancel = ui.dialog.querySelector('.gg-dialog-cancel');
+  assert.equal(cancel.disabled, false);
+  assert.equal(ui.input.disabled, true);
+  cancel.onclick();
+  ui.key({ key: 'Escape' });
+  assert.deepEqual(ui.cancelled, [['p', '/r', 'commitStaged'], ['p', '/r', 'commitStaged']]);
+  finish({ error: 'git-graph: "commitStaged" was cancelled' });
+  await flushAsync();
+  assert.equal(ui.open(), true);
+  assert.equal(ui.error.textContent, 'The commit was cancelled.');
+});
+
+test('an input action sits beside the message and writes it through setMessage', async () => {
+  let context;
+  commitDialog.registerCommitInputAction((ctx) => {
+    context = ctx;
+    const button = global.document.createElement('button');
+    button.className = 'test-input-action';
+    return button;
+  });
+  try {
+    const ui = openCommit();
+    assert.ok(ui.dialog.querySelector('.git-commit-input-actions').querySelector('.test-input-action'));
+    const ready = await context.ready;
+    assert.deepEqual(ready.stagedFiles.map((file) => file.path), ['a.txt', 'new.txt']);
+    context.setMessage('Generated subject');
+    assert.equal(ui.input.value, 'Generated subject');
+    assert.equal(context.getMessage(), 'Generated subject');
+    assert.equal(ui.primary.disabled, false);
+  } finally {
+    commitDialog.gitCommitInputActions.length = 0;
+  }
+});
+
+test('Commit escapes the repository\'s folder name', () => {
+  const ui = openCommit({ repo: { ...STAGED_REPO, path: `/x/${GG_XSS_PAYLOAD.replace(/\//g, '')}` } });
+  assert.equal(ui.dialog.querySelector('img'), null);
+});

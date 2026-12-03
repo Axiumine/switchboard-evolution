@@ -55,6 +55,11 @@ function gitGraphState(projectId) {
       skip: 0,
       hasMore: false,
       loadingMore: false,
+      // The primary's staged files, for Commit Staged Changes, whether or not
+      // the Uncommitted Changes row is shown.
+      stagedCount: 0,
+      // The repository moved while the History was not on screen.
+      stale: false,
       branchSelection: 'all',
       tagSelection: 'all',
       refSort: 'asc',
@@ -262,7 +267,7 @@ const GG_SLICE_SETTINGS = ['branchSelection', 'tagSelection', 'showTags', 'showS
 function gitGraphNewSlice(path) {
   return {
     path, tag: null,
-    rawCommits: [], refs: null, stashes: [], uncommitted: null, headHash: null, headBranchName: null,
+    rawCommits: [], refs: null, stashes: [], uncommitted: null, stagedCount: 0, headHash: null, headBranchName: null,
     remotes: [], repoConfig: null, configLoaded: false,
     branchSelection: 'all', tagSelection: 'all', showTags: true, showStashesPref: true, showUncommittedChangesPref: true, includeReflogCommits: false,
     hasMore: false, error: '', request: 0,
@@ -309,6 +314,7 @@ function gitGraphMirrorPrimary(state) {
   state.remotes = slice.remotes || [];
   state.stashes = slice.stashes;
   state.uncommitted = slice.uncommitted;
+  state.stagedCount = slice.stagedCount || 0;
   state.headHash = slice.headHash;
   state.headBranchName = slice.headBranchName;
   state.rawCommits = slice.rawCommits;
@@ -711,6 +717,7 @@ function gitGraphLoadGraph(project, state, body, opts = {}) {
   const repo = (state.repositories || []).find(r => r.path === state.selectedRepo) || (state.repositories || [])[0];
   if (!repo) return Promise.resolve();
   state.selectedRepo = repo.path;
+  state.stale = false;
   if (gitGraphIsMulti(state)) return gitGraphLoadMultiGraph(project, state, body, opts);
   if (state.slices && state.slices.size) state.slices.clear();
   const reset = opts.reset !== false;
@@ -759,6 +766,7 @@ function gitGraphLoadGraph(project, state, body, opts = {}) {
     if (result.refs) state.refs = result.refs;
     state.stashes = result.stashes || [];
     state.uncommitted = state.showUncommittedChangesPref !== false ? (result.uncommitted || null) : null;
+    state.stagedCount = result.uncommitted?.stagedCount || 0;
     state.headHash = (state.rawCommits.find(c => c.isHead) || {}).hash || state.headHash;
     state.headBranchName = ((state.refs && state.refs.heads || []).find(h => h.isHead) || {}).name || null;
     state.childrenByHash = gitGraphComputeChildren(state.rawCommits);
@@ -864,6 +872,7 @@ function gitGraphApplySliceResult(slice, request, result, reset) {
   if (result.refs) slice.refs = result.refs;
   slice.stashes = result.stashes || [];
   slice.uncommitted = slice.showUncommittedChangesPref !== false ? (result.uncommitted || null) : null;
+  slice.stagedCount = result.uncommitted?.stagedCount || 0;
   slice.headHash = (slice.rawCommits.find(c => c.isHead) || {}).hash || slice.headHash;
   slice.headBranchName = ((slice.refs && slice.refs.heads || []).find(h => h.isHead) || {}).name || null;
   slice.hasMore = !!result.hasMore;
@@ -1001,6 +1010,7 @@ function gitGraphLoadMoreMulti(project, state, body, slices, request) {
 function gitGraphReloadSlice(project, state, body, path, opts = {}) {
   const slice = state.slices && state.slices.get(path);
   if (!slice || !gitGraphIsMulti(state)) return gitGraphLoadGraph(project, state, body, { reset: true, keepScroll: !!opts.keepScroll });
+  state.stale = false;
   if (path === state.selectedRepo) gitGraphCopySettings(state, slice);
   const perRepo = gitGraphPerRepoLimit(state, gitGraphShownRepos(state).length);
   const limit = opts.keepScroll ? Math.min(5000, Math.max(perRepo, slice.rawCommits.length)) : perRepo;
@@ -1016,6 +1026,27 @@ function gitGraphStillActive(project) {
   return typeof selectedProject === 'function' && selectedProject()?.id === project.id &&
     typeof projectTab === 'function' && projectTab(project) === 'git' &&
     typeof projectGitView === 'function' && projectGitView(project) === 'history';
+}
+
+// --- Changes made elsewhere in the app ---
+
+/** The index or HEAD moved in a project's repositories: read them again when the History is next shown. */
+function gitGraphMarkStale(projectId) {
+  const state = gitGraphTabState.get(projectId);
+  if (state && state.repositories) state.stale = true;
+}
+
+/** After a commit attempt (git-commit-dialog.js): read again now when the History is on screen. */
+function gitGraphRefreshAfterCommit(projectId) {
+  const state = gitGraphTabState.get(projectId);
+  if (!state || !state.repositories) return;
+  const project = typeof selectedProject === 'function' ? selectedProject() : null;
+  const body = typeof document !== 'undefined' ? document.getElementById('git-workspace-view') : null;
+  if (body && project && project.id === projectId && gitGraphStillActive(project)) {
+    gitGraphLoadGraph(project, state, body, { reset: true, keepScroll: true });
+  } else {
+    state.stale = true;
+  }
 }
 
 // --- Entry point ---
@@ -1055,6 +1086,8 @@ function renderProjectGitGraphTab(project, body) {
       return;
     }
     gitGraphPaint(project, state, body);
+    // Staged or committed meanwhile: what is on screen stays until the new rows arrive.
+    if (state.stale) gitGraphLoadGraph(project, state, body, { reset: true, keepScroll: true });
     return;
   }
   const firstLoad = !state.repositories;
@@ -1272,6 +1305,7 @@ function gitGraphClearForSelection(state) {
   state.findIndex = -1;
   state.rows = [];
   state.layout = [];
+  state.stagedCount = 0;
 }
 
 /** Applies a change to the repositories shown (mutate() changes the state's selection, true when it did) and loads again. */
@@ -1288,7 +1322,11 @@ function gitGraphChangeSelection(project, state, body, mutate) {
     state.detailsData = null;
     state.checkedHashes.clear();
   }
-  if (state.selectedRepo !== before) gitGraphAdoptPrimary(state);
+  if (state.selectedRepo !== before) {
+    // Another repository's staged files are not known until it is read.
+    state.stagedCount = 0;
+    gitGraphAdoptPrimary(state);
+  }
   gitGraphSaveUiPrefs(project.id, state);
   gitGraphLoadGraph(project, state, body, { reset: true });
   return true;
@@ -1391,6 +1429,15 @@ function gitGraphHeadBranchesHtml(project, state) {
   return chips ? `<div class="gg-head-branches" id="gg-head-branches">${chips}</div>` : '';
 }
 
+/** Commit Staged Changes, there only while the primary repository has staged files. */
+function gitGraphCommitButtonHtml(state) {
+  const count = state.stagedCount || 0;
+  if (!count) return '';
+  const repoName = state.selectedRepo ? pathBasename(state.selectedRepo) : '';
+  const title = `Commit the ${count} staged file${count === 1 ? '' : 's'}${repoName ? ` of ${repoName}` : ''}`;
+  return `<button type="button" class="gg-toolbar-btn gg-commit-btn" id="gg-commit-btn" title="${escapeAttr(title)}">Commit Staged Changes</button>`;
+}
+
 function gitGraphControlBarHtml(project, state) {
   return `
     <div class="gg-toolbar">
@@ -1402,6 +1449,7 @@ function gitGraphControlBarHtml(project, state) {
       </div>
       <div class="gg-toolbar-right">
         <span class="gg-compare-slot" id="gg-compare-slot">${gitGraphCompareSlotHtml(state)}</span>
+        ${gitGraphCommitButtonHtml(state)}
         <button type="button" class="gg-icon-btn" id="gg-find-btn" title="Find (Ctrl/Cmd+F)">${gitGraphIcon('search', 14)}</button>
         <button type="button" class="gg-icon-btn" id="gg-settings-btn" title="Repository Settings">${gitGraphIcon('gear', 14)}</button>
         ${state.remotes.length ? `<button type="button" class="gg-icon-btn" id="gg-fetch-btn" title="Fetch from Remote(s)">${gitGraphIcon('fetch', 14)}</button>` : ''}
@@ -1416,6 +1464,8 @@ function gitGraphControlBarHtml(project, state) {
 
 function gitGraphWireControlBar(project, state, body) {
   const repo = (state.repositories || []).find(r => r.path === state.selectedRepo);
+  const commitBtn = body.querySelector('#gg-commit-btn');
+  if (commitBtn && repo) commitBtn.onclick = () => openCommitDialog({ projectId: project.id, repoPath: repo.path });
   body.querySelector('#gg-find-btn').onclick = () => { state.findOpen = !state.findOpen; gitGraphPaint(project, state, body); };
   const selectBtn = body.querySelector('#gg-select-menu-btn');
   selectBtn.onclick = () => showContextMenu(gitGraphSelectionMenuItems(project, state, body), { anchor: selectBtn });
@@ -2932,6 +2982,10 @@ function gitGraphEnsureWatcherBound() {
 
   if (typeof window.api.onGitGraphRepoChanged === 'function') {
     window.api.onGitGraphRepoChanged((folderPath, info) => {
+      // A History not on screen reads the change when it is next shown.
+      for (const other of gitGraphTabState.values()) {
+        if (other.repositories && gitGraphShownRepos(other).some(r => r.path === folderPath)) other.stale = true;
+      }
       const project = typeof selectedProject === 'function' ? selectedProject() : null;
       if (!project || !gitGraphStillActive(project)) return;
       const state = gitGraphTabState.get(project.id);
@@ -2995,5 +3049,6 @@ if (typeof module !== 'undefined' && module.exports) {
     gitGraphBranchesLabel, gitGraphHeadName, gitGraphHeadBranchesHtml, gitGraphBranchesSections, gitGraphBranchesSectionHtml,
     gitGraphOpenBranchesMenu, gitGraphCommitSelections, gitGraphRepoMeta, gitGraphRepoCellHtml, gitGraphTargetRepo,
     gitGraphFocusPending, gitGraphRepoPickerHtml, gitGraphRecomputeLayout, gitGraphSaveUiPrefs,
+    gitGraphCommitButtonHtml, gitGraphMarkStale, gitGraphRefreshAfterCommit,
   };
 }

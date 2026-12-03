@@ -247,6 +247,93 @@ async function resolveDefaultPushRemote(dir, branch, ctx) {
 
 const REMOTE_URL_RE = /^(https?:\/\/|git:\/\/|ssh:\/\/|[\w.-]+@[\w.-]+:|\.{1,2}\/|\/|[A-Za-z]:[\\/])/;
 
+// --- Reading what is staged ------------------------------------------------
+
+// Whatever the repository's own settings: every staged file, from the root.
+const STAGED_DIFF_ARGS = ['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '-M'];
+
+/**
+ * The staged changes as the commit message generator reads them
+ * (commit-message.js): git's name-status and numstat records, and the diff
+ * text ('' when it is larger than MAX_BUFFER). Reads only.
+ */
+async function readStagedChanges(dir, ctx) {
+  const read = args => execGit([...STAGED_DIFF_ARGS, ...args], gitCtx(dir, ctx));
+  const [nameStatus, numstat, diff] = await Promise.all([
+    read(['--name-status', '-z']),
+    read(['--numstat', '-z']),
+    read(['--unified=0']).catch(() => ''),
+  ]);
+  return { nameStatus, numstat, diff };
+}
+
+// --- Commit ----------------------------------------------------------------
+
+const MAX_COMMIT_MESSAGE_LENGTH = 100_000;
+// How much of what git and its hooks wrote an error keeps, from the end.
+const COMMIT_OUTPUT_TAIL = 16_000;
+// How long after git itself exits to wait for its output to close: a hook
+// that left a process running in the background keeps the pipe open.
+const COMMIT_DRAIN_MS = 1000;
+
+/**
+ * `git commit -F -`: the message goes in on stdin, so none of it is ever an
+ * argument or read by a shell. Hooks run as they would from a terminal, so
+ * only git's messages are asked for in English (LC_MESSAGES), not the whole
+ * locale: nothing here reads git's wording, and a hook under LC_ALL=C could
+ * choke on non-ASCII text.
+ */
+function commitFromStdin(message, { cwd, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = cp.spawn('git', ['commit', '-F', '-'], {
+        cwd, signal, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_MESSAGES: 'C' },
+      });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let drain = null;
+    // Done or stopped, let go of the output: a hook may still hold it open.
+    const settle = (fn) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(drain);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      fn();
+    };
+    const finish = (code) => settle(() => {
+      if (code === 0) { resolve(); return; }
+      // Hooks write to stderr; "nothing to commit" and the like go to stdout.
+      reject(new Error(stderr.trim() || stdout.trim() || `git commit failed with code ${code}`));
+    });
+    child.stdout?.on('data', (chunk) => { stdout = (stdout + chunk).slice(-COMMIT_OUTPUT_TAIL); });
+    child.stderr?.on('data', (chunk) => { stderr = (stderr + chunk).slice(-COMMIT_OUTPUT_TAIL); });
+    child.on('error', (err) => settle(() => reject(err)));
+    child.on('close', finish);
+    child.on('exit', (code) => { drain = setTimeout(() => finish(code), COMMIT_DRAIN_MS); });
+    child.stdin.on('error', () => {});
+    child.stdin.end(message);
+  });
+}
+
+/** Whether the index differs from HEAD (from nothing, before the first commit). */
+async function hasStagedChanges(dir, ctx) {
+  try {
+    await execGit(['diff', '--cached', '--quiet', '--ignore-submodules=none', '--no-ext-diff'], gitCtx(dir, ctx));
+    return false;
+  } catch (err) {
+    // Like merge-base --is-ancestor: exit 1 with nothing on stderr is the answer "yes".
+    if (String(err.stderr || '').trim()) throw err;
+    return true;
+  }
+}
+
 // --- Action table ----------------------------------------------------------
 
 const ACTIONS = {};
@@ -695,6 +782,27 @@ defineAction('resetFileToRevision', async (dir, params, ctx) => {
   return { commit, path: relative };
 });
 
+// Commits what is staged, and nothing else, on whatever is checked out.
+// `expectedBranch` is what the dialog showed ('HEAD' when detached): agents
+// work in these folders too, so a checkout made meanwhile stops the commit.
+defineAction('commitStaged', async (dir, params, ctx) => {
+  const { message, expectedBranch } = params || {};
+  if (typeof message !== 'string' || !message.trim()) throw new Error('A commit message is required');
+  if (message.includes('\0')) throw new Error('The commit message must not contain a NUL byte');
+  if (message.length > MAX_COMMIT_MESSAGE_LENGTH) throw new Error('The commit message is too long');
+  if (expectedBranch) {
+    const now = await currentBranch(dir, ctx);
+    if (now && now !== expectedBranch) {
+      throw new Error(`Nothing was committed: ${now === 'HEAD' ? 'HEAD is now detached' : `the checked-out branch is now '${now}'`}. Check the branch above and commit again.`);
+    }
+  }
+  if (!(await hasStagedChanges(dir, ctx))) throw new Error('Nothing is staged to commit');
+  await commitFromStdin(message, gitCtx(dir, ctx));
+  const hash = (await execGit(['rev-parse', 'HEAD'], gitCtx(dir, ctx))).trim();
+  const branch = await currentBranch(dir, ctx);
+  return { hash, branch: branch === 'HEAD' ? null : branch };
+});
+
 defineAction('addRemote', async (dir, params, ctx) => {
   const { name, url } = params || {};
   assertSafePositionalArg(name, 'remote');
@@ -749,6 +857,7 @@ defineAction('setUserDetails', async (dir, params, ctx) => {
 
 module.exports = {
   ACTIONS,
+  readStagedChanges,
   assertSafePositionalArg,
   fullyQualifyBranch,
   fullyQualifyTag,
