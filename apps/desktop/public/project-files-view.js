@@ -436,6 +436,54 @@ function closeDiffView({ restore = true } = {}) {
   else host.innerHTML = '<div class="ws-editor-empty">Pick a file to read or edit it here.</div>';
 }
 
+// --- Reveal in Explorer View ---
+
+/**
+ * What a tab's menu does to show its file in the tree of the project's Files
+ * tab (editor-tabs.js), or null when no tree on this window can: a file outside
+ * every project's folders, or of another project than the window's.
+ */
+function projectTreeReveal(tab) {
+  if (typeof SESSION_WINDOW !== 'undefined' && SESSION_WINDOW) return null;
+  const data = tab.data || {};
+  let project = data.projectId ? findTreeProject(data.projectId) : null;
+  // The folder it was opened from, while the project still has it.
+  const from = project && editorRelativePath(data.root, tab.path) !== null && filesRoots(project).some(r => r.path === data.root);
+  let root = project ? (from ? data.root : filesRootFor(project, tab.path)) : null;
+  if (!root) {
+    const owner = editorProjectRoot(tab.path);
+    project = owner ? findTreeProject(owner.projectId) : null;
+    root = project ? owner.root : null;
+  }
+  const rel = root ? editorRelativePath(root, tab.path) : null;
+  if (rel === null || rel.split(/[\\/]/).some(part => FILES_HIDDEN.has(part))) return null;
+  if (inProjectWindow() && PROJECT_WINDOW.projectId !== project.id) return null;
+  return () => revealInProjectTree(project, root, rel);
+}
+
+/** The project's Files tab on screen with the file's folders open, its row selected and in sight. */
+async function revealInProjectTree(project, root, relativePath) {
+  // As the tree's listings spell it (project-files.js).
+  const separator = window.api.platform === 'win32' ? '\\' : '/';
+  const parts = relativePath.split(/[\\/]/);
+  const rel = parts.join(separator);
+  const ui = filesUi(project);
+  ui.root = root;
+  ui.view = 'explorer';
+  const state = filesState(project, root);
+  for (let i = 1; i < parts.length; i++) state.expanded.add(parts.slice(0, i).join(separator));
+  state.selected = rel;
+  if (inProjectWindow()) showProjectTab(project, 'files');
+  else {
+    if (activeTab !== 'projects') document.querySelector('.sidebar-tab[data-tab="projects"]')?.click();
+    selectProject(project.id, { tab: 'files' });
+  }
+  // The tree's selected row is the file the editor shows, so it is opened too.
+  await openFileInProjectEditor(project, rel, { root });
+  await rerenderFilesTree();
+  projectViewer?.querySelector(`#ws-files-list .ws-file-row[data-rel="${CSS.escape(rel)}"]`)?.scrollIntoView({ block: 'center' });
+}
+
 // --- The same view in the project's window ---
 //
 // The Files window opened from the main window shows what the project's page

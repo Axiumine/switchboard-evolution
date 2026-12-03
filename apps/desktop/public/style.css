@@ -8224,6 +8224,8 @@ body.sidebar-window #sidebar-collapse-btn { display: none; }
 .editor-tab-syntax { display: flex; align-items: center; flex-shrink: 0; }
 .editor-tab-syntax.valid { color: #3fb950; }
 .editor-tab-syntax.invalid { color: #f5c518; }
+/* A pinned tab, kept at the start of the bar. */
+.editor-tab-pin { display: flex; align-items: center; flex-shrink: 0; color: var(--accent); }
 .editor-tab-close {
   flex-shrink: 0;
   width: 18px;
