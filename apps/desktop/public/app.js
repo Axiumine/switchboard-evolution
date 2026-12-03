@@ -39,7 +39,6 @@ const terminalArea = document.getElementById('terminal-area');
 const settingsViewer = document.getElementById('settings-viewer');
 const processViewer = document.getElementById('process-viewer');
 const globalSettingsBtn = document.getElementById('global-settings-btn');
-const addProjectBtn = document.getElementById('add-project-btn');
 const projectsContent = document.getElementById('projects-content');
 const donateBar = document.getElementById('donate-bar');
 const resortBtn = document.getElementById('resort-btn');
@@ -726,11 +725,6 @@ for (const tab of [taskManagerTab, globalSettingsBtn]) {
 lightWhileShown(taskManagerTab, processViewer);
 // The same page holds a project's settings, which are not this tab's.
 lightWhileShown(globalSettingsBtn, settingsViewer, () => settingsViewer.dataset.scope === 'global');
-
-// --- Add folder / new project buttons ---
-addProjectBtn.addEventListener('click', () => {
-  showAddProjectDialog();
-});
 
 // --- Search (debounced, per-tab FTS) ---
 let searchDebounceTimer = null;

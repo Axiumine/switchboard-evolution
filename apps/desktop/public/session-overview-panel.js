@@ -332,7 +332,6 @@ const OVP_TEMPLATE = `
     <button type="button" class="ovp-btn ovp-open" aria-pressed="false" title="Show the Session Overview">Session Overview</button>
     <div class="ovp-row">
       <button type="button" class="ovp-btn ovp-new" title="Start a session">+ New session</button>
-      <button type="button" class="ovp-btn ovp-add" title="Add a folder, then start a session in it">Add folder</button>
       <button type="button" class="ovp-btn ovp-resort" title="Put the cards in the chosen order">Re-sort</button>
     </div>
   </div>
@@ -435,11 +434,6 @@ function buildOverviewPanel(el) {
   // Buttons.
   q('.ovp-open').addEventListener('click', () => { if (sessionOverviewReady) openSessionOverview(); });
   q('.ovp-new').addEventListener('click', e => showOverviewNewSession(e.currentTarget));
-  const addButton = q('.ovp-add');
-  addButton.addEventListener('click', () => showAddProjectDialog({
-    // A folder with no session would not show on the page: go on to start one.
-    onAdded: projectPath => showOverviewNewSessionPopover(overviewFolderFor(projectPath), addButton),
-  }));
   q('.ovp-resort').addEventListener('click', () => refreshSessionOverview({ resort: true }));
 
   // Search: the field shows the search of the page in sight (a project's has its own).
@@ -767,6 +761,7 @@ function showOverviewNewSession(anchor) {
   items.push({
     label: 'Choose folder…',
     icon: PICONS.plus(13),
+    // A folder with no session would not show on the page: go on to start one.
     onClick: () => showAddProjectDialog({ onAdded: projectPath => showOverviewNewSessionPopover(overviewFolderFor(projectPath), anchor) }),
   });
   showContextMenu(items, { anchor });
