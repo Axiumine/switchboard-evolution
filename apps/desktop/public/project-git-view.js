@@ -191,6 +191,11 @@ function gitCanStage() {
   return typeof window !== 'undefined' && typeof window.api?.stageProjectGitFiles === 'function';
 }
 
+/** Whether this desktop can commit what is staged (git-commit-dialog.js). */
+function gitCanCommit() {
+  return typeof window !== 'undefined' && typeof window.api?.runGitGraphAction === 'function' && typeof openCommitDialog === 'function';
+}
+
 /** Whether this desktop can discard changes and edit .gitignore from the list (an older main process cannot). */
 function gitCanDiscard() {
   return typeof window !== 'undefined' && typeof window.api?.discardProjectGitFiles === 'function';
@@ -973,8 +978,18 @@ function gitOpenRowMenu(event, project, state, repo, body, side, target) {
   showContextMenu(items, { x: event.clientX, y: event.clientY });
 }
 
+/** After a commit attempt (git-commit-dialog.js): read again now when Changes is on screen; it reads anyway when next shown. */
+function gitChangesRefreshAfterCommit(projectId) {
+  const project = typeof selectedProject === 'function' ? selectedProject() : null;
+  if (!project || project.id !== projectId || projectTab(project) !== 'git' || projectGitView(project) !== 'changes') return;
+  const body = typeof document !== 'undefined' ? document.getElementById('git-workspace-view') : null;
+  if (body) refreshGitRepositories(project, gitTabState(projectId), body);
+}
+
 /** Read the repositories again and redraw, keeping the selection and the scroll. */
 async function refreshGitRepositories(project, state, body) {
+  // Staging, discarding and committing all end here: the History is out of date too.
+  if (typeof gitGraphMarkStale === 'function') gitGraphMarkStale(project.id);
   const scroll = gitScrollOf(body);
   let result;
   try { result = await window.api.getProjectGitInfo(project.id); } catch (err) { result = { ok: false, error: err.message }; }
@@ -1178,7 +1193,7 @@ function createGitFolderRow(project, state, repo, body, collapsedSet, row, holds
   return el;
 }
 
-/** A list's heading: its name, how many files, and Stage All / Unstage All. */
+/** A list's heading: its name, how many files, Stage All / Unstage All, and Commit over the staged ones. */
 function createGitGroupRow(project, state, repo, body, side, label, changes) {
   const head = document.createElement('div');
   head.className = 'git-file-group';
@@ -1186,12 +1201,17 @@ function createGitGroupRow(project, state, repo, body, side, label, changes) {
   let action = '';
   if (staging && side === 'staged') action = `<button type="button" class="git-row-act" data-act="unstage-all" title="Unstage All Changes" aria-label="Unstage All Changes">${GICONS.minus(13)}</button>`;
   else if (staging) action = `<button type="button" class="git-row-act" data-act="stage-all" title="${side === 'merge' ? 'Stage All Merge Changes' : 'Stage All Changes'}" aria-label="Stage All">${GICONS.plus(13)}</button>`;
+  if (staging && side === 'staged' && changes.length && gitCanCommit()) action = `<button type="button" class="git-row-act git-commit-act" data-act="commit" title="Commit Staged Changes" aria-label="Commit Staged Changes">${GICONS.check(12)}<span>Commit</span></button>${action}`;
   if (staging && side === 'unstaged' && gitCanDiscard()) action = `<button type="button" class="git-row-act" data-act="discard-all" title="Discard All Changes" aria-label="Discard All Changes">${GICONS.discard(13)}</button>${action}`;
   head.innerHTML = `<span class="git-file-group-label">${escapeHtml(label)}</span><span class="git-file-group-count">${changes.length}</span><span class="git-row-acts">${action}</span>`;
   head.onclick = (event) => {
     const act = event && event.target && event.target.closest ? event.target.closest('.git-row-act') : null;
     if (!act) return;
     if (act.dataset.act === 'discard-all') { gitDiscard(project, state, repo, body, null); return; }
+    if (act.dataset.act === 'commit') {
+      if (!state.busy) openCommitDialog({ projectId: project.id, repoPath: repo.path });
+      return;
+    }
     gitStageFiles(project, state, repo, body, changes, act.dataset.act === 'stage-all');
   };
   return head;
