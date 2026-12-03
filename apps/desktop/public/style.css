@@ -3350,7 +3350,6 @@ button.cm-status-item:disabled { cursor: default; }
 }
 
 /* ========== SIDEBAR FILTER BUTTONS ========== */
-#grid-toggle-btn,
 #resort-btn {
   background: transparent;
   border: 1px solid rgba(255,255,255,0.08);
@@ -3370,20 +3369,12 @@ button.cm-status-item:disabled { cursor: default; }
   justify-content: center;
 }
 
-#grid-toggle-btn { margin-left: auto; }
-#resort-btn { margin-left: 2px; }
+#resort-btn { margin-left: auto; }
 
-#grid-toggle-btn:hover,
 #resort-btn:hover {
   background: rgba(255,255,255,0.04);
   border-color: rgba(255,255,255,0.12);
   color: #888;
-}
-
-#grid-toggle-btn.active {
-  background: rgb(from var(--accent) r g b / 0.1);
-  border-color: rgb(from var(--accent) r g b / 0.3);
-  color: var(--accent);
 }
 
 /* ========== ADD PROJECT DIALOG ========== */

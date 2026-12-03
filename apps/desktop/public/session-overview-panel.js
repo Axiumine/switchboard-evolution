@@ -1,6 +1,7 @@
 // --- Session Overview controls: the Sessions tab ---
 // The Sessions tab lists no sessions any more. Selecting it opens the Session
-// Overview (session-overview.js), and its sidebar holds the page's controls in
+// Overview (session-overview.js), a click on it again brings the page back over
+// whatever covers it (app.js), and its sidebar holds the page's controls in
 // #overview-panel, top to bottom: the buttons, the search, which sessions, the
 // filters, the sort, the groups and the layout. Every choice goes through
 // setOverviewPrefs, which normalizes it, saves it in overview.prefs.v1 and
@@ -29,7 +30,7 @@
 // scope). hideOverviewPanelIn(el) gives the panel back to the sidebar.
 //
 // Depends on: ensureOverviewPrefs, setOverviewPrefs, refreshSessionOverview,
-// openSessionOverview, isSessionOverviewOpen, sessionOverviewReady,
+// openSessionOverview, sessionOverviewReady,
 // sessionOverviewUnavailable, overviewSessions, overviewLastResults,
 // overviewFolderOf, overviewFolderLabel, overviewProjectOf
 // (session-overview.js); overviewDefaults, overviewFiltersActive,
@@ -317,7 +318,6 @@ function overviewPlaceFromValue(value) {
 
 const OVP_TEMPLATE = `
   <div class="ovp-actions">
-    <button type="button" class="ovp-btn ovp-open" aria-pressed="false" title="Show the Session Overview">Session Overview</button>
     <div class="ovp-row">
       <button type="button" class="ovp-btn ovp-new" title="Start a session">+ New session</button>
       <button type="button" class="ovp-btn ovp-resort" title="Put the cards in the chosen order">Re-sort</button>
@@ -421,7 +421,6 @@ function buildOverviewPanel(el) {
   }
 
   // Buttons.
-  q('.ovp-open').addEventListener('click', () => { if (sessionOverviewReady) openSessionOverview(); });
   q('.ovp-new').addEventListener('click', e => showOverviewNewSession(e.currentTarget));
   q('.ovp-resort').addEventListener('click', () => refreshSessionOverview({ resort: true }));
 
@@ -529,7 +528,6 @@ function syncOverviewPanel() {
   const setValue = (input, value) => { if (document.activeElement !== input) input.value = String(value); };
   const setPressed = (button, on) => { button.setAttribute('aria-pressed', String(on)); button.classList.toggle('active', on); };
 
-  syncOverviewOpenButton();
 
   // Search.
   const { inMessages, which, n } = prefs.search;
@@ -594,14 +592,6 @@ function syncOverviewPanel() {
   }
 
   syncOverviewResults();
-}
-
-function syncOverviewOpenButton() {
-  const button = ovPanel.el?.querySelector('.ovp-open');
-  if (!button) return;
-  const open = isSessionOverviewOpen();
-  button.setAttribute('aria-pressed', String(open));
-  button.classList.toggle('active', open);
 }
 
 function syncOverviewClis(chosen) {
@@ -739,9 +729,8 @@ function showOverviewNewSession(anchor) {
 if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', () => {
     if (sessionOverviewUnavailable()) return;
-    // The page mounts and unmounts as a child of #main: the first button says
-    // whether it is on screen, and the results bar counts its first render, or
-    // nothing once it is gone.
+    // The page mounts and unmounts as a child of #main: the results bar counts
+    // its first render, or nothing once it is gone.
     const main = document.getElementById('main');
     if (main) new MutationObserver(() => refreshOverviewPanel()).observe(main, { childList: true });
     // A result keeps its card when its session changes id, as app.js moves its terminal.

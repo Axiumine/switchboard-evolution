@@ -36,14 +36,6 @@
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .ovp-btn:hover { background: rgba(255,255,255,0.07); border-color: rgba(255,255,255,0.12); color: #e6e6f4; }
-/* On while the page is on screen. */
-.ovp-open { height: 30px; font-weight: 500; }
-.ovp-open.active {
-  background: rgb(from var(--accent) r g b / 0.12);
-  border-color: rgb(from var(--accent) r g b / 0.35);
-  color: color-mix(in srgb, var(--accent) 43%, white);
-}
-
 .ovp-section { display: flex; flex-direction: column; gap: 8px; }
 /* The combos grow along a row (style.css); in the column they keep their height. */
 .ovp-section > .session-filter-select { flex: 0 0 auto; }
