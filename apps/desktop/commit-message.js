@@ -99,7 +99,7 @@ function parseNumstat(output) {
   const fields = String(output || '').split('\0');
   const counts = new Map();
   for (let i = 0; i < fields.length; i += 1) {
-    const match = /^\n?(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]);
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]);
     if (!match) continue;
     let path = match[3];
     if (!path) {
