@@ -36,8 +36,9 @@
 // hideAllViewers (plans-memory-view.js); openSessionOverview,
 // closeSessionOverview, isSessionOverviewOpen, overviewProjectScope,
 // ensureOverviewPrefs, setOverviewPrefs, refreshSessionOverview
-// (session-overview.js); showOverviewPanelIn, hideOverviewPanelIn
-// (session-overview-panel.js); OVERVIEW_SORTS (session-overview-model.js);
+// (session-overview.js); overviewAppliedPrefs (session-overview.js);
+// showOverviewPanelIn, hideOverviewPanelIn (session-overview-panel.js);
+// SessionViewModel (session-view-model.js);
 // tileState, tileIds, placeTileSplit, placeTileDrop, tileDropTargetAt
 // (tile-view.js); tileDropSide, tileDropRect (tile-layout-model.js);
 // cachedProjectTree (app.js). All are looked up when called.
@@ -189,8 +190,9 @@ function buildSessionsBar() {
     else showProjectSplit(project);
   });
   q('.sb-add').addEventListener('click', e => showAddToSplitMenu(e.currentTarget));
-  if (typeof OVERVIEW_SORTS !== 'undefined') {
-    q('.sb-sort').replaceChildren(...OVERVIEW_SORTS.map(([value, label]) => new Option(label, value)));
+  // The bar is a project's: "Folder or project" is its folder alone.
+  if (typeof SessionViewModel !== 'undefined') {
+    q('.sb-sort').replaceChildren(...SessionViewModel.sortChoices(true).map(([value, label]) => new Option(label, value)));
   }
   q('.sb-sort').addEventListener('change', e => setOverviewPrefs({ sort: { by: e.target.value } }));
   q('.sb-dir').addEventListener('click', () => {
@@ -263,7 +265,7 @@ function refreshSessionsBar() {
     const dir = bar.querySelector('.sb-dir');
     dir.classList.toggle('active', prefs.sort.dir === 'asc');
     dir.setAttribute('aria-pressed', String(prefs.sort.dir === 'asc'));
-    const active = sessionsViewChoicesOn(prefs);
+    const active = sessionsViewChoicesOn(typeof overviewAppliedPrefs === 'function' ? overviewAppliedPrefs() : prefs);
     const badge = bar.querySelector('.sb-badge');
     badge.hidden = active === 0;
     badge.textContent = String(active);
@@ -279,7 +281,7 @@ function refreshSessionsBar() {
 /** How many choices hide sessions or search them: the filters set, Include closed, a search. */
 function sessionsViewChoicesOn(prefs) {
   const f = prefs.filters;
-  let n = (f.status !== 'all') + (f.pinned !== 'all') + (f.clis.length > 0) + (f.period !== 'any');
+  let n = (f.status !== 'all') + (f.pinned !== 'all') + (f.clis.length > 0) + (f.period !== 'any') + !!f.place;
   if (prefs.includeClosed) n++;
   if (typeof overviewSearch !== 'undefined' && overviewSearch) n++;
   return n;

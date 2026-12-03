@@ -17,6 +17,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 
 // Constants declared with const are not properties of a vm context: read them with runInContext.
 const lib = vm.createContext({});
+vm.runInContext(read('session-view-model.js'), lib);
 vm.runInContext(read('session-list.js'), lib);
 const constant = name => plain(vm.runInContext(name, lib));
 
@@ -165,7 +166,7 @@ function sidebarContext({ running = [], attention = [], prefs: p = prefs(), sear
     visibleSessionCount, sessionMaxAgeDays, sortedOrder,
     Date: class extends Date { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } },
   });
-  vm.runInContext(read('session-list.js') + '\n' + read('sidebar.js'), context);
+  vm.runInContext(['session-view-model.js', 'session-list.js', 'sidebar.js'].map(read).join('\n'), context);
   // The real row builders make DOM; the processing only reads their ids.
   context.buildSessionItem = (session, opts = {}) => ({ id: 'si-' + session.sessionId, folderLabel: opts.folderLabel });
   context.buildSlugGroup = slug => ({ id: 'slug-' + slug });

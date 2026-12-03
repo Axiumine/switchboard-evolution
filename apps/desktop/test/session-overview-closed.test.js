@@ -143,7 +143,7 @@ test('closed cards and "+ N older" take places on the pages, and the keys skip "
     updateRunningIndicators() {},
   });
   context.window = context;
-  vm.runInContext([read('session-list.js'), read('session-overview-model.js'), read('session-overview.js'), closedSource].join('\n'), context);
+  vm.runInContext([read('session-view-model.js'), read('session-list.js'), read('session-overview-model.js'), read('session-overview.js'), closedSource].join('\n'), context);
   // The page as open, its drawing stubbed: what it would draw is ovState.layout.
   context.drawOverviewHeader = () => {};
   context.drawOverviewCards = () => {};

@@ -1,16 +1,18 @@
 // The Session Overview's model: the saved choices (and their one-time
-// migration from the old Sessions tab choices), the period and live-state
-// buckets, which sessions become cards and how they are grouped and ordered,
-// the grid geometry and the page's open/close lifecycle. Pure functions with no
-// DOM; storage and the live probes are passed in. Builds on session-list.js
-// (filterSessionsByPrefs, orderRenderItems, truncateRenderItems and the status
-// and pinned choices), which must be loaded first.
+// migration from the old Sessions tab choices), which sessions become cards
+// and how they are grouped and ordered, the grid geometry and the page's
+// open/close lifecycle. Pure functions with no DOM; storage and the live
+// probes are passed in. What each filter, sort and grouping does is the shared
+// model's (session-view-model.js, from packages/shared); here are the page's
+// own rules over it: cards that keep their places, one card per slug, "+ N
+// older". Builds on session-view-model.js and session-list.js
+// (orderRenderItems, truncateRenderItems), which must be loaded first.
 
 const OVERVIEW_PREFS_KEY = 'overview.prefs.v1';
 // A project's Sessions tab shows its sessions as cards with choices of its own, the same for every project.
 const OVERVIEW_PROJECT_PREFS_KEY = 'overview.prefs.project.v1';
-const OVERVIEW_CLIS = ['claude', 'codex', 'opencode', 'terminal'];
-const OVERVIEW_CLI_LABELS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', terminal: 'Terminal' };
+const OVERVIEW_CLIS = SessionViewModel.CLIS;
+const OVERVIEW_CLI_LABELS = SessionViewModel.CLI_LABELS;
 const OVERVIEW_LAYOUTS = [
   ['grid-fit', 'Grid (fit)'],
   ['grid-down', 'Grid, scroll down'],
@@ -18,64 +20,21 @@ const OVERVIEW_LAYOUTS = [
   ['rows', 'Rows'],
   ['columns', 'Columns'],
 ];
-const OVERVIEW_SORTS = [
-  ['activity', 'Recent activity'],
-  ['priority', 'Running & pinned first'],
-  ['created', 'Created'],
-  ['name', 'Name'],
-  ['status', 'Status'],
-  ['place', 'Folder or project'],
-];
-const OVERVIEW_GROUPS = [
-  ['none', 'None'],
-  ['folder', 'Folder'],
-  ['project', 'Project'],
-  ['cli', 'CLI'],
-  ['kind', 'Kind'],
-  ['status', 'Status'],
-  ['period', 'Period'],
-  ['pinned', 'Pinned'],
-  ['launcher', 'Launched by'],
-];
-// The period filter.
-const OVERVIEW_PERIODS = [
-  ['any', 'Any time'],
-  ['today', 'Today'],
-  ['yesterday', 'Yesterday'],
-  ['3d', 'Last 3 days'],
-  ['7d', 'Last week'],
-  ['30d', 'Last month'],
-];
-// The exclusive bands of "Group by period".
-const OVERVIEW_PERIOD_BUCKETS = [
-  ['today', 'Today'],
-  ['yesterday', 'Yesterday'],
-  ['3d', 'Last 3 days'],
-  ['7d', 'Last week'],
-  ['30d', 'Last month'],
-  ['older', 'Older'],
-];
-const OVERVIEW_STATUS_BUCKETS = [
-  ['attention', 'Needs input'],
-  ['working', 'Working'],
-  ['ready', 'Response ready'],
-  ['idle', 'Idle'],
-  ['stopped', 'Not running'],
-];
+const OVERVIEW_SORTS = SessionViewModel.SORTS;
+const OVERVIEW_GROUPS = SessionViewModel.GROUPS;
+const OVERVIEW_PERIODS = SessionViewModel.PERIODS;
+const OVERVIEW_PERIOD_BUCKETS = SessionViewModel.PERIOD_BUCKETS;
+const OVERVIEW_STATUS_BUCKETS = SessionViewModel.STATUS_BUCKETS;
 const OVERVIEW_LIMITS = { cols: [1, 8], rows: [1, 6], cardWidth: [320, 1600], cardHeight: [200, 1200], n: [1, 20] };
 const OVERVIEW_DEFAULTS = {
-  includeClosed: false,
-  showArchived: false,
-  filters: { status: 'all', pinned: 'all', clis: [], period: 'any', place: null },
-  sort: { by: 'activity', dir: 'desc' },
+  ...SessionViewModel.defaults(),
   group: { by: 'none', display: 'sections', axis: 'across', fit: false, collapsed: [] },
   layout: { mode: 'grid-fit', cols: 2, rows: 2, cardWidth: 560, cardHeight: 450 },
   search: { inMessages: false, which: 'first', n: 1 },
   dock: null,
 };
 // The key of the one group of "Group by none".
-const OVERVIEW_ALL_KEY = '__all__';
-const OVERVIEW_NO_PROJECT_KEY = '__no-project__';
+const OVERVIEW_ALL_KEY = SessionViewModel.ALL_KEY;
 const OVERVIEW_DAY_MS = 86400000;
 
 function overviewDefaults() {
@@ -84,20 +43,9 @@ function overviewDefaults() {
 
 // ---- Prefs ----
 
-function overviewChoice(list, value, fallback) {
-  return list.some(([v]) => v === value) ? value : fallback;
-}
-
 function overviewClamp(value, [min, max], fallback) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.round(value)));
-}
-
-function overviewPlace(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  if (raw.kind === 'folder' && typeof raw.path === 'string' && raw.path) return { kind: 'folder', path: raw.path };
-  if (raw.kind === 'project' && typeof raw.id === 'string' && raw.id) return { kind: 'project', id: raw.id };
-  return null;
 }
 
 /** Saved prefs of any age or shape, as prefs this model can use: unknown values go back to the default, numbers are clamped. `dock` passes as it is. */
@@ -105,35 +53,27 @@ function normalizeOverviewPrefs(raw) {
   const d = overviewDefaults();
   const r = raw && typeof raw === 'object' ? raw : {};
   const obj = value => (value && typeof value === 'object' ? value : {});
-  const f = obj(r.filters);
-  const so = obj(r.sort);
   const g = obj(r.group);
   const l = obj(r.layout);
   const se = obj(r.search);
   const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
+  // What the page lists, in which order and groups.
+  const view = SessionViewModel.normalizeView(r);
   return {
-    includeClosed: bool(r.includeClosed, d.includeClosed),
-    showArchived: bool(r.showArchived, d.showArchived),
-    filters: {
-      status: validSessionListChoice('status', f.status),
-      pinned: validSessionListChoice('pinned', f.pinned),
-      clis: Array.isArray(f.clis) ? OVERVIEW_CLIS.filter(cli => f.clis.includes(cli)) : [],
-      period: overviewChoice(OVERVIEW_PERIODS, f.period, d.filters.period),
-      place: overviewPlace(f.place),
-    },
-    sort: {
-      by: overviewChoice(OVERVIEW_SORTS, so.by, d.sort.by),
-      dir: so.dir === 'asc' || so.dir === 'desc' ? so.dir : d.sort.dir,
-    },
+    includeClosed: view.includeClosed,
+    showArchived: view.showArchived,
+    filters: view.filters,
+    sort: view.sort,
+    // And how it draws them.
     group: {
-      by: overviewChoice(OVERVIEW_GROUPS, g.by, d.group.by),
+      by: view.group.by,
       display: g.display === 'sections' || g.display === 'carousels' ? g.display : d.group.display,
       axis: g.axis === 'across' || g.axis === 'down' ? g.axis : d.group.axis,
       fit: bool(g.fit, d.group.fit),
       collapsed: Array.isArray(g.collapsed) ? g.collapsed.filter(key => typeof key === 'string') : [],
     },
     layout: {
-      mode: overviewChoice(OVERVIEW_LAYOUTS, l.mode, d.layout.mode),
+      mode: SessionViewModel.choice(OVERVIEW_LAYOUTS, l.mode, d.layout.mode),
       cols: overviewClamp(l.cols, OVERVIEW_LIMITS.cols, d.layout.cols),
       rows: overviewClamp(l.rows, OVERVIEW_LIMITS.rows, d.layout.rows),
       cardWidth: overviewClamp(l.cardWidth, OVERVIEW_LIMITS.cardWidth, d.layout.cardWidth),
@@ -151,7 +91,8 @@ function normalizeOverviewPrefs(raw) {
 /**
  * The prefs saved in `storage` under `key`; without any yet, the old Sessions
  * tab choices carried over (the page's own key) or the defaults (a project's);
- * defaults when it throws or holds junk.
+ * defaults when it throws or holds junk. A project's prefs lose a project
+ * filter or grouping saved in them (SessionViewModel.scopeView).
  */
 function loadOverviewPrefs(storage, key = OVERVIEW_PREFS_KEY) {
   let saved = null;
@@ -165,7 +106,9 @@ function loadOverviewPrefs(storage, key = OVERVIEW_PREFS_KEY) {
       group: { by: old.groupByFolders ? 'folder' : 'none' },
     });
   }
-  try { return normalizeOverviewPrefs(JSON.parse(saved)); } catch { return overviewDefaults(); }
+  let prefs;
+  try { prefs = normalizeOverviewPrefs(JSON.parse(saved)); } catch { return overviewDefaults(); }
+  return SessionViewModel.scopeView(prefs, { inProject: key === OVERVIEW_PROJECT_PREFS_KEY });
 }
 
 function saveOverviewPrefs(storage, prefs, key = OVERVIEW_PREFS_KEY) {
@@ -174,143 +117,53 @@ function saveOverviewPrefs(storage, prefs, key = OVERVIEW_PREFS_KEY) {
 
 /** Whether a status, pinned, CLI, period or place filter is set (and so hides some sessions). Sort and group never do. */
 function overviewFiltersActive(prefs) {
-  const f = prefs.filters;
-  return f.status !== 'all' || f.pinned !== 'all' || f.clis.length > 0 || f.period !== 'any' || !!f.place;
+  return SessionViewModel.filtersActive(prefs.filters);
 }
 
 // ---- Periods and live state ----
 
-/** Local midnight `daysBack` days before the one of `now`. */
-function overviewMidnight(now, daysBack) {
-  const d = new Date(now);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysBack).getTime();
-}
-
-/** The exclusive band a time falls in, from the local midnight of `now`: today from M0, yesterday from M-1, 3d from M-2, 7d from M-6, 30d from M-29. */
 function periodOf(time, now) {
-  if (time >= overviewMidnight(now, 0)) return 'today';
-  if (time >= overviewMidnight(now, 1)) return 'yesterday';
-  if (time >= overviewMidnight(now, 2)) return '3d';
-  if (time >= overviewMidnight(now, 6)) return '7d';
-  if (time >= overviewMidnight(now, 29)) return '30d';
-  return 'older';
+  return SessionViewModel.periodOf(time, now);
 }
 
-/** The period filter: today and yesterday are their band alone, 3d, 7d and 30d reach back from M-2, M-6 and M-29. */
 function passesPeriod(time, period, now) {
-  switch (period) {
-    case 'today': case 'yesterday': return periodOf(time, now) === period;
-    case '3d': return time >= overviewMidnight(now, 2);
-    case '7d': return time >= overviewMidnight(now, 6);
-    case '30d': return time >= overviewMidnight(now, 29);
-    default: return true;
-  }
+  return SessionViewModel.passesPeriod(time, period, now);
 }
 
-/** A session's state right now: needs input, else working, else response ready, else idle when running, else not running. */
 function liveStateOf(id, probes) {
-  if (probes.needsInput(id)) return 'attention';
-  if (probes.isBusy(id)) return 'working';
-  if (probes.isResponseReady(id)) return 'ready';
-  return probes.isRunning(id) ? 'idle' : 'stopped';
+  return SessionViewModel.liveStateOf(id, probes);
+}
+
+function overviewCliOf(session) {
+  return SessionViewModel.cliOf(session);
 }
 
 // ---- Cards ----
 
-function overviewCliOf(session) {
-  if (session.type === 'terminal') return 'terminal';
-  return OVERVIEW_CLIS.includes(session.runtime) ? session.runtime : 'claude';
-}
-
-function overviewTitleOf(session) {
-  return session.name || session.aiTitle || session.summary || '';
-}
-
-function overviewCreatedTime(session) {
-  const created = Date.parse(session.created);
-  return Number.isFinite(created) ? created : Date.parse(session.modified) || 0;
-}
-
 /**
  * Put cards in order. With `resort`, or no earlier order (`previousIds`), by
- * `sort` ({ by, dir }; `asc` reverses the order each `by` has by default: newest
- * first, A to Z, the order of the buckets). Else the cards keep their places
- * and new live ones go on top, newest first, as orderRenderItems puts rows;
- * closed ones not placed before (a search or a filter brought them in) go
- * after them, in the sort's order: they are not new sessions.
+ * `sort` ({ by, dir }, SessionViewModel.sortCards). Else the cards keep their
+ * places and new live ones go on top, newest first, as orderRenderItems puts
+ * rows; closed ones not placed before (they came in on their own) go after
+ * them, in the sort's order: they are not new sessions.
  */
 function orderCards(cards, { sort, resort, previousIds }) {
-  const items = cards.map(card => ({ sortTime: card.sortTime, pinned: card.pinned, running: card.running, element: { id: card.id }, card }));
-  const kept = items.length > 0 && !resort && previousIds;
-  if (kept) {
-    const known = new Set(previousIds);
-    const placed = items.filter(item => item.card.live || known.has(item.card.id));
-    const broughtIn = cards.filter(card => !card.live && !known.has(card.id));
-    return [
-      ...orderRenderItems(placed, { order: 'recent', resort, previousIds }).map(item => item.card),
-      ...orderCards(broughtIn, { sort, resort: true }),
-    ];
-  }
-  const by = sort.by;
-  let ordered;
-  if (by === 'activity' || by === 'priority') {
-    ordered = orderRenderItems(items, { order: by === 'priority' ? 'priority' : 'recent', resort: true }).map(item => item.card);
-  } else {
-    const byTime = (a, b) => b.sortTime - a.sortTime;
-    const statusIndex = card => OVERVIEW_STATUS_BUCKETS.findIndex(([key]) => key === card.state);
-    const compare = {
-      created: (a, b) => overviewCreatedTime(b.session) - overviewCreatedTime(a.session),
-      name: (a, b) => overviewTitleOf(a.session).localeCompare(overviewTitleOf(b.session)),
-      status: (a, b) => statusIndex(a) - statusIndex(b) || byTime(a, b),
-      place: (a, b) => (a.placeLabel || '').localeCompare(b.placeLabel || '') || byTime(a, b),
-    }[by] || byTime;
-    ordered = [...cards].sort(compare);
-  }
-  return sort.dir === 'asc' ? ordered.reverse() : ordered;
-}
-
-function overviewGroupOf(by, card, ctx) {
-  const session = card.session;
-  switch (by) {
-    case 'folder': {
-      const folder = ctx.folderOf(session);
-      return { key: folder.key, label: folder.label, kind: 'folder', path: folder.key };
-    }
-    case 'project': {
-      const project = ctx.projectOf(session);
-      if (!project) return { key: OVERVIEW_NO_PROJECT_KEY, label: 'No project', kind: 'other' };
-      return { key: project.id, label: project.name, kind: 'project', projectId: project.id };
-    }
-    case 'cli': {
-      const cli = overviewCliOf(session);
-      return { key: cli, label: OVERVIEW_CLI_LABELS[cli], kind: 'other' };
-    }
-    case 'kind':
-      return overviewCliOf(session) === 'terminal'
-        ? { key: 'terminal', label: 'Terminal', kind: 'other' }
-        : { key: 'agent', label: 'Agent', kind: 'other' };
-    case 'pinned':
-      return card.pinned ? { key: 'pinned', label: 'Pinned', kind: 'other' } : { key: 'others', label: 'Others', kind: 'other' };
-    case 'status': {
-      const bucket = OVERVIEW_STATUS_BUCKETS.find(([key]) => key === card.state);
-      return { key: bucket[0], label: bucket[1], kind: 'other' };
-    }
-    case 'period': {
-      const key = periodOf(card.sortTime, ctx.now);
-      return { key, label: OVERVIEW_PERIOD_BUCKETS.find(([k]) => k === key)[1], kind: 'other' };
-    }
-    // Who launched it (session-launches.js launchGroupOf, through the page's ctx).
-    case 'launcher':
-      return { ...ctx.launchGroupOf(session), kind: 'other' };
-    default:
-      return { key: OVERVIEW_ALL_KEY, label: '', kind: 'none' };
-  }
+  if (!cards.length || resort || !previousIds) return SessionViewModel.sortCards(cards, sort);
+  const known = new Set(previousIds);
+  const items = cards.map(card => ({ sortTime: card.sortTime, element: { id: card.id }, card }));
+  const placed = items.filter(item => item.card.live || known.has(item.card.id));
+  const broughtIn = cards.filter(card => !card.live && !known.has(card.id));
+  return [
+    ...orderRenderItems(placed, { order: 'recent', resort, previousIds }).map(item => item.card),
+    ...SessionViewModel.sortCards(broughtIn, sort),
+  ];
 }
 
 /**
  * The cards the overview shows, in groups. `sessions` are all the sessions
- * known; `ctx` says which are open, what state they are in and what the page
- * has set aside (see the field list in the plan). `total` and `running` count
+ * known (a project's, on its Cards); `ctx` says which are open, what state
+ * they are in, what the page has set aside and, with `inProject`, that it is a
+ * project's (overviewContext). `total` and `running` count
  * the sessions that pass the filters, before the slug and "+ N older" cuts:
  * "N results" and "Stop N running". A group's `older` holds the closed cards
  * left out of it, for its "+ N older" card; a card's `placeLabel` is what the
@@ -332,46 +185,28 @@ function overviewGroupOf(by, card, ctx) {
  */
 function buildOverview(sessions, prefs, ctx) {
   const searching = !!ctx.searchIds;
-  const probes = { isRunning: ctx.isRunning, needsInput: ctx.needsInput, isBusy: ctx.isBusy, isResponseReady: ctx.isResponseReady };
   const has = (set, id) => !!set && set.has(id);
+  // The choices as they apply here: a project's page has no project to filter or group by.
+  const inProject = !!ctx.inProject;
+  const folderKeys = inProject ? new Set(sessions.map(session => ctx.folderOf(session).key)) : null;
+  const view = SessionViewModel.scopeView(prefs, { inProject, folderKeys });
 
-  // Which sessions are candidates: open ones always, closed ones when asked for or searched.
-  const candidates = sessions.filter(session => {
+  // Which sessions are listed (open ones always, closed ones when asked for or
+  // searched), then the filters.
+  const filtered = sessions.filter(session => {
     const id = session.sessionId;
     if (has(ctx.excludeIds, id) || has(ctx.leftOut, id)) return false;
     if (searching && !ctx.searchIds.has(id)) return false;
-    if (ctx.isOpen(id)) return true;
-    if (!prefs.includeClosed && !searching) return false;
-    return !session.archived || prefs.showArchived || searching;
+    return SessionViewModel.isListed(session, view, { isOpen: !!ctx.isOpen(id), searching })
+      && SessionViewModel.passesFilters(session, view.filters, ctx);
   });
 
-  // The filters.
-  const { clis, period, place } = prefs.filters;
-  const filtered = filterSessionsByPrefs(candidates, prefs.filters, probes).filter(session => {
-    if (clis.length > 0 && !clis.includes(overviewCliOf(session))) return false;
-    if (period !== 'any' && !passesPeriod(ctx.timeOf(session), period, ctx.now)) return false;
-    if (place?.kind === 'folder' && ctx.folderOf(session).key !== place.path) return false;
-    if (place?.kind === 'project' && ctx.projectOf(session)?.id !== place.id) return false;
-    return true;
-  });
-
-  const cards = filtered.map(session => {
-    const id = session.sessionId;
-    const folder = ctx.folderOf(session);
-    return {
-      id,
-      session,
-      live: !!ctx.isOpen(id),
-      state: liveStateOf(id, probes),
-      sortTime: ctx.timeOf(session),
-      pinned: !!session.starred,
-      running: !!ctx.isRunning(id),
-      earlier: 0,
-      earlierIds: [],
-      // What the "Folder or project" sort reads.
-      placeLabel: ctx.projectOf(session)?.name || folder.label,
-    };
-  });
+  const cards = filtered.map(session => ({
+    ...SessionViewModel.sessionCard(session, ctx),
+    live: !!ctx.isOpen(session.sessionId),
+    earlier: 0,
+    earlierIds: [],
+  }));
   const total = cards.length;
   const running = cards.filter(card => card.running).length;
 
@@ -399,47 +234,35 @@ function buildOverview(sessions, prefs, ctx) {
   }
 
   // Groups, in the order of their first card (by the sort) unless the kind has a fixed order.
-  const byKey = new Map();
-  for (const card of orderCards(shown, { sort: prefs.sort, resort: true })) {
-    const described = overviewGroupOf(prefs.group.by, card, ctx);
-    if (!byKey.has(described.key)) byKey.set(described.key, { ...described, cards: [], older: [] });
-    byKey.get(described.key).cards.push(card);
-  }
-  let groups = [...byKey.values()];
-  const fixed = { period: OVERVIEW_PERIOD_BUCKETS, status: OVERVIEW_STATUS_BUCKETS }[prefs.group.by];
-  if (fixed) {
-    const rank = group => fixed.findIndex(([key]) => key === group.key);
-    groups.sort((a, b) => rank(a) - rank(b));
-  } else {
-    // Groups ordered by their first card keep the places of the last render
-    // until a re-sort, as cards do: known ones in their old order, new ones on
-    // top, the one with the newest first card first.
-    if (!ctx.resort && ctx.previousGroups) {
-      const position = new Map(ctx.previousGroups.map((key, i) => [key, i]));
-      const newest = group => group.cards[0].sortTime;
-      groups.sort((a, b) => {
-        const aPos = position.get(a.key);
-        const bPos = position.get(b.key);
-        if (aPos !== undefined && bPos !== undefined) return aPos - bPos;
-        if (aPos === undefined && bPos !== undefined) return -1;
-        if (aPos !== undefined && bPos === undefined) return 1;
-        return newest(b) - newest(a);
-      });
-    }
+  let groups = SessionViewModel.groupCards(SessionViewModel.sortCards(shown, view.sort), view.group.by, ctx)
+    .map(group => ({ ...group, older: [] }));
+  // Groups ordered by their first card keep the places of the last render
+  // until a re-sort, as cards do: known ones in their old order, new ones on
+  // top, the one with the newest first card first.
+  if (!SessionViewModel.fixedGroups(view.group.by) && !ctx.resort && ctx.previousGroups) {
+    const position = new Map(ctx.previousGroups.map((key, i) => [key, i]));
+    const newest = group => group.cards[0].sortTime;
+    groups.sort((a, b) => {
+      const aPos = position.get(a.key);
+      const bPos = position.get(b.key);
+      if (aPos !== undefined && bPos !== undefined) return aPos - bPos;
+      if (aPos === undefined && bPos !== undefined) return -1;
+      if (aPos !== undefined && bPos === undefined) return 1;
+      return newest(b) - newest(a);
+    });
     // "No project", and "Not started by a session" of Launched by, stay last.
-    const isLast = g => g.key === OVERVIEW_NO_PROJECT_KEY || !!g.last;
-    groups = [...groups.filter(g => !isLast(g)), ...groups.filter(isLast)];
+    groups = SessionViewModel.lastGroupsLast(groups);
   }
 
   // Per group: the order of its cards, then the closed ones cut down to the limits.
-  const showAllByFilter = searching || overviewFiltersActive(prefs);
+  const showAllByFilter = searching || overviewFiltersActive(view);
   // A session just started has no place yet, whatever an earlier render gave it.
   const placesOf = key => {
     const ids = ctx.previousOrder?.get(key);
     return ids && ctx.newIds?.size ? ids.filter(id => !ctx.newIds.has(id)) : ids;
   };
   for (const group of groups) {
-    const ordered = orderCards(group.cards, { sort: prefs.sort, resort: ctx.resort, previousIds: placesOf(group.key) });
+    const ordered = orderCards(group.cards, { sort: view.sort, resort: ctx.resort, previousIds: placesOf(group.key) });
     const closed = ordered.filter(card => !card.live);
     const hasOpen = closed.length < ordered.length;
     const showAll = showAllByFilter || has(ctx.expanded, group.key);
