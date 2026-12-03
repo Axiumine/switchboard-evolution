@@ -45,6 +45,7 @@ const modules = {
   'app-theme-data.js': 'apps/desktop/public/app-theme-data.js',
   'app-themes.js': 'apps/desktop/public/app-themes.js',
   'earlier-messages.js': 'apps/desktop/public/earlier-messages.js',
+  'session-view-model.js': 'apps/desktop/public/session-view-model.js',
 };
 
 const header = (file) =>

@@ -128,9 +128,8 @@ body.session-window #sessions-bar { display: none !important; }
   color: #a0a0b4;
 }
 .ovp-in-bar [hidden] { display: none !important; }
-/* The bar has the switch, the sort and Re-sort; the project is the only place. */
-.ovp-in-bar .ovp-actions,
-.ovp-in-bar .ovp-place-field { display: none !important; }
+/* The bar has the switch, the sort and Re-sort. */
+.ovp-in-bar .ovp-actions { display: none !important; }
 
 /* ---- Cards: the overview in the terminal area, under the bar ---- */
 #terminal-area.sessions-cards > #terminal-header,

@@ -121,7 +121,7 @@ function overview({ storage = memoryStorage(), folders = [], open = [] } = {}) {
     sessionMap: new Map(Object.values(SESSIONS).map(s => [s.sessionId, s])),
     projectForSession: session => (session?.projectId ? { project: PROJECTS[session.projectId] } : null),
   });
-  for (const file of ['tile-layout-model.js', 'session-list.js', 'session-overview-model.js', 'session-overview.js', 'session-overview-panel.js']) {
+  for (const file of ['tile-layout-model.js', 'session-view-model.js', 'session-list.js', 'session-overview-model.js', 'session-overview.js', 'session-overview-panel.js']) {
     vm.runInContext(read(file), context);
   }
   return context;

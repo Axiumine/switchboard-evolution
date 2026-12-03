@@ -324,24 +324,26 @@ function overviewLastResults() {
 }
 
 /**
- * Change some choices: they are normalized, saved and drawn. A new sort or
- * grouping puts the cards in its order, and so does switching closed or
- * archived sessions on: the page changes as a whole, and is drawn in the sort's
- * order (kept places would leave every closed card after the live ones).
+ * Change some choices: they are normalized, saved and drawn. A new filter, sort
+ * or grouping puts the cards in its order from the first page, and so does
+ * switching closed or archived sessions on: the page changes as a whole, and is
+ * drawn in the sort's order (kept places would leave every card a filter lets
+ * back in, and every closed card, after the ones already there).
  */
 function setOverviewPrefs(patch) {
   const before = ensureOverviewPrefs();
   overviewPrefs = normalizeOverviewPrefs(mergeOverviewPrefs(overviewPrefs, patch));
-  // A project's page holds its sessions only: no other place to filter on.
-  if (overviewScope) overviewPrefs.filters.place = null;
+  // A project's page holds its sessions only: no project to filter or group by.
+  if (overviewScope) overviewPrefs = SessionViewModel.scopeView(overviewPrefs, { inProject: true });
   saveOverviewPrefs(localStorage, overviewPrefs, overviewPrefsKey());
   if (overviewPrefs.layout.mode !== before.layout.mode) {
     ovState.page = 0;
     if (typeof resetOverviewPan === 'function') resetOverviewPan();
   }
   const switchedOn = key => !!overviewPrefs[key] && !before[key];
-  const resort = !!patch && ('sort' in patch || overviewPrefs.group.by !== before.group.by
+  const resort = !!patch && ('filters' in patch || 'sort' in patch || overviewPrefs.group.by !== before.group.by
     || switchedOn('includeClosed') || switchedOn('showArchived'));
+  if (resort) ovState.page = 0;
   refreshSessionOverview({ resort });
   // The Sessions tab's controls show the choice, wherever it was made (a filter chip's ×), and so does a project's bar.
   if (typeof refreshOverviewPanel === 'function') refreshOverviewPanel();
@@ -565,6 +567,8 @@ function overviewContext({ resort, docked = [] }) {
     folderOf: overviewFolderOf,
     projectOf: overviewProjectOf,
     launchGroupOf: session => launchGroupOf(session, currentLaunchIndex()),
+    // A project's Cards: no project to filter, group or sort by (SessionViewModel.scopeView).
+    inProject: !!overviewScope,
     searchIds: typeof overviewSearch !== 'undefined' && overviewSearch ? overviewSearch.ids : null,
     leftOut: typeof overviewLeftOut !== 'undefined' ? overviewLeftOut : new Set(),
     excludeIds: new Set(docked),
@@ -693,9 +697,20 @@ function drawOverviewHeader(counts, paged) {
   root.querySelector('.ov-title').hidden = !!overviewScope;
 }
 
+/**
+ * The choices as the page on screen applies them: in a project's Cards a folder
+ * that is none of the project's (chosen in another one) filters nothing.
+ */
+function overviewAppliedPrefs() {
+  const prefs = ensureOverviewPrefs();
+  if (!overviewScope) return prefs;
+  const folderKeys = new Set(overviewSessions().map(session => overviewFolderOf(session).key));
+  return SessionViewModel.scopeView(prefs, { inProject: true, folderKeys });
+}
+
 /** The filters that hide sessions, as chips: a label, and the filter values that take each one off. */
 function overviewFilterChips() {
-  const f = overviewPrefs.filters;
+  const f = overviewAppliedPrefs().filters;
   const labelIn = (list, value) => (list.find(([key]) => key === value) || [])[1] || value;
   const chips = [];
   if (f.status !== 'all') chips.push({ label: labelIn(SESSION_STATUS_FILTERS, f.status), clear: { status: 'all' } });
@@ -758,9 +773,10 @@ function drawOverviewCards(shown, { grouped, carousels, prefs }) {
     empty.className = 'ov-empty';
     // A search shows closed sessions too.
     const searching = typeof overviewSearch !== 'undefined' && !!overviewSearch;
-    const closedToo = prefs.includeClosed || searching;
+    const applied = overviewAppliedPrefs();
+    const closedToo = SessionViewModel.includesClosed(applied) || searching;
     if (searching) empty.textContent = 'No session matches the search.';
-    else if (overviewFiltersActive(prefs)) empty.textContent = `No ${closedToo ? '' : 'open '}session matches the filters.`;
+    else if (overviewFiltersActive(applied)) empty.textContent = `No ${closedToo ? '' : 'open '}session matches the filters.`;
     else empty.textContent = closedToo ? 'No sessions.' : 'No open sessions.';
     cardsEl.appendChild(empty);
   }

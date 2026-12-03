@@ -13,7 +13,7 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', 'public', name),
 const panelSource = read('session-overview-panel.js');
 const searchResults = read('search-results.js');
 // The panel reads the model's lists (OVERVIEW_*) when it runs, as in the app.
-const model = read('session-list.js') + '\n' + read('session-overview-model.js');
+const model = ['session-view-model.js', 'session-list.js', 'session-overview-model.js'].map(read).join('\n');
 
 /** The source of a top-level function: from its header to its closing brace. */
 function body(source, header) {
@@ -498,6 +498,7 @@ test('the overview reads the search and what was left out of it', () => {
     Map, Set, Date,
     ovState: { previousOrder: null, previousGroups: undefined },
     visibleSessionCount: 10, sessionMaxAgeDays: 3,
+    overviewScope: null,
     overviewFolderOf() {}, overviewProjectOf() {},
   });
   vm.runInContext(body(overview, 'function overviewContext('), context);
