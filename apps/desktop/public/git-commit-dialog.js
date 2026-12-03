@@ -113,6 +113,7 @@ function openCommitDialog({ projectId, repoPath } = {}) {
       focusSelector: '#git-commit-message',
       // A button of the slot keeps its own Enter, and Enter in the message is a new line.
       modifierEnterOnly: true,
+      canSubmit: () => canCommit(),
       // While git (and the hooks) run, Cancel and Escape stop them.
       onBusyCancel: () => window.api.cancelGitGraphAction(projectId, repoPath, 'commitStaged'),
       onCancel: () => resolve(null),
@@ -127,8 +128,11 @@ function openCommitDialog({ projectId, repoPath } = {}) {
     input.value = gitCommitDrafts.get(key) || '';
     if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
 
+    function canCommit() {
+      return !!(target && target.stagedFiles.length && input.value.trim());
+    }
     function sync() {
-      primary.disabled = !(target && target.stagedFiles.length && input.value.trim());
+      primary.disabled = !canCommit();
     }
     function remember() {
       if (input.value) gitCommitDrafts.set(key, input.value);
