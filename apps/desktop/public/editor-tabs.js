@@ -9,8 +9,13 @@
 // host reads the files; this keeps the tabs. The sidebar's Files tab lists
 // what every editor has open, from what they remember, and closes it there.
 //
+// A right click on a tab opens its menu: close it or others, copy its path,
+// reveal it, pin it to the start of the bar, or open it in a window of its own.
+//
 // Depends on globals: viewer-panel.js, fileIconHtml (file-icons.js),
-// bindScrollingTabs (projects-view.js), cachedProjectTreeAll (app.js).
+// bindScrollingTabs and showContextMenu (projects-view.js), cachedProjectTreeAll
+// (app.js); for the menu, ICONS (icons.js), gitChangesConfirm
+// (project-git-view.js) and projectTreeReveal (project-files-view.js).
 
 /**
  * What each open file's tab says, in the order given ({ filePath, project }).
@@ -58,21 +63,62 @@ function editorTabLabels(files) {
   return labels;
 }
 
-/** The name of the project whose folders hold `filePath`, the deepest folder deciding; '' for none. */
-function editorProjectName(filePath) {
+/** `filePath` relative to `root`, with its own separators; null when `root` does not hold it. */
+function editorRelativePath(root, filePath) {
+  const base = String(root || '').replace(/[\\/]+$/, '');
+  if (!root || !(filePath.startsWith(base + '/') || filePath.startsWith(base + '\\'))) return null;
+  return filePath.slice(base.length + 1) || null;
+}
+
+/**
+ * The project folder, or attached folder, that holds `filePath`, the deepest
+ * folder deciding: { root, projectId, name }; null for none.
+ */
+function editorProjectRoot(filePath) {
   const tree = typeof cachedProjectTreeAll !== 'undefined' ? cachedProjectTreeAll : null;
-  let name = '';
-  let depth = 0;
+  let found = null;
   for (const project of tree?.projects || []) {
     for (const root of [project.root, ...(project.folders || []).map(folder => folder?.path)]) {
-      if (!root || root.length <= depth) continue;
-      if (filePath.startsWith(root + '/') || filePath.startsWith(root + '\\')) {
-        name = project.name;
-        depth = root.length;
-      }
+      if (!root || root.length <= (found?.root.length || 0)) continue;
+      if (editorRelativePath(root, filePath) !== null) found = { root, projectId: project.id, name: project.name };
     }
   }
-  return name;
+  return found;
+}
+
+/** The name of the project whose folders hold `filePath`; '' for none. */
+function editorProjectName(filePath) {
+  return editorProjectRoot(filePath)?.name || '';
+}
+
+/**
+ * The tabs a close action of a tab's menu closes, in the bar's order. `tabs`
+ * are the bar's ({ pinned }), `target` the one clicked. Only 'close' and 'all'
+ * take a pinned tab.
+ */
+function editorTabsToClose(tabs, action, target, isDirty = () => false) {
+  const at = tabs.indexOf(target);
+  if (action === 'all') return [...tabs];
+  if (action === 'saved') return tabs.filter(tab => !tab.pinned && !isDirty(tab));
+  if (at < 0) return [];
+  if (action === 'close') return [target];
+  if (action === 'others') return tabs.filter(tab => tab !== target && !tab.pinned);
+  if (action === 'right') return tabs.slice(at + 1).filter(tab => !tab.pinned);
+  return [];
+}
+
+/** The bar with the pinned tabs first, each of the two groups in its order. */
+function editorPinnedFirst(tabs) {
+  return [...tabs.filter(tab => tab.pinned), ...tabs.filter(tab => !tab.pinned)];
+}
+
+/** The bar once `tab` is pinned or unpinned: it moves to where the pinned tabs end. */
+function editorTabsAfterPin(tabs, tab, pinned) {
+  const others = tabs.filter(other => other !== tab);
+  const end = others.filter(other => other.pinned).length;
+  tab.pinned = !!pinned;
+  others.splice(end, 0, tab);
+  return others;
 }
 
 function editorFileName(filePath) {
@@ -178,6 +224,10 @@ class EditorTabs {
    * @param {Function} opts.onActivate  - (tab | null) => void, the shown tab changed
    * @param {Function} opts.onEmpty     - () => void, the last tab went
    * @param {Function} opts.onRemove    - (tab) => void, a tab went
+   * @param {Function} opts.rootFor     - (tab) => folder Copy Relative Path starts from, or null;
+   *                                      default the folder it was opened from, else its project's
+   * @param {Function} opts.treeReveal  - (tab) => (() => void) showing the file in a tree, or null;
+   *                                      default the tree of its project's Files tab
    */
   constructor(host, opts = {}) {
     this.opts = opts;
@@ -185,7 +235,7 @@ class EditorTabs {
     this.storageKey = opts.storageKey || null;
     // Go Back and Go Forward step through the files of all the tabs.
     this.history = { back: [], forward: [] };
-    this.tabs = []; // { path, data, used, loaded, kept, panel, element, scroll }
+    this.tabs = []; // { path, data, used, pinned, loaded, kept, panel, element, scroll }; the pinned ones first
     this.active = null;
     this._used = 0;
 
@@ -226,9 +276,11 @@ class EditorTabs {
     if (tab) {
       Object.assign(tab.data, data);
     } else {
-      tab = { path: filePath, data: { ...data }, used: 0, loaded: false, kept: false, panel: null, element: null };
+      tab = { path: filePath, data: { ...data }, used: 0, pinned: false, loaded: false, kept: false, panel: null, element: null };
       const at = this.tabs.indexOf(this.active);
-      this.tabs.splice(at < 0 ? this.tabs.length : at + 1, 0, tab);
+      // After the shown one, never among the pinned.
+      const pinned = this.tabs.filter(other => other.pinned).length;
+      this.tabs.splice(at < 0 ? this.tabs.length : Math.max(at + 1, pinned), 0, tab);
     }
     this._persist();
     return tab;
@@ -286,6 +338,13 @@ class EditorTabs {
 
   /** Close a tab, after Save / Don't Save / Cancel when it has unsaved changes. */
   async close(tab) {
+    if (!(await this._mayClose(tab))) return false;
+    this.remove(tab);
+    return true;
+  }
+
+  /** Whether the tab may go: after Save / Don't Save / Cancel when it has unsaved changes. */
+  async _mayClose(tab) {
     // Unsaved text of a tab not read yet: read first, so the question can be answered.
     if (tab.kept && !tab.loaded) {
       await this.select(tab);
@@ -295,12 +354,45 @@ class EditorTabs {
       this.activate(tab);
       if (!(await tab.panel.confirmLeave())) return false;
     }
-    this.remove(tab);
     return true;
   }
 
+  /**
+   * Close several tabs: those with unsaved changes first, each with the question
+   * a single close asks, where Cancel stops; the others go without one. When
+   * the shown tab went, `keep` is shown, or the one used last. No neighbor is
+   * read on the way: a file read after its tab closed would come back as a tab.
+   * False when the user cancelled.
+   */
+  async closeSeveral(targets, { keep = null } = {}) {
+    const ordered = [...targets.filter(tab => this.isDirty(tab)), ...targets.filter(tab => !this.isDirty(tab))];
+    let done = true;
+    for (const tab of ordered) {
+      if (!this.tabs.includes(tab)) continue;
+      if (await this._mayClose(tab)) this.remove(tab, { select: false });
+      else if (this.tabs.includes(tab)) { done = false; break; }
+    }
+    if (!this.active && this.tabs.length) await this.select(this.tabs.includes(keep) ? keep : this.lastUsed());
+    return done;
+  }
+
+  /** Every tab, pinned ones too, after a question that says how many have unsaved changes. */
+  async closeAll() {
+    const count = this.tabs.length;
+    if (!count) return true;
+    const unsaved = this.tabs.filter(tab => this.isDirty(tab)).length;
+    const confirmed = await gitChangesConfirm({
+      title: count === 1 ? 'Close the open tab?' : `Close all ${count} tabs?`,
+      detail: unsaved
+        ? `${unsaved} ${unsaved === 1 ? 'tab has' : 'tabs have'} unsaved changes. You are asked about each: Save, Don't Save or Cancel.`
+        : 'No tab has unsaved changes.',
+      confirm: 'Close All',
+    });
+    return confirmed ? this.closeSeveral([...this.tabs]) : false;
+  }
+
   /** Take a tab away without asking. Its unsaved text stays in the draft, unless `discard`. */
-  remove(tab, { discard = false } = {}) {
+  remove(tab, { discard = false, select = true } = {}) {
     const at = this.tabs.indexOf(tab);
     if (at < 0) return;
     this.tabs.splice(at, 1);
@@ -317,9 +409,84 @@ class EditorTabs {
     if (!this.tabs.length) {
       this.opts.onActivate?.(null);
       this.opts.onEmpty?.();
-    } else if (wasActive) {
+    } else if (wasActive && select) {
       this.select(this.tabs[Math.min(at, this.tabs.length - 1)]);
     }
+  }
+
+  /** Pin a tab to the start of the bar, after the other pinned ones, or let it go. */
+  setPinned(tab, pinned) {
+    if (!this.tabs.includes(tab) || tab.pinned === !!pinned) return;
+    this.tabs = editorTabsAfterPin(this.tabs, tab, pinned);
+    this._persist();
+    this.render();
+  }
+
+  // ── The menu of a tab ──────────────────────────────────────────────
+
+  /** The folder Copy Relative Path starts from, or null. */
+  _rootFor(tab) {
+    if (this.opts.rootFor) return this.opts.rootFor(tab);
+    if (editorRelativePath(tab.data.root, tab.path) !== null) return tab.data.root;
+    return editorProjectRoot(tab.path)?.root || null;
+  }
+
+  /** The tab's right-click menu, as showContextMenu takes it. */
+  menuItems(tab) {
+    const platform = window.api.platform;
+    const reveal = platform === 'darwin' ? 'Reveal in Finder'
+      : platform === 'win32' ? 'Reveal in File Explorer' : 'Open Containing Folder';
+    const icon = name => (typeof ICONS !== 'undefined' && ICONS[name] ? ICONS[name](14) : '');
+    const toClose = action => editorTabsToClose(this.tabs, action, tab, other => this.isDirty(other));
+    const closing = (label, action) => ({
+      label, disabled: !toClose(action).length, onClick: () => this.closeSeveral(toClose(action), { keep: tab }),
+    });
+    const relative = editorRelativePath(this._rootFor(tab), tab.path);
+    const inTree = this.opts.treeReveal ? this.opts.treeReveal(tab)
+      : typeof projectTreeReveal === 'function' ? projectTreeReveal(tab) : null;
+    return [
+      { label: 'Close', onClick: () => this.close(tab) },
+      closing('Close Others', 'others'),
+      closing('Close to the Right', 'right'),
+      closing('Close Saved', 'saved'),
+      { label: 'Close All…', onClick: () => this.closeAll() },
+      { sep: true },
+      { label: 'Copy Path', onClick: () => window.api.writeClipboard(tab.path) },
+      { label: 'Copy Relative Path', disabled: relative === null, onClick: () => window.api.writeClipboard(relative) },
+      { sep: true },
+      { label: reveal, icon: icon('folderOpen'), onClick: () => this._revealInSystem(tab) },
+      { label: 'Reveal in Explorer View', icon: icon('folderSearch'), disabled: !inTree, onClick: () => inTree?.() },
+      { sep: true },
+      { label: tab.pinned ? 'Unpin' : 'Pin', icon: icon('pin'), onClick: () => this.setPinned(tab, !tab.pinned) },
+      { label: 'Open in New Window', icon: icon('popOut'), onClick: () => this.openInWindow(tab) },
+    ];
+  }
+
+  _showMenu(tab, position) {
+    if (typeof showContextMenu === 'function') showContextMenu(this.menuItems(tab), position);
+  }
+
+  async _revealInSystem(tab) {
+    let result;
+    try { result = await window.api.revealFile(tab.path); } catch (err) { result = { ok: false, error: err.message }; }
+    if (result && result.ok === false) alert(result.error || 'Could not show the file.');
+  }
+
+  /**
+   * The file in a window of its own; its tab stays. Nothing is saved to the
+   * file: what is typed goes into the drafts first, the window opens with it,
+   * and the two editors stay in step. No window when a draft cannot be written.
+   */
+  async openInWindow(tab) {
+    const name = editorFileName(tab.path);
+    if (typeof flushViewerDrafts === 'function' && !flushViewerDrafts()) {
+      alert(`${name} was not opened in a new window: a copy of the unsaved changes could not be kept. Save the file first.`);
+      return false;
+    }
+    let opened = false;
+    try { opened = await window.api.openFileWindow(tab.path); } catch (err) { alert(err.message || 'Could not open the window.'); return false; }
+    if (!opened) alert(`Could not open ${name} in a window: it is no longer there.`);
+    return !!opened;
   }
 
   /** The tab's file was renamed or moved: the tab follows, with what is typed in it. */
@@ -360,6 +527,7 @@ class EditorTabs {
       if (!tab) { this._addRemembered(file); continue; }
       if (this.tabs.includes(tab)) continue;
       Object.assign(tab.data, file.data);
+      tab.pinned = file.pinned === true;
       tab.used = Number(file.used) || 0;
       this._used = Math.max(this._used, tab.used);
       this.tabs.push(tab);
@@ -374,6 +542,7 @@ class EditorTabs {
         tab.element?.remove();
       }
     }
+    this.tabs = editorPinnedFirst(this.tabs);
     for (const tab of this.tabs) if (tab.element) tab.element.hidden = true;
     this.emptyEl.hidden = false;
     this._persist();
@@ -401,7 +570,7 @@ class EditorTabs {
     const active = this.active === tab;
     const dirty = this.isDirty(tab);
     const element = document.createElement('div');
-    element.className = `editor-tab editor-tabs-${this.id}${active ? ' active' : ''}${dirty ? ' dirty' : ''}`;
+    element.className = `editor-tab editor-tabs-${this.id}${active ? ' active' : ''}${dirty ? ' dirty' : ''}${tab.pinned ? ' pinned' : ''}`;
     element.setAttribute('role', 'tab');
     element.setAttribute('aria-selected', String(active));
     element.tabIndex = 0;
@@ -424,6 +593,15 @@ class EditorTabs {
     });
     element.appendChild(icon);
     element.appendChild(text);
+    if (tab.pinned) {
+      const pin = document.createElement('span');
+      pin.className = 'editor-tab-pin';
+      pin.title = 'Pinned';
+      pin.setAttribute('role', 'img');
+      pin.setAttribute('aria-label', 'Pinned');
+      pin.innerHTML = typeof ICONS !== 'undefined' ? ICONS.pin(11) : '';
+      element.appendChild(pin);
+    }
     const status = tab.loaded ? editorTabSyntax(tab.panel?.syntax) : null;
     if (status) element.appendChild(status.element);
     element.appendChild(close);
@@ -436,8 +614,18 @@ class EditorTabs {
       event.preventDefault();
       this.close(tab);
     });
+    element.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this._showMenu(tab, { x: event.clientX, y: event.clientY });
+    });
     element.addEventListener('keydown', (event) => {
       if (event.target !== element) return;
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault();
+        this._showMenu(tab, { anchor: element });
+        return;
+      }
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.select(tab); }
       else if (event.key === 'Delete') { event.preventDefault(); this.close(tab); }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); element.previousElementSibling?.focus(); }
@@ -467,7 +655,10 @@ class EditorTabs {
     if (!this.storageKey) return;
     try {
       if (!this.tabs.length) localStorage.removeItem(this.storageKey);
-      else localStorage.setItem(this.storageKey, JSON.stringify({ files: this.tabs.map(({ path, data, used }) => ({ path, data, used })) }));
+      else {
+        const files = this.tabs.map(({ path, data, used, pinned }) => ({ path, data, used, ...(pinned ? { pinned: true } : {}) }));
+        localStorage.setItem(this.storageKey, JSON.stringify({ files }));
+      }
     } catch {}
     announceEditorTabs();
   }
@@ -475,6 +666,7 @@ class EditorTabs {
   _restore() {
     if (!this.storageKey) return;
     for (const file of storedEditorTabs(this.storageKey)) this._addRemembered(file);
+    this.tabs = editorPinnedFirst(this.tabs);
   }
 
   /** A tab for a remembered file, read when it is first shown. */
@@ -483,7 +675,7 @@ class EditorTabs {
     const used = Number(file.used) || 0;
     this._used = Math.max(this._used, used);
     this.tabs.push({
-      path: file.path, data: { ...file.data }, used, loaded: false,
+      path: file.path, data: { ...file.data }, used, pinned: file.pinned === true, loaded: false,
       kept: !!window.api.getDraft?.(file.path), panel: null, element: null,
     });
   }
@@ -491,5 +683,9 @@ class EditorTabs {
 
 window.EditorTabs = EditorTabs;
 window.editorTabLabels = editorTabLabels;
+window.editorTabsToClose = editorTabsToClose;
+window.editorTabsAfterPin = editorTabsAfterPin;
+window.editorRelativePath = editorRelativePath;
+window.editorProjectRoot = editorProjectRoot;
 window.storedEditorTabs = storedEditorTabs;
 window.closeFileInEditors = closeFileInEditors;

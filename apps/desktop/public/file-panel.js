@@ -386,6 +386,9 @@ function fileEditors(sessionId, state) {
     }),
     onSelect: (tab) => selectFileTab(state, tab),
     projectName: (tab) => editorProjectName(tab.path),
+    // A file of no project's folders is relative to the session's.
+    rootFor: (tab) => editorProjectRoot(tab.path)?.root || getProjectPathForSession(idNow()) || null,
+    treeReveal: (tab) => sessionTreeReveal(state, tab),
     onActivate: (tab) => {
       if (!tab || state.currentTab?.type === 'diff') return;
       showingFile(state, tab.path);
@@ -412,6 +415,38 @@ function selectBrowserFile(sessionId, state, filePath) {
   const relativePath = filePath.slice(root.length + 1).split('\\').join('/');
   if (state.selectedPath === relativePath) return;
   state.selectedPath = relativePath;
+  renderProjectBrowser(sessionId);
+}
+
+/**
+ * Reveal in Explorer View for a session's tab: its file browser when the file
+ * is in the session's folder, else the project's Files tab; null for neither.
+ */
+function sessionTreeReveal(state, tab) {
+  const sessionId = sessionIdForState(state, currentPanelSessionId);
+  const root = sessionId ? getProjectPathForSession(sessionId) : '';
+  const rel = root ? editorRelativePath(root, tab.path) : null;
+  if (rel === null) return typeof projectTreeReveal === 'function' ? projectTreeReveal(tab) : null;
+  return () => revealInSessionBrowser(state, tab, rel);
+}
+
+/** The session's file browser, open, with the file's folders open, its row selected and in sight. */
+async function revealInSessionBrowser(state, tab, relativePath) {
+  await state.editors.select(tab);
+  const sessionId = sessionIdForState(state, currentPanelSessionId);
+  if (!sessionId || currentPanelSessionId !== sessionId) return;
+  if (!state.explorerVisible) toggleProjectBrowser();
+  syncProjectPath(sessionId, state);
+  // As the browser's listings spell it (project-files.js).
+  const separator = window.api.platform === 'win32' ? '\\' : '/';
+  const parts = relativePath.split(/[\\/]/);
+  state.selectedPath = parts.join(separator);
+  state.revealPath = state.selectedPath;
+  for (let i = 1; i < parts.length; i++) {
+    const folder = parts.slice(0, i).join(separator);
+    state.expandedPaths.add(folder);
+    if (!state.directoryCache.has(folder)) loadProjectDirectory(sessionId, state, folder);
+  }
   renderProjectBrowser(sessionId);
 }
 
@@ -894,6 +929,7 @@ function syncProjectPath(sessionId, state) {
   state.directoryCache.clear();
   state.loadingDirectories.clear();
   state.selectedPath = '';
+  state.revealPath = '';
   state.browserError = '';
   state.browserGeneration++;
 }
@@ -929,6 +965,12 @@ function renderProjectBrowser(sessionId) {
     return;
   }
   appendTreeEntries(sessionId, state, projectBrowserTreeEl, rootEntries, 0);
+  // Reveal in Explorer View: once the folders on the way are read, the row is brought in sight.
+  if (!state.revealPath) return;
+  const row = [...projectBrowserTreeEl.querySelectorAll('.project-file-tree-row')].find(el => el.dataset.path === state.revealPath);
+  if (!row) return;
+  state.revealPath = '';
+  row.scrollIntoView({ block: 'center' });
 }
 
 function appendBrowserMessage(message, kind) {
