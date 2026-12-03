@@ -22,6 +22,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const git = require('./git');
+const gitActions = require('./git-actions');
+const commitMessage = require('./commit-message');
 const projectIcons = require('./project-icons');
 const { uniqueNames } = require('./public/new-project-model');
 const { ENV_FILE_NAME, ENV_FILE_TEMPLATE } = require('./public/env-files-model');
@@ -2258,6 +2260,13 @@ async function stageProjectGitFiles(projectId, folderPath, paths, stage) {
   return { ok: true };
 }
 
+/** A commit message for what is staged in an attached repository (commit-message.js: rules, no AI). */
+async function projectGitCommitMessage(projectId, folderPath) {
+  const folder = requireAttachedFolder(projectId, folderPath);
+  const result = commitMessage.generateCommitMessage(await gitActions.readStagedChanges(folder.path));
+  return result ? { ok: true, empty: false, ...result } : { ok: true, empty: true };
+}
+
 /** Stage (side 'unstaged') or unstage (side 'staged') the picked lines of a file's diff. */
 async function stageProjectGitLines(projectId, folderPath, filePath, side, diffId, lines) {
   const folder = requireAttachedFolder(projectId, folderPath);
@@ -2525,7 +2534,7 @@ module.exports = {
   init,
   projectsRoot, slugify, uniqueSlug, defaultBrief, managedBlock, addBriefSection, onFolderChange, onProjectCreated, onProjectDeleted,
   createProject, updateProject, setStarredOrder, setProjectIcon, projectIcon, deleteProject, attachFolder, detachFolder, requireAttachedFolder,
-  folderGitStatus, folderGitInfo, projectGitInfo, projectGitDiff, stageProjectGitFiles, stageProjectGitLines, discardProjectGitFiles, ignoreProjectGitPaths, readProjectGitEditFile, saveProjectGitEditFile,
+  folderGitStatus, folderGitInfo, projectGitInfo, projectGitDiff, stageProjectGitFiles, stageProjectGitLines, projectGitCommitMessage, discardProjectGitFiles, ignoreProjectGitPaths, readProjectGitEditFile, saveProjectGitEditFile,
   projectGitGraph, projectGitGraphCommitDetail, projectGitGraphCompareDetail,
   projectGitGraphFileAtRevision, projectGitGraphFileDiffBetween,
   projectGitGraphRepoConfig, setProjectGitGraphRepoConfig, trustProjectGitGraphRepoConfig,

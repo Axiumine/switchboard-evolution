@@ -247,6 +247,26 @@ async function resolveDefaultPushRemote(dir, branch, ctx) {
 
 const REMOTE_URL_RE = /^(https?:\/\/|git:\/\/|ssh:\/\/|[\w.-]+@[\w.-]+:|\.{1,2}\/|\/|[A-Za-z]:[\\/])/;
 
+// --- Reading what is staged ------------------------------------------------
+
+// Whatever the repository's own settings: every staged file, from the root.
+const STAGED_DIFF_ARGS = ['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '-M'];
+
+/**
+ * The staged changes as the commit message generator reads them
+ * (commit-message.js): git's name-status and numstat records, and the diff
+ * text ('' when it is larger than MAX_BUFFER). Reads only.
+ */
+async function readStagedChanges(dir, ctx) {
+  const read = args => execGit([...STAGED_DIFF_ARGS, ...args], gitCtx(dir, ctx));
+  const [nameStatus, numstat, diff] = await Promise.all([
+    read(['--name-status', '-z']),
+    read(['--numstat', '-z']),
+    read(['--unified=0']).catch(() => ''),
+  ]);
+  return { nameStatus, numstat, diff };
+}
+
 // --- Action table ----------------------------------------------------------
 
 const ACTIONS = {};
@@ -749,6 +769,7 @@ defineAction('setUserDetails', async (dir, params, ctx) => {
 
 module.exports = {
   ACTIONS,
+  readStagedChanges,
   assertSafePositionalArg,
   fullyQualifyBranch,
   fullyQualifyTag,

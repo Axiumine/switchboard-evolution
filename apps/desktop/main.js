@@ -784,6 +784,7 @@ ipcMain.handle('get-project-git-status', guarded((id, opts) => projects.folderGi
 ipcMain.handle('get-project-git-info', guarded((id) => projects.projectGitInfo(id)));
 ipcMain.handle('get-project-git-diff', guarded((id, folderPath, filePath, side) => projects.projectGitDiff(id, folderPath, filePath, side)));
 ipcMain.handle('stage-project-git-files', guarded((id, folderPath, paths, stage) => projects.stageProjectGitFiles(id, String(folderPath || ''), paths ?? null, !!stage)));
+ipcMain.handle('get-project-git-commit-message', guarded((id, folderPath) => projects.projectGitCommitMessage(id, String(folderPath || ''))));
 ipcMain.handle('stage-project-git-lines', guarded((id, folderPath, filePath, side, diffId, lines) => projects.stageProjectGitLines(id, String(folderPath || ''), filePath, side, String(diffId || ''), Array.isArray(lines) ? lines : [])));
 // Untracked files go to the Trash; the window and the phone ask before calling.
 ipcMain.handle('discard-project-git-files', guarded((id, folderPath, paths) => projects.discardProjectGitFiles(id, String(folderPath || ''), paths ?? null, { trash: (filePath) => shell.trashItem(filePath) })));
