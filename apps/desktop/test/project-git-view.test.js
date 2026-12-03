@@ -778,3 +778,23 @@ test('unsaved text in edit mode is kept as a draft, comes back, and goes with a 
   await ctx.gitSaveEdit({ id: 'p' }, state, repo, body, item, session);
   assert.equal(drafts.size, 0);
 });
+
+test('Staged Changes offers Commit before Unstage All, and opens the commit dialog for the repository', () => {
+  const ctx = loadContext();
+  const opened = [];
+  ctx.openCommitDialog = (params) => opened.push(params);
+  ctx.window.api.stageProjectGitFiles = () => {};
+  ctx.window.api.runGitGraphAction = () => {};
+  const repo = { path: '/repo', changes: [] };
+  const state = ctx.gitTabState('p');
+  const row = (side) => ctx.createGitGroupRow({ id: 'p' }, state, repo, {}, side, side, [change('a.js')]);
+  const staged = row('staged');
+  assert.ok(staged.innerHTML.indexOf('data-act="commit"') >= 0);
+  assert.ok(staged.innerHTML.indexOf('data-act="commit"') < staged.innerHTML.indexOf('data-act="unstage-all"'));
+  assert.doesNotMatch(row('unstaged').innerHTML, /data-act="commit"/);
+  assert.doesNotMatch(row('merge').innerHTML, /data-act="commit"/);
+
+  const button = { dataset: { act: 'commit' } };
+  staged.onclick({ target: { closest: () => button } });
+  assert.deepEqual(plain(opened), [{ projectId: 'p', repoPath: '/repo' }]);
+});

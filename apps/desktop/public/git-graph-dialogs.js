@@ -197,7 +197,7 @@ function gitGraphFieldRemoteList(idPrefix, remotes, selectedNames) {
  * instead of submitting unless Ctrl/Cmd is held.
  */
 function gitGraphOpenDialog({ title, bodyHtml, primaryLabel = 'OK', cancelLabel = 'Cancel', primaryDanger = false, singleButton = false, onSubmit, onCancel, focusSelector,
-  modifierEnterOnly = false, onBusyCancel, onIdle }) {
+  modifierEnterOnly = false, canSubmit, onBusyCancel, onIdle }) {
   const overlay = document.createElement('div');
   overlay.className = 'add-project-overlay gg-dialog-overlay';
   const dialog = document.createElement('div');
@@ -247,7 +247,7 @@ function gitGraphOpenDialog({ title, bodyHtml, primaryLabel = 'OK', cancelLabel 
     }
   }
   async function submit() {
-    if (busy || closed || !onSubmit || primaryBtn.disabled) return;
+    if (busy || closed || !onSubmit || (canSubmit && !canSubmit())) return;
     hideError();
     setBusy(true);
     try {

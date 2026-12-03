@@ -298,15 +298,16 @@ function commitFromStdin(message, { cwd, signal } = {}) {
     let stderr = '';
     let settled = false;
     let drain = null;
+    // Done or stopped, let go of the output: a hook may still hold it open.
     const settle = (fn) => {
       if (settled) return;
       settled = true;
       clearTimeout(drain);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       fn();
     };
     const finish = (code) => settle(() => {
-      child.stdout?.destroy();
-      child.stderr?.destroy();
       if (code === 0) { resolve(); return; }
       // Hooks write to stderr; "nothing to commit" and the like go to stdout.
       reject(new Error(stderr.trim() || stdout.trim() || `git commit failed with code ${code}`));

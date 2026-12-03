@@ -1322,7 +1322,11 @@ function gitGraphChangeSelection(project, state, body, mutate) {
     state.detailsData = null;
     state.checkedHashes.clear();
   }
-  if (state.selectedRepo !== before) gitGraphAdoptPrimary(state);
+  if (state.selectedRepo !== before) {
+    // Another repository's staged files are not known until it is read.
+    state.stagedCount = 0;
+    gitGraphAdoptPrimary(state);
+  }
   gitGraphSaveUiPrefs(project.id, state);
   gitGraphLoadGraph(project, state, body, { reset: true });
   return true;
